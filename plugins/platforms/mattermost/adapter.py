@@ -37,8 +37,9 @@ logger = logging.getLogger(__name__)
 
 _Metadata = Optional[dict[str, Any]]
 
-# Server default is 16383, but 4000 is the practical limit for readable messages.
-MAX_POST_LENGTH = 4000
+# Server default is 16383 runes (code points; utf8.RuneCountInString in model/post.go).
+# 16000 keeps every cron report in one post while leaving margin under the server cap.
+MAX_POST_LENGTH = 16000
 
 # Channel type codes returned by the Mattermost API ("P" private → treat as group).
 _CHANNEL_TYPE_MAP = {"D": "dm", "G": "group", "P": "group", "O": "channel"}
