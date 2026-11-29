@@ -172,6 +172,11 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
+    if task_id:
+        def _stop_task_harness():
+            from tools.browser_use_cli import stop_task_harness_daemons
+            stop_task_harness_daemons(task_id)
+        _best_effort("Browser Use task harness daemon stop", _stop_task_harness)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:

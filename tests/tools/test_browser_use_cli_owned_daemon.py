@@ -248,3 +248,64 @@ def test_a_managed_worker_never_owns_its_harness_daemon(fake_daemon, registered,
     assert browser_use_cli._own_harness_daemon_until_owned(env) is False  # and the in-call check stops
 
     assert registered == []
+
+
+def test_cleanup_browser_stops_task_exclusive_named_harness_daemons(monkeypatch, registered):
+    """Per-task cleanup stops named daemons driven exclusively by that task while preserving
+    shared named daemons (until all owners close) and the shared default daemon."""
+    from tools import browser_session_lifecycle
+
+    reloaded = []
+    monkeypatch.setattr(browser_use_cli, "_driven_daemons", {})
+    monkeypatch.setattr(browser_use_cli, "_task_driven_daemons", {})
+    monkeypatch.setattr(browser_use_cli, "_reload_daemons", lambda daemons: reloaded.append(list(daemons)))
+
+    exclusive = browser_use_cli.daemon_identity({"BU_NAME": "bom-ebay-a"})
+    shared_named = browser_use_cli.daemon_identity({"BU_NAME": "shared-tab"})
+    default_daemon = browser_use_cli.daemon_identity({})
+    browser_use_cli._driven_daemons.update({
+        exclusive: "home",
+        shared_named: "home",
+        default_daemon: "home",
+    })
+    browser_use_cli._task_driven_daemons.update({
+        exclusive: {"task-a"},
+        shared_named: {"task-a", "task-b"},
+    })
+
+    browser_session_lifecycle.cleanup_browser("task-a")
+
+    assert reloaded == [[exclusive]]
+    assert exclusive not in browser_use_cli._driven_daemons
+    assert exclusive not in browser_use_cli._task_driven_daemons
+    assert shared_named in browser_use_cli._driven_daemons
+    assert browser_use_cli._task_driven_daemons[shared_named] == {"task-b"}
+    assert default_daemon in browser_use_cli._driven_daemons
+
+    browser_session_lifecycle.cleanup_browser("task-b")
+
+    assert reloaded == [[exclusive], [shared_named]]
+    assert shared_named not in browser_use_cli._driven_daemons
+    assert browser_use_cli._task_driven_daemons == {}
+    assert default_daemon in browser_use_cli._driven_daemons
+
+
+def test_browser_exec_tracks_named_sessions_per_task_only(monkeypatch):
+    """browser_exec registers named sessions for per-task teardown and leaves the default session shared."""
+    monkeypatch.setattr(browser_use_cli, "_find_cli", lambda: ["browser-use"])
+    monkeypatch.setattr(browser_use_cli, "_base_subprocess_env", dict)
+    monkeypatch.setattr(browser_use_cli, "_route_exec_current",
+                        lambda env, *_a: ({**env, "BU_CDP_URL": "http://127.0.0.1:9222"}, None, False, 0))
+    monkeypatch.setattr(browser_use_cli, "_run_cli_killing_process_group",
+                        lambda *_a: subprocess.CompletedProcess([], 0, "ok", ""))
+    monkeypatch.setattr(browser_use_cli, "_own_harness_daemon", lambda _env: False)
+    monkeypatch.setattr(browser_use_cli, "_driven_daemons", {})
+    monkeypatch.setattr(browser_use_cli, "_task_driven_daemons", {})
+
+    browser_use_cli.browser_exec("print(1)", session="", task_id="task-1")
+    assert browser_use_cli._task_driven_daemons == {}
+
+    browser_use_cli.browser_exec("print(2)", session="bom-newegg-a", task_id="task-1")
+    named = [k for k in browser_use_cli._task_driven_daemons if k[-1] == "bom-newegg-a"]
+    assert len(named) == 1
+    assert browser_use_cli._task_driven_daemons[named[0]] == {"task-1"}
