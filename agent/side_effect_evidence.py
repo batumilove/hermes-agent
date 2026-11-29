@@ -84,7 +84,8 @@ def _has_affirmative_side_effect_claim(
     required_terms: tuple[str, ...] = (),
     context_terms: tuple[str, ...] = (),
 ) -> bool:
-    normalized = str(text or "").lower()
+    # Typography must not turn a contracted denial into a completion claim.
+    normalized = str(text or "").lower().replace("\u2019", "'").replace("\u2018", "'")
     sentences = [part.strip() for part in _SENTENCE_SPLIT_RE.split(normalized) if part.strip()]
 
     for sentence_index, sentence in enumerate(sentences):
