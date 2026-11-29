@@ -616,6 +616,9 @@ _OWN_DURING_CALL_S = 0.5
 # Harness daemons this process drove: each latches BU_CDP_* at start and outlives every call, so a backend
 # swap (/browser connect|disconnect) leaves later calls in the old browser until these are stopped.
 _driven_daemons: dict[tuple[str, ...], str] = {}  # daemon identity -> home
+# Named harness daemons driven by specific tasks: stopped when the last owning task closes so
+# cron jobs and isolated tasks with per-run session names do not leak daemon processes forever.
+_task_driven_daemons: dict[tuple[str, ...], set[str]] = {}  # daemon identity -> {task_id, ...}
 _driven_daemons_lock = threading.Lock()
 _live_generation = functools.partial(_lazy_call, "tools.browser_session_cdp", "live_cdp_generation", 0,
                                      "live CDP generation lookup failed")  # this profile's publish count
@@ -634,7 +637,30 @@ def stop_harness_daemons(home_key: Optional[str] = None) -> None:
         daemons = sorted(key for key, home in _driven_daemons.items() if home_key in (None, home))
         for key in daemons:
             _driven_daemons.pop(key, None)
+            _task_driven_daemons.pop(key, None)
     _reload_daemons(daemons)
+
+
+def stop_task_harness_daemons(task_id: str) -> None:
+    """Stop named harness daemons driven exclusively by ``task_id``.
+
+    A named daemon shared by another live task stays running until every owning task cleans up;
+    the shared default session is never stopped here (it closes on profile/process teardown).
+    """
+    if not task_id:
+        return
+    daemons: list[tuple[str, ...]] = []
+    with _driven_daemons_lock:
+        for key in list(_task_driven_daemons):
+            owners = _task_driven_daemons[key]
+            if task_id not in owners:
+                continue
+            owners.discard(task_id)
+            if not owners:
+                _task_driven_daemons.pop(key, None)
+                _driven_daemons.pop(key, None)
+                daemons.append(key)
+    _reload_daemons(sorted(daemons))
 
 
 def _published_daemon_pid(env: dict) -> Optional[int]:
@@ -760,6 +786,7 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     daemon = daemon_identity(env)
     with _driven_daemons_lock:
         _driven_daemons.pop(daemon, None)
+        _task_driven_daemons.pop(daemon, None)
     _reload_daemons([daemon])
 
 
@@ -839,6 +866,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         with _driven_daemons_lock:
             daemon = daemon_identity(env)
             _driven_daemons[daemon] = hermes_home_key()
+            if task_id and session:
+                _task_driven_daemons.setdefault(daemon, set()).add(task_id)
         # The first call starts the daemon and may run long (navigation, user code): own it as soon as
         # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
         from agent.periodic_scheduler import schedule

@@ -2900,3 +2900,18 @@ patches:
   retirement: Remove when upstream provides equivalent bounded host-turn custody and collector attachment
     with original-reader freshness, callback lifetime, process/profile/registration binding and concurrent
     single-admission regression coverage.
+
+- id: browser-harness-task-daemon-cleanup
+  kind: core
+  rationale: Stop named browser_harness.daemon processes when the last task driving them closes via
+    cleanup_browser(task_id), preventing cron jobs and isolated tasks with per-run BU_NAME session names
+    from leaking daemon processes for the lifetime of the gateway.
+  paths:
+  - tools/browser_use_cli.py
+  - tools/browser_session_lifecycle.py
+  - tests/tools/test_browser_use_cli_owned_daemon.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_browser_use_cli_owned_daemon.py tests/tools/test_browser_cleanup.py
+    tests/tools/test_browser_hybrid_routing.py tests/tools/test_browser_profile_scope_edges.py
+  retirement: Remove when upstream stops named browser_harness daemons on task-scoped browser teardown
+    with matching regression coverage.
