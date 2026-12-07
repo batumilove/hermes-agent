@@ -376,6 +376,65 @@ def test_stream_windows_file_uri_reaches_policy_with_absolute_host_path(
     assert paths[0].is_absolute()
 
 
+@pytest.mark.parametrize("relative", [True, False])
+def test_write_text_under_locked_root(forced_files_client, relative):
+    client, root = forced_files_client
+    root.mkdir()
+    target = root / "note.txt"
+    target.write_text("old", encoding="utf-8")
+
+    path = target.name if relative else str(target)
+    response = client.post("/api/fs/write-text", json={"path": path, "content": "updated"})
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "path": str(target), "byteSize": 7}
+    assert target.read_text(encoding="utf-8") == "updated"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["parent", "absolute", "symlink"])
+def test_write_text_rejects_paths_outside_locked_root(forced_files_client, kind):
+    client, root = forced_files_client
+    root.mkdir()
+    outside = root.parent / "outside.txt"
+    outside.write_text("untouched", encoding="utf-8")
+    link = root / "link.txt"
+    if kind == "symlink":
+        link.symlink_to(outside)
+    path = {"parent": root / ".." / outside.name, "absolute": outside, "symlink": link}[kind]
+
+    response = client.post("/api/fs/write-text", json={"path": str(path), "content": "updated"})
+
+    assert response.status_code == (400 if kind == "parent" else 403), response.text
+    assert outside.read_text(encoding="utf-8") == "untouched"
+
+
+def test_locked_fs_reads_reject_parent_segments_before_resolution(forced_files_client):
+    client, root = forced_files_client
+    (root / "sub").mkdir(parents=True)
+    target = root / "note.txt"
+    target.write_text("note", encoding="utf-8")
+
+    for endpoint, name in (("list", ""), ("read-text", target.name), ("download", target.name)):
+        path = root / "sub" / ".." / name
+        response = client.get(f"/api/fs/{endpoint}", params={"path": str(path)})
+        assert response.status_code == 400, response.text
+
+
+@pytest.mark.platforms("posix")
+def test_managed_routes_reject_symlinks_outside_locked_root(forced_files_client):
+    client, root = forced_files_client
+    root.mkdir()
+    outside = root.parent / "outside"
+    outside.mkdir()
+    link = root / "link"
+    link.symlink_to(outside, target_is_directory=True)
+
+    assert client.get("/api/files", params={"path": str(link)}).status_code == 403
+    assert client.request("DELETE", "/api/files", json={"path": str(link)}).status_code == 403
+    assert outside.is_dir()
+
+
 def test_managed_reads_resolve_docker_mount_inside_locked_root(
     forced_files_client, monkeypatch,
 ):
