@@ -339,12 +339,12 @@ def _is_unmapped_container_path(raw: str, *, profile_home: Path | None = None) -
 
 def _canonical_path(path: Path, *, require_exists: bool = False) -> Path:
     try:
-        return path.expanduser().resolve(strict=require_exists)
+        return Path(os.path.realpath(path.expanduser(), strict=require_exists))
     except FileNotFoundError:
         if require_exists:
             raise HTTPException(status_code=404, detail="Path not found")
         raise
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         raise HTTPException(status_code=400, detail="Invalid path")
 
 
@@ -369,6 +369,11 @@ def _path_text(raw_path: str | None) -> str:
     if "\x00" in text:
         raise HTTPException(status_code=400, detail="Invalid path")
     return text
+
+
+def _reject_parent_segments(path: Path) -> None:
+    if ".." in path.parts:
+        raise HTTPException(status_code=400, detail="Path cannot contain '..'")
 
 
 def _default_hermes_root_is_opt_data() -> bool:
@@ -428,6 +433,31 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
     return ManagedFilesPolicy(default_path=home, locked_root=None, can_change_path=True)
 
 
+def _managed_fs_input(raw_path: str, *, relative_to_root: bool = True) -> tuple[str, Path | None]:
+    root = _managed_files_policy(None, create_root=False).locked_root
+    if root is None:
+        return raw_path, None
+    text = _path_text(raw_path)
+    from_url = text.lower().startswith("file:")
+    try:
+        path = Path(_file_url_path(text) if from_url else text).expanduser()
+    except (RuntimeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    _reject_parent_segments(path)
+    if relative_to_root and text and not from_url and not path.anchor:
+        return str(root / path), root
+    return raw_path, root
+
+
+def _confine_managed_path(
+    root: Path | None, candidate: Path, *, require_exists: bool = False,
+) -> Path:
+    resolved = _canonical_path(candidate, require_exists=require_exists)
+    if root is not None and not _path_is_under(root, resolved):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
+    return resolved
+
+
 def _resolve_managed_path(
     raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
     for_agent_read: bool = False,
@@ -436,6 +466,7 @@ def _resolve_managed_path(
     text = _path_text(raw_path)
     root = policy.locked_root
 
+    _reject_parent_segments(Path(text))
     if for_agent_read and text and not text.startswith("file:") and (
             os.name == "nt" or not os.access(text, os.R_OK)):
         # Agent-emitted container paths (/workspace/...) resolve to their host
@@ -452,23 +483,11 @@ def _resolve_managed_path(
     else:
         candidate = Path(text).expanduser()
         if root is not None and not candidate.is_absolute():
-            if any(part == ".." for part in candidate.parts):
-                raise HTTPException(status_code=400, detail="Path cannot contain '..'")
             candidate = root / candidate
         elif not candidate.is_absolute():
             raise HTTPException(status_code=400, detail="Path must be absolute")
 
-    if ".." in candidate.parts:
-        raise HTTPException(status_code=400, detail="Path cannot contain '..'")
-
-    if for_write and not candidate.exists():
-        parent = _canonical_path(candidate.parent)
-        resolved = parent / candidate.name
-    else:
-        resolved = _canonical_path(candidate, require_exists=not for_write)
-
-    if root is not None and not _path_is_under(root, resolved):
-        raise HTTPException(status_code=403, detail="Path outside managed files root")
+    resolved = _confine_managed_path(root, candidate, require_exists=not for_write)
 
     return policy, resolved, str(resolved)
 
