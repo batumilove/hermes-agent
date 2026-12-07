@@ -3171,11 +3171,64 @@ def _save_compose_deliver(
                 # on the failure path) honor the job's failure_deliver override (NS-788).
                 for_failure=not d.success,
             )
+            if d.delivery_error:
+                # The job's own target just failed: leave through a lane that does not depend on
+                # it (failure_deliver, else the Telegram home channel), deduplicated per incident.
+                _alert_delivery_failure(
+                    job, d.delivery_error, run_ok=d.success, output_file=output_file,
+                    adapters=adapters, loop=loop)
     except Exception as de:
         if isinstance(de, _FireClaimLostDuringSideEffect):
             raise
         d.delivery_error = str(de)
         logger.error("Delivery failed for job %s: %s", job["id"], de)
+
+
+def _alert_delivery_failure(
+    job: dict, delivery_error: str, *, run_ok: bool, output_file, adapters, loop,
+) -> None:
+    """Tell the owner when a run's result could not be delivered (otherwise a silent loss: the
+    daily watchdog is the only other net). The job's own target is what failed, so the notice
+    leaves through the job's ``failure_deliver`` lane when it has one, else through the Telegram
+    home channel (the owner's DM) when the profile has one, else every platform with a home
+    channel. Deduplicated by the failure-incident signature and cooldown, marked ``alerted``
+    after a send. Best-effort: never raises; the delivery error itself stays recorded on the run.
+    """
+    try:
+        err = str(delivery_error or "").strip()
+        withheld, incident_id = _upsert_incident_for_failure(
+            job, f"Delivery failed: {err[:200]}", output_file=output_file)
+        if withheld:
+            return
+        from cron.scheduler_delivery import (
+            _deliver_result, _get_home_target_chat_id, _iter_home_target_platforms)
+
+        name = job.get("name") or job.get("id") or "cron job"
+        what = "report" if run_ok else "failure notice"
+        lines = [f"⚠️ Cron {what} not delivered — job '{name}' ({job.get('id', '')}).",
+                 f"Error: {err[:400] or 'unknown'}"]
+        if run_ok and output_file:
+            lines.append(f"The run itself completed; its output is saved at {output_file}.")
+        lines.append("Fix the delivery target or re-run the job; until then its results are lost.")
+        lane = str(job.get("failure_deliver") or "").strip()
+        if not lane:
+            homes = [p for p in _iter_home_target_platforms() if _get_home_target_chat_id(p)]
+            lane = "telegram" if "telegram" in homes else (homes[0] if homes else "all")
+        # A copy with no execution identity: the alert must never be keyed as this run's delivery.
+        alert_job = {k: v for k, v in job.items() if k not in (
+            "failure_deliver", "execution_id", "fire_claim", "last_delivery_queued",
+            "_bot_chat_delivery_receipts", "_notification_all_targets_suppressed")}
+        alert_job["deliver"] = lane
+        alert_error = _deliver_result(alert_job, "\n".join(lines), adapters=adapters, loop=loop)
+        if alert_error:
+            logger.warning("Job '%s': delivery-failure alert via %s incomplete: %s",
+                           job.get("id"), lane, alert_error)
+        else:
+            logger.info("Job '%s': delivery-failure alert sent via %s", job.get("id"), lane)
+        if incident_id:
+            _mark_incident_alerted(incident_id)
+    except Exception as exc:
+        logger.warning("Job '%s': delivery-failure alert could not be sent: %s", job.get("id"), exc)
 
 
 def _deliver_crash_failure(
