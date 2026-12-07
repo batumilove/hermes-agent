@@ -1374,3 +1374,34 @@ def test_restart_wait_counts_exclude_only_scoped_workers(tmp_path, monkeypatch):
     keys = {scheduler._inflight_key(job_id) for job_id in jobs}
     assert not keys & scheduler._scope_isolated_job_ids
     assert not keys & set(scheduler._running_worker_pids)
+
+
+def test_launch_external_worker_never_runs_the_launch_time_completion_tail(
+    tmp_path, monkeypatch
+):
+    """The worker's boot goes through hermes_bootstrap -> prepare_launch. With a dependency
+    environment the launcher deems not current, that runs minutes of sync under the update
+    fence: the worker misses its 30 s ack and dies after handoff — the 2026-11-29 watchdog
+    incident's trigger. The tail is `hermes update`'s to run; a worker boots on the committed
+    generation or exits with the remedy, never mutating the install."""
+    from cron import scheduler
+    from cron.worker_bootstrap import WORKER_MARKER
+    from tools.process_registry import GatewayChildDispatch
+
+    job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
+    monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(
+        "tools.process_registry.restart_safe_gateway_child_argv",
+        lambda command, *, unit_suffix, require_restart_safe_scope=False: GatewayChildDispatch(
+            "scoped", ["scope", "--", *command]
+        ),
+    )
+    spawned, _payloads, _handoff, _get = _stub_external_worker_launch(scheduler, monkeypatch)
+
+    assert scheduler._launch_external_cron_worker(job) is True
+
+    env = spawned[0][1]["env"]
+    assert env["HERMES_DISABLE_LAZY_INSTALLS"] == "1"
+    assert env[WORKER_MARKER] == "1"
+    for presence_var in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK"):
+        assert presence_var not in env

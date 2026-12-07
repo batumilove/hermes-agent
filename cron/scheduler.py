@@ -3737,6 +3737,14 @@ def _launch_external_cron_worker(job: dict) -> bool:
     repo_root = Path(__file__).resolve().parent.parent
     worker_env = pin_hermes_tree_on_pythonpath(worker_env, repo_root)
     worker_env[WORKER_MARKER] = "1"
+    # ...and never the launch-time completion tail. The worker's boot runs hermes_bootstrap ->
+    # prepare_launch; with a dependency environment the launcher deems not current, that is
+    # minutes of sync under the update fence, the worker misses its 30 s ack and dies after
+    # handoff (the 2026-11-29 watchdog incident's trigger, twice more on 12-07). The tail is
+    # `hermes update`'s to run: a worker boots on the committed generation or exits with the
+    # remedy, and a fence held by someone else already gets it re-run (update_paused). The
+    # script path opts out the same way (cron/scheduler_script.py).
+    worker_env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
     try:
         stderr_fd = os.open(stderr_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
