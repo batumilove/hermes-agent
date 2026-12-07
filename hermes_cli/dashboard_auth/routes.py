@@ -96,7 +96,7 @@ def _validate_post_login_target(raw: str) -> str:
     """``raw`` (URL-decoded) if it is a safe same-origin path, else ``""``. Re-validated
     at every hop because a ``next=`` value can re-enter via a crafted URL."""
     decoded = unquote(raw) if raw else ""
-    return decoded if decoded and is_safe_next_path(decoded) else ""
+    return decoded if decoded.startswith("/") and is_safe_next_path(decoded) else ""
 
 
 def _set_pkce(resp, request: Request, payload: dict[str, str]) -> None:
