@@ -708,6 +708,41 @@ def _run_quick_snapshots() -> Optional[str]:
     return snapshot_id
 
 
+_FULL_BACKUP_DEFAULT_CAP_GB = 50.0
+
+
+def _full_backup_cap_gb() -> float:
+    """``updates.max_full_backup_gb`` (default 50); ``0`` disables the cap. Invalid values fall back."""
+    raw = _load_updates_cfg().get("max_full_backup_gb", _FULL_BACKUP_DEFAULT_CAP_GB)
+    try:
+        cap = float(raw)
+    except (TypeError, ValueError):
+        logger.warning("Invalid updates.max_full_backup_gb %r — using %.0f", raw, _FULL_BACKUP_DEFAULT_CAP_GB)
+        return _FULL_BACKUP_DEFAULT_CAP_GB
+    return max(0.0, cap)
+
+
+def _estimate_full_backup_bytes(stop_after: int | None = None) -> int:
+    """Bytes a full zip would hold: the zip's own walk, statted and summed. Opens no archive.
+
+    With ``stop_after`` the walk ends as soon as the sum passes it: the answer is then a lower
+    bound, which is all the cap needs, and on a large tree a full stat walk costs minutes.
+    """
+    from hermes_cli.backup import _iter_backup_files
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    total = 0
+    for abs_path, _rel in _iter_backup_files(home, home / "backups" / "estimate.zip"):
+        try:
+            total += abs_path.stat().st_size
+        except OSError:
+            continue
+        if stop_after is not None and total > stop_after:
+            break
+    return total
+
+
 def _run_full_backup() -> None:
     """Zip HERMES_HOME under ``backups/`` (restorable via ``hermes import``). Never raises."""
     try:
@@ -724,6 +759,19 @@ def _run_full_backup() -> None:
 
     print("◆ Creating pre-update backup...")
     t0 = _time.monotonic()
+    cap_gb = _full_backup_cap_gb()
+    if cap_gb > 0:
+        cap_bytes = cap_gb * 1024 ** 3
+        total = _estimate_full_backup_bytes(stop_after=cap_bytes)
+        if total > cap_bytes:
+            # The zip is the update's longest phase by far and holds the update fence the whole
+            # time: one 764 GB install sat at ~12 MB/s for 65 min while every agent cron fire under
+            # that fence was booked FAILED. The quick snapshot above is the recovery point.
+            print(f"  ⚠ Full backup skipped: at least {total / 1024 ** 3:.0f} GB exceeds updates.max_full_backup_gb={cap_gb:.0f}.")
+            print("    A zip this size holds the update fence for hours; the quick snapshot above is the recovery point.")
+            print("    Raise updates.max_full_backup_gb to override (0 disables the cap).")
+            print()
+            return
     try:
         out_path = create_pre_update_backup(keep=int(_keep))
     except Exception as exc:  # defensive — helper already swallows, but just in case

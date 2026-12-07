@@ -61,7 +61,12 @@ def launch(tmp_path, monkeypatch):
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("state", ["active", "orphaned", "tampered"])
-def test_launch_refuses_ambiguous_lifecycle_before_promoting_generation(launch, state):
+@pytest.mark.parametrize("supervised", [True, False])
+def test_launch_refuses_ambiguous_lifecycle_without_promoting_generation(launch, state, supervised, monkeypatch):
+    if supervised:
+        monkeypatch.setenv("HERMES_SUPERVISED_CHILD", "1")
+    else:
+        monkeypatch.delenv("HERMES_SUPERVISED_CHILD", raising=False)
     root, home, facts, pending, selected, _promoted, calls = launch
     lease = acquire_cli_lifecycle_transaction(
         home=home, repo_root=root, purpose="gateway-restart", operation="other-controller",
@@ -73,9 +78,17 @@ def test_launch_refuses_ambiguous_lifecycle_before_promoting_generation(launch, 
         metadata.write_text("invalid ownership", encoding="utf-8")
     records = {path: path.read_bytes() for path in (metadata, facts, pending)}
     try:
-        with pytest.raises(SystemExit) as blocked:
-            venv_sync.prepare_launch(root, [])
-        assert blocked.value.code == 2
+        if supervised:
+            # Not exit 2: under its manager that is a restart loop until the blocking lease
+            # clears. hermes_bootstrap catches this RuntimeError and boots on the previous
+            # generation; the tail stays owed to the next unconflicted launch.
+            with pytest.raises(RuntimeError, match="an update is still running"):
+                venv_sync.prepare_launch(root, [])
+        else:
+            # An operator's shell keeps the refusal as a non-zero exit with its remedy.
+            with pytest.raises(SystemExit) as blocked:
+                venv_sync.prepare_launch(root, [])
+            assert blocked.value.code == 2
         assert calls == []
         assert selected_venv(root) == selected
         assert {path: path.read_bytes() for path in records} == records
@@ -259,3 +272,31 @@ def test_ordinary_operator_cli_reaches_exact_reconciliation_without_completing_t
         path: records[path] for path in (facts, pending)
     }
     assert selected_venv(root) == selected and calls == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [
+    ["cron", "list"], ["cron", "runs", "job"], ["cron", "history"], ["cron", "status"],
+    ["cron", "incidents"], ["cron", "incidents", "--state", "resolved"], ["cron", "incidents", "list"],
+])
+def test_read_only_cron_inspection_skips_the_tail(launch, argv):
+    # A pending tail plus a stale venv would otherwise cost minutes of dependency sync under
+    # the update fence — failing every cron worker that fires meanwhile — before a listing answers.
+    root, _home, _facts, _pending, _selected, _promoted, calls = launch
+    assert venv_sync.prepare_launch(root, argv) is None
+    assert calls == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("argv", [["cron", "run", "job"], ["cron", "incidents", "ack", "inc-1"], ["cron", "cancel", "job"]])
+def test_writing_cron_commands_still_run_the_tail(launch, argv):
+    root, _home, _facts, _pending, _selected, _promoted, calls = launch
+    assert venv_sync.prepare_launch(root, argv) == Path(sys.executable)
+    assert len(calls) == 1
+
+
+def test_read_only_cron_predicate_boundaries():
+    is_ro = venv_sync._is_read_only_cron_command
+    assert is_ro(["cron", "list"]) and is_ro(["cron", "runs", "x"]) and is_ro(["cron", "incidents", "--state", "x"])
+    assert not is_ro(["cron", "incidents", "ack", "x"]) and not is_ro(["cron", "run", "x"])
+    assert not is_ro(["cron"]) and not is_ro(["gateway", "status"]) and not is_ro([])
