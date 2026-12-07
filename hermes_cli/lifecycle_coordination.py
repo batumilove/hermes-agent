@@ -110,8 +110,13 @@ def acquire_cli_lifecycle_transaction(
 
 
 @contextmanager
-def cli_update_transaction(home: Path, repo_root: Path):
-    """Own checkout reconciliation and update completion under one deployment lease."""
+def cli_update_transaction(home: Path, repo_root: Path, *, exit_on_blocked: bool = True):
+    """Own checkout reconciliation and update completion under one deployment lease.
+
+    ``exit_on_blocked=False`` re-raises ``LifecycleCoordinationBlocked`` instead of exiting 2,
+    for a caller that must degrade rather than die: a supervised gateway's launch, where
+    exit 2 is a systemd restart loop until the blocking lease clears, not a refusal.
+    """
     lease = None
     primary = None
     try:
@@ -121,6 +126,8 @@ def cli_update_transaction(home: Path, repo_root: Path):
                     home=home, repo_root=repo_root, purpose="deployment", operation="hermes-update",
                 )
             except LifecycleCoordinationBlocked as exc:
+                if not exit_on_blocked:
+                    raise
                 print(
                     f"Update blocked by lifecycle coordination: {exc}\n"
                     "Inspect ownership with `hermes lifecycle-lease inspect`.",
