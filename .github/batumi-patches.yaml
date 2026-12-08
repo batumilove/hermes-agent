@@ -5,6 +5,25 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: whatsapp-unusable-session-credentials
+  kind: core
+  rationale: Reject unusable WhatsApp credential files before gateway startup and
+    require usable credentials before the dashboard or CLI reports an existing link.
+  paths:
+  - gateway/platforms/whatsapp_common.py
+  - hermes_cli/main_platform_setup.py
+  - hermes_cli/web_routers/messaging.py
+  - plugins/platforms/whatsapp/adapter.py
+  - tests/gateway/test_whatsapp_connect.py
+  - tests/gateway/test_whatsapp_creds_issue.py
+  - tests/hermes_cli/test_whatsapp_dashboard_repair.py
+  - tests/hermes_cli/test_whatsapp_setup_ordering.py
+  - website/docs/user-guide/messaging/whatsapp.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_whatsapp_connect.py tests/gateway/test_whatsapp_creds_issue.py
+    tests/hermes_cli/test_whatsapp_dashboard_repair.py tests/hermes_cli/test_whatsapp_setup_ordering.py
+  retirement: Remove when upstream rejects unusable WhatsApp credential files with
+    equivalent coverage of gateway startup, dashboard pairing, and CLI setup.
 - id: insights-private-stage-metadata
   kind: extension
   rationale: Preserve bounded read-only Insights metadata extraction and new-only private
