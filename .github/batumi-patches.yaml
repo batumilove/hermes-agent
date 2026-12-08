@@ -859,7 +859,9 @@ patches:
     include both local adapters and the matching npm install configuration.
   paths:
   - apps/desktop/package.json
+  - apps/desktop/electron-builder.config.cjs
   - apps/desktop/scripts/mac-sign.mjs
+  - apps/desktop/scripts/mac-sign-cache.test.mjs
   - apps/desktop/scripts/mac-sign.test.mjs
   - apps/desktop/scripts/patch-electron-builder-mac-binary.mjs
   - apps/desktop/scripts/sign-nested-chromium.test.mjs
