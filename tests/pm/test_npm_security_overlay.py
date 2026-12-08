@@ -218,3 +218,15 @@ def test_verifier_rejects_stale_undici_inside_existing_npm(stage_setup, stale_ve
     metadata = entry / "lib/node_modules/npm/node_modules/undici/package.json"
     metadata.write_text(json.dumps({"name": "undici", "version": stale_version}), encoding="utf-8")
     assert get_package("npm").verify(entry, "linux-x64")
+
+
+@pytest.mark.parametrize("bundled_version", ["6.27.0", "6.29.1"])
+def test_overlay_accepts_reviewed_and_already_fixed_undici(stage_setup, bundled_version):
+    store, lock, _calls, _selection = stage_setup
+    bundle = _bundle_files()
+    bundle["package/node_modules/undici/package.json"]["version"] = bundled_version
+    _pin(store, lock, bundle)
+    entry = _publish(stage_setup, "linux-x64")
+    assert get_package("npm").verify(entry, "linux-x64") == ""
+    metadata = entry / "lib/node_modules/npm/node_modules/undici/package.json"
+    assert json.loads(metadata.read_text(encoding="utf-8"))["version"] == UNDICI_FLOOR
