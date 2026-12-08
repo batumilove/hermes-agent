@@ -21,6 +21,33 @@ import sys
 from pathlib import Path
 
 
+def _write_exclusive(out_dir: Path, name: str, data: bytes) -> Path:
+    safe = os.path.basename(name)
+    if safe in ("", ".", "..") or (os.name == "nt" and ":" in safe):
+        safe = "attachment.bin"
+    stem, ext = os.path.splitext(safe)
+    target = out_dir / safe
+    suffix = 0
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    while True:
+        try:
+            # Attachment names are attacker-controlled, so create files exclusively.
+            if nofollow:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow
+                fh = os.fdopen(os.open(target, flags, 0o666), "wb")
+            else:
+                if os.path.islink(target):
+                    raise FileExistsError(target)
+                fh = open(target, "xb")
+        except FileExistsError:
+            suffix += 1
+            target = out_dir / f"{stem}-{suffix}{ext}"
+            continue
+        with fh:
+            fh.write(data)
+        return target
+
+
 def main() -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -67,12 +94,9 @@ def main() -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         written = []
         for name, contents in reader.attachments.items():
-            data = contents[0] if isinstance(contents, list) else contents
-            safe = os.path.basename(name) or "attachment.bin"
-            target = out_dir / safe
-            with open(target, "wb") as fh:
-                fh.write(bytes(data))
-            written.append(str(target))
+            for data in (contents if isinstance(contents, list) else [contents]):
+                target = _write_exclusive(out_dir, name, bytes(data))
+                written.append(str(target))
         json.dump({"extracted": written}, sys.stdout, ensure_ascii=False, indent=2)
         print()
         return 0

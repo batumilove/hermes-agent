@@ -82,7 +82,9 @@ All helpers live in the skill's `scripts/` directory. Run them with the
    `--text` returns body paragraphs, all table cell text, and
    header/footer text as JSON. `--structure` returns the heading outline
    plus paragraph/table/section counts. `--images DIR` copies every file
-   under `word/media/` out of the package.
+   under `word/media/` out of the package. For predictable filenames, extract
+   into a new empty directory, since the helper skips symlink destinations and
+   creates unique names to avoid overwriting existing files.
 3. **Edit.** Use `scripts/docx_edit.py`. `replace` walks body, tables
    (nested included), headers and footers, and preserves run formatting;
    add `--body-only` to skip headers/footers. Pass `-o out.docx` to keep

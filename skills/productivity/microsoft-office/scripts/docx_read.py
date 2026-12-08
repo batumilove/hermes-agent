@@ -106,16 +106,40 @@ def styles_used(doc) -> list:
     return sorted(used)
 
 
+def _write_exclusive(outdir: str, safe: str, data: bytes) -> str:
+    stem, ext = os.path.splitext(safe)
+    target = os.path.join(outdir, safe)
+    suffix = 0
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    while True:
+        try:
+            # ZIP member names are attacker-controlled, so create files exclusively.
+            if nofollow:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow
+                f = os.fdopen(os.open(target, flags, 0o666), "wb")
+            else:
+                if os.path.islink(target):
+                    raise FileExistsError(target)
+                f = open(target, "xb")
+        except FileExistsError:
+            suffix += 1
+            target = os.path.join(outdir, f"{stem}-{suffix}{ext}")
+            continue
+        with f:
+            f.write(data)
+        return target
+
+
 def extract_images(path: str, outdir: str) -> list:
     os.makedirs(outdir, exist_ok=True)
     written = []
     with zipfile.ZipFile(path) as zf:
-        for name in zf.namelist():
-            if name.startswith("word/media/"):
-                target = os.path.join(outdir, os.path.basename(name))
-                with open(target, "wb") as f:
-                    f.write(zf.read(name))
-                written.append(target)
+        for member in zf.infolist():
+            if member.filename.startswith("word/media/"):
+                safe = os.path.basename(member.filename)
+                if safe in ("", ".", "..") or (os.name == "nt" and ":" in safe):
+                    continue
+                written.append(_write_exclusive(outdir, safe, zf.read(member)))
     return written
 
 
