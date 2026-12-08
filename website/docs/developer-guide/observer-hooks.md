@@ -64,6 +64,13 @@ behavior-affecting hooks:
 | `transform_tool_result` | May return a replacement tool result string after `post_tool_call`. |
 | `transform_llm_output` | May return a replacement final assistant text string. |
 
+The core side-effect evidence check runs after output transforms, so a plugin
+cannot introduce an unchecked completion claim. A denial such as “I haven’t
+deployed anything” does not trigger the warning, regardless of apostrophe style.
+“I haven’t uploaded anything, but I’ve deployed the release” still requires
+current-turn evidence for the deployment. Core does not append its advisory if
+the transformed reply already ends with the identical advisory.
+
 Telemetry plugins should treat these behavior-affecting returns as optional
 compatibility features, not as observability requirements.
 

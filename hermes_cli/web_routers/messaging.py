@@ -720,8 +720,12 @@ async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Opti
             expires_at=datetime.fromtimestamp(expires_at_ts, UTC).isoformat().replace("+00:00", "Z"),
             expires_at_ts=expires_at_ts, profile=target_profile,
         )
-        already_linked = not body.reset_session and (session_path / "creds.json").exists()
-        if already_linked:  # creds on disk: report connected without pairing
+        from gateway.platforms.whatsapp_common import whatsapp_creds_issue
+
+        # Only a creds.json the bridge will load is a link. An empty or truncated file (a full disk, a
+        # killed write) used to be reported as "connected" without ever showing a QR.
+        already_linked = not body.reset_session and whatsapp_creds_issue(session_path / "creds.json") is None
+        if already_linked:  # loadable creds on disk: report connected without pairing
             account_id, account_name, account_phone = _whatsapp_linked_account_from_session(session_path)
             fields.update(status="connected", account_id=account_id, account_name=account_name, account_phone=account_phone)
 

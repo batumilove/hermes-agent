@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from agent.side_effect_evidence import build_side_effect_evidence_footer
 from agent.turn_finalizer import finalize_turn
 
 
@@ -256,12 +259,18 @@ def test_final_response_warns_on_unsupported_deployment_claim(monkeypatch):
     assert "Side-effect evidence regulator" not in agent.persisted_messages[-1]["content"]
 
 
-def test_transformed_deployment_claim_is_checked_after_plugin_hook(monkeypatch):
+@pytest.mark.parametrize("plugin_warns", [False, True])
+def test_transformed_deployment_claim_is_checked_after_plugin_hook(monkeypatch, plugin_warns):
     """A plugin cannot introduce an unchecked side-effect success claim."""
+
+    claim = "Deployed to production, status: PASS"
+    transformed = claim
+    if plugin_warns:
+        transformed += "\n\n" + build_side_effect_evidence_footer([], claim)
 
     def invoke_hook(name, **_kwargs):
         if name == "transform_llm_output":
-            return ["Deployed to production, status: PASS"]
+            return [transformed]
         return []
 
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke_hook)
@@ -283,12 +292,11 @@ def test_transformed_deployment_claim_is_checked_after_plugin_hook(monkeypatch):
     )
 
     assert result["final_response"].startswith("Deployed to production")
-    assert "Side-effect evidence regulator" in result["final_response"]
+    assert result["final_response"].count("Side-effect evidence regulator") == 1
     assert agent.persisted_messages is not None
     # Upstream transforms before the first durable write (#44239); retain that
     # response while keeping the evidence regulator as delivery-only guidance.
-    assert agent.persisted_messages[-1]["content"] == "Deployed to production, status: PASS"
-    assert "Side-effect evidence regulator" not in agent.persisted_messages[-1]["content"]
+    assert agent.persisted_messages[-1]["content"] == transformed
 
 
 

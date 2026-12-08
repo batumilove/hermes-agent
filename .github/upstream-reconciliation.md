@@ -79,9 +79,13 @@ and preserves both histories. The review branch imports that exact source tree
 as one commit whose parent is the current live head, followed by a metadata-only
 provenance commit.
 
-The verified GitHub ruleset `19142865` requires linear history and the status
-context `All required checks pass`; pull requests permit squash or rebase.
-Protection remains unchanged. Version 2 provenance records exactly
+The `batumi/live` GitHub ruleset `19142865` requires both GitHub Actions'
+`All required checks pass` (`integration_id: 15368`) and `Sandchest`
+(`integration_id: 5643482`) as of 2026-12-08. Pull requests must be up to date
+with the base branch and have resolved review threads. The ruleset requires
+linear history and permits squash or rebase merges.
+
+Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
 The projected tree removes **only** `.github/upstream-sync-provenance.json`.
 The source must contain the recorded upstream base in its ancestry and base

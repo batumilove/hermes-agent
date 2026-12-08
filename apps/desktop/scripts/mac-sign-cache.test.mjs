@@ -218,6 +218,20 @@ test('the signer hands cache-signed binaries to osx-sign as ignored and still se
   }
 })
 
+test('without a signing identity, local packs skip signing and release packs fail', async () => {
+  const sign = vi.fn()
+  const policy = { ignore: () => false }
+  const packager = { helper: { getOptionsForFile: vi.fn() } }
+  /** @type {import('@electron/osx-sign').SignOptions} */
+  const opts = { app: 'Hermes.app', platform: 'darwin' }
+  const local = createMacSigner(policy, { env: {}, sign })
+  const release = createMacSigner(policy, { env: { HERMES_PAYLOAD_TAG: 'v1.0.0' }, sign })
+  await expect(local(opts, packager)).resolves.toBeUndefined()
+  await expect(release(opts, packager)).rejects.toThrow('A macOS signing identity is required')
+  expect(packager.helper.getOptionsForFile).not.toHaveBeenCalled()
+  expect(sign).not.toHaveBeenCalled()
+})
+
 test('the signer does not seal an app when cache signing fails verification', async () => {
   const f = fixture()
   try {

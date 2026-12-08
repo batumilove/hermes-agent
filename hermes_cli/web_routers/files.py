@@ -39,8 +39,9 @@ from hermes_cli.web_server_remote_media import remote_media_response
 from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
-    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
-    _is_unmapped_container_path, _managed_file_entry, _managed_response_meta, _resolve_managed_path,
+    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _confine_managed_path, _file_url_path,
+    _fs_path, _hosted_fs_read_guard, _is_unmapped_container_path, _managed_file_entry,
+    _managed_files_policy, _managed_fs_input, _managed_response_meta, _resolve_managed_path,
     _session_workspace,
 )
 from hermes_cli.web_models import (
@@ -240,7 +241,7 @@ def _fs_read_bytes(target: Path, limit: Optional[int] = None) -> bytes:
         raise HTTPException(status_code=400, detail=str(exc) or "File read failed")
 
 
-def _fs_find_git_root(start: Path) -> str | None:
+def _fs_find_git_root(start: Path, boundary: Path | None = None) -> str | None:
     directory = start
     for _ in range(50):
         try:
@@ -249,7 +250,7 @@ def _fs_find_git_root(start: Path) -> str | None:
         except OSError:
             return None
         parent = directory.parent
-        if parent == directory:
+        if parent == directory or directory == boundary:
             return None
         directory = parent
     return None
@@ -315,6 +316,10 @@ def _fs_backend(profile: Optional[str] = None):
     with _profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
+    if (str(terminal.get("backend") or "").strip().lower() == "ssh"
+            and _managed_files_policy(None, create_root=False).locked_root is not None):
+        # A local managed root provides no authority over an SSH filesystem.
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
     for key, env_name in {
         "ssh_host": "TERMINAL_SSH_HOST",
         "ssh_user": "TERMINAL_SSH_USER",
@@ -1017,6 +1022,7 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
             return await asyncio.to_thread(backend.list_dir, path, _FS_READDIR_HIDDEN)
         except Exception as exc:
             _raise_fs_backend_error(exc)
+    path, _root = _managed_fs_input(path)
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     _hosted_fs_read_guard(target, request)
     try:
@@ -1083,8 +1089,8 @@ async def fs_read_text(
 async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     """Overwrite (or create) a UTF-8 text file for the in-app spot editor.
 
-    Mirrors the Electron ``hermes:fs:writeText`` hardening: path validated by
-    ``_fs_path``, the parent must already exist (never build trees), only
+    Mirrors the Electron ``hermes:fs:writeText`` hardening: the path is resolved
+    and checked against any locked root, the parent must already exist, only
     regular files may be replaced, payload size-capped, staged to a sibling
     temp file and ``os.replace``-d so a crash can't truncate the original.
     Stale-on-disk detection is the client's job (re-read before save). The
@@ -1108,7 +1114,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         return {"ok": True, "path": target, "byteSize": byte_size}
 
     target = await _fs_download_path(
-        payload.path, profile, payload.session_id, session=session, decode_fallback=False, own_sandbox_only=True,
+        payload.path, profile, payload.session_id, session=session, for_write=True,
     )
     if len(text.encode("utf-8")) > _FS_TEXT_WRITE_MAX_BYTES:
         raise HTTPException(status_code=413, detail="Content too large")
@@ -1129,30 +1135,33 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
     if not target.parent.is_dir():
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
-    tmp = target.with_name(f".{target.name}.hermes-tmp-{os.getpid()}")
+    tmp = target.with_name(f".{target.name}.hermes-tmp-{secrets.token_hex(8)}")
     try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, target)
+        handle = tmp.open("x", encoding="utf-8")
+        try:
+            with handle:
+                handle.write(text)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
     except PermissionError:
-        tmp.unlink(missing_ok=True)
         raise HTTPException(status_code=403, detail="File is not writable")
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail=f"Could not write file: {exc}")
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 
 async def _fs_download_path(
     path: str, profile: Optional[str], session_id: Optional[str], *, session: Optional[dict] = None,
-    decode_fallback: bool = True, own_sandbox_only: bool = False,
+    for_write: bool = False,
 ) -> Path:
     # Resolve container paths in the requested profile's sandbox, not the active one's.
-    # A write passes decode_fallback=False: it must never land on a decoded twin of its name.
-    # A session's write also passes own_sandbox_only: reads fall back to the shared sandbox
-    # when the session's own copy is gone, a Save must not (409 instead).
+    # Writes use the literal filename and require the session's own sandbox copy.
     # *session* is the row the route's _fs_owned_session already returned for *session_id*;
     # a caller that passes none gets the same lookup here.
+    path, root = _managed_fs_input(path, relative_to_root=session_id is None)
     profile_home = _fs_profile_home(profile)
+    cwd = workspace_key = workspace_cwd = ""
     if session_id is not None:
         if session is None:
             session = await _fs_owned_session(session_id, profile)
@@ -1161,11 +1170,11 @@ async def _fs_download_path(
         # The profile's scope qualifies the key its turns registered the session's workspace under.
         with _agent_path_scope(profile_home):
             workspace_key, workspace_cwd = _session_workspace(session_id, cwd)
-        return _agent_fs_path(
-            path, cwd=cwd, profile_home=profile_home, workspace_key=workspace_key,
-            workspace_cwd=workspace_cwd, decode_fallback=decode_fallback, own_sandbox_only=own_sandbox_only,
-        )
-    return _agent_fs_path(path, profile_home=profile_home, decode_fallback=decode_fallback)
+    target = _agent_fs_path(
+        path, cwd=cwd if session_id is not None else None, profile_home=profile_home, workspace_key=workspace_key,
+        workspace_cwd=workspace_cwd, decode_fallback=not for_write, own_sandbox_only=for_write,
+    )
+    return _confine_managed_path(root, target) if for_write and root is not None else target
 
 
 async def _fs_owned_session(session_id: Optional[str], profile: Optional[str]) -> Optional[dict]:
@@ -1388,13 +1397,15 @@ async def fs_git_root(path: str, profile: Optional[str] = None):
             return {"root": await asyncio.to_thread(backend.git_root, path)}
         except Exception as exc:
             _raise_fs_backend_error(exc)
+    path, _root = _managed_fs_input(path)
     target = _fs_path(path)
+    boundary = _hosted_fs_read_guard(target)
     try:
         st = target.stat()
         start = target if stat.S_ISDIR(st.st_mode) else target.parent
     except OSError:
         start = target
-    return {"root": _fs_find_git_root(start)}
+    return {"root": _fs_find_git_root(start, boundary)}
 
 
 @router.get("/api/fs/default-cwd")

@@ -101,6 +101,7 @@ test('nested Chromium uses the same keychain certificate selector as the install
   const packager = {
     config: {},
     resourceList: Promise.resolve([]),
+    getResource: async () => undefined,
     codeSigningInfo: {
       value: Promise.resolve().then(() => {
         ready = true
@@ -132,7 +133,7 @@ test('nested Chromium uses the same keychain certificate selector as the install
     const helper = new MacTargetHelper(packager)
     const nested = await resolveSigningIdentity(packager, readIdentity)
     const identity = await helper.findSigningIdentity('mac', undefined, keychain, false)
-    const outer = await helper.buildSignOptions(app, identity, undefined, keychain, undefined, 'mac')
+    const outer = await helper.buildSignOptions(app, identity, undefined, keychain, undefined, 'mac', true)
     const calls = []
     const signed = signNestedChromium(payload, {
       ...nested, entitlements, exec: (cmd, args) => calls.push([cmd, ...args])
