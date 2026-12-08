@@ -11,7 +11,10 @@ import { rehashPayloadDigests } from './payload-digests.mjs'
 export function createMacSigner(policy, { env = process.env, makeCache = createMacSignCache, team = identityTeam, sign: signApp } = {}) {
   return async (opts, packager) => {
     const target = opts.platform === 'mas' ? (opts.type === 'development' ? 'mas-dev' : 'mas') : 'mac'
-    const optionsForFile = await packager.helper.getOptionsForFile(opts.app, target, policy)
+    const identity = opts.identity
+    const optionsForFile = await packager.helper.getOptionsForFile(
+      opts.app, target, policy, identity ? { name: identity } : undefined
+    )
     const inheritedIgnore = opts.ignore
     /** @param {string} file */
     const ignored = file => (typeof inheritedIgnore === 'function' && inheritedIgnore(file)) || policy.ignore(file)
@@ -19,7 +22,6 @@ export function createMacSigner(policy, { env = process.env, makeCache = createM
     // the signature cache with the arguments osx-sign would use (inherited
     // entitlements, hardened runtime, secure timestamp); osx-sign then skips them
     // and still seals every bundle and the app.
-    const identity = opts.identity
     const enabled = target === 'mac' && env.HERMES_MAC_SIGNATURE_CACHE && identity &&
       policy.entitlementsInherit && policy.hardenedRuntime
     const cache = enabled && policy.entitlementsInherit ? makeCache({
