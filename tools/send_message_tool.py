@@ -497,6 +497,7 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
             return {"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"}
     from gateway.platforms.base import BasePlatformAdapter
     total = len(media_files)
+    unconfirmed = []
     for index, descriptor in enumerate(media_files):
         media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
         if not isinstance(media_path, str) or not media_path:
@@ -519,12 +520,21 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
             detail = _bounded_send_error(exc)
         else:
             if last_result.success:
+                raw = last_result.raw_response
+                if isinstance(raw, dict) and raw.get("ambiguous"):
+                    unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
         return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
-    return {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    if unconfirmed:
+        # Frame sent, ack lost: possibly delivered. A failure here would invite a duplicate re-send.
+        result["delivery_unconfirmed"] = (
+            f"media file(s) {unconfirmed} of {total} were sent but the platform never confirmed "
+            "receipt; they may already be in the chat, so do not resend them")
+    return result
 
 
 async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
@@ -677,7 +687,7 @@ _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, yuanbao, fei
 
 
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None):
+                            force_document=False, mentions=None, args=None, strict_topic=False):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
     Weixin first (its native helper must not be blocked by unrelated optional imports such as
     lark-oapi), Telegram (chunks itself), plugin standalone media, native chunked, generic text."""
@@ -691,6 +701,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     if platform == Platform.TELEGRAM:
         return await _send_telegram(
             pconfig.token, chat_id, message, media_files=media_files, thread_id=thread_id, force_document=force_document,
+            strict_topic=strict_topic,
             disable_link_previews=bool(getattr(pconfig, "extra", {}) and pconfig.extra.get("disable_link_previews")))
     from gateway.platforms.base import BasePlatformAdapter
     max_len = _platform_max_length(platform)

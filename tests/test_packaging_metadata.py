@@ -56,18 +56,20 @@ def test_starlette_server_pins_and_lock_exclude_cve_2026_48710():
 CA_TRUST_PACKAGES = {"certifi"}
 
 
-def test_release_age_preserves_ca_trust_and_reviewed_security_exception():
-    """Keep the global cooldown and bound the approved decoder exception."""
+def test_every_dependency_is_held_to_one_three_day_release_age():
+    """Hermes's deps must be >= 3 days old when locked, exact pins included (Teknium ruling).
+
+    A per-package exemption or date would quietly let a fresh release into the lock; the
+    check runs at lock time only, so users never need a mirror that serves upload times.
+    The sole exception is CA trust stores: a CA revocation must ship the day it is released.
+    """
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     uv = manifest["tool"]["uv"]
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert uv["exclude-newer"] == "3 days"
     exempt = uv.get("exclude-newer-package", {})
-    assert set(exempt) <= CA_TRUST_PACKAGES | {"brotlicffi"}, exempt
-    assert all(value is False for name, value in exempt.items() if name in CA_TRUST_PACKAGES), exempt
-    if "brotlicffi" in exempt:
-        assert exempt["brotlicffi"] == "2026-10-23T00:00:00Z"
-        assert {row["version"] for row in lock["package"] if row["name"] == "brotlicffi"} == {"1.2.1.0"}
+    assert set(exempt) <= CA_TRUST_PACKAGES, exempt
+    assert all(value is False for value in exempt.values()), exempt
     assert lock["options"].get("exclude-newer-span") == "P3D"
     assert lock["options"].get("exclude-newer-package", {}) == exempt
 
@@ -114,7 +116,7 @@ def test_httpx2_pins_and_lock_exclude_ghsa_7mj9_2mp8_4m2p_family():
 
 def test_build_and_lock_helpers_exclude_reviewed_advisories():
     """Fixed boundaries for filelock permissions and setuptools archive handling."""
-    floors = {"filelock": Version("4.2.1"), "setuptools": Version("84.1.0")}
+    floors = {"filelock": Version("4.3.0"), "setuptools": Version("84.1.0")}
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     for name, floor in floors.items():
         versions = [Version(row["version"]) for row in lock["package"] if row["name"] == name]
@@ -126,14 +128,14 @@ def test_build_and_lock_helpers_exclude_reviewed_advisories():
     assert len(pins) == 1 and pins[0].operator == "=="
     assert Version(pins[0].version) >= floors["setuptools"]
 
-def test_tornado_constraint_and_lock_exclude_october_2026_advisories():
-    """GHSA-pcg2-g6cj-q92c / pw9p-v7r6-gx4p / r4j5-9xpp-3985."""
-    floor = Version("6.6")
+def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
+    """Include the follow-up fix for GHSA-5cjw-f85j-cv6r."""
+    floor = Version("6.6.1")
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     requirements = [Requirement(spec) for spec in manifest["tool"]["uv"]["constraint-dependencies"]]
     requirement = next(req for req in requirements if req.name == "tornado")
     assert floor in requirement.specifier
-    assert Version("6.5.10") not in requirement.specifier
+    assert Version("6.6") not in requirement.specifier
     assert Version("7") not in requirement.specifier
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = [Version(row["version"]) for row in lock["package"] if row["name"] == "tornado"]

@@ -720,6 +720,7 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
         self._approval_state: dict[int, str] = {}  # message_id → session_key
+        self._approval_request_ids: dict[int, str] = {}  # message_id → tools.approval request id
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, str] = {}  # clarify_id → session_key
         # "important" (default): only final responses, approvals and slash confirmations notify;
@@ -1070,6 +1071,14 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
         DM-topic id does not match the Hermes topic lane and can render the message in a different chat
         lane.
         """
+        if (metadata or {}).get("strict_topic"):
+            direct = cls._direct_topic_kwargs(metadata)
+            if direct is not None:
+                return direct
+            topic = cls._message_thread_id_for_send(thread_id)
+            if topic is None:
+                raise ValueError("Explicit scheduled Telegram topic cannot be routed without a topic")
+            return {"message_thread_id": topic}
         fallback = cls._dm_topic_fallback(metadata)
         if fallback and reply_to_mode != "off":
             if reply_to_message_id is None:
@@ -1167,23 +1176,8 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
     @classmethod
     def _should_retry_without_dm_topic_reply_anchor(
         cls, error: Exception, metadata: Optional[dict[str, Any]], reply_to_message_id: Optional[int]) -> bool:
-        """True when a DM-topic send should be retried with routing stripped: (1) stale anchor — reply
-        target deleted; (2) anchor-less synthetic send whose ``direct_messages_topic_id`` Bot API rejects.
-
-        2. The synthetic-event case (added when #27937 introduced ``direct_messages_topic_id`` fallback for
-        sends without an anchor): if Bot API rejects the topic id itself with any BadRequest that mentions
-        topic/thread routing, we retry without routing rather than dropping the message.
-        """
-        if not cls._dm_topic_fallback(metadata) or not cls._is_bad_request_error(error):
-            return False
-        err_lower = str(error).lower()
-        if reply_to_message_id is not None and "message to be replied not found" in err_lower:
-            return True
-        if not metadata.get("direct_messages_topic_id"):  # topic id rejected → plain DM send
-            return False
-        topic_markers = (
-            "direct_messages_topic", "message thread not found", "thread not found", "topic_closed", "topic_deleted", "topic not found")
-        return any(marker in err_lower for marker in topic_markers)
+        from plugins.platforms.telegram.adapter_thread_retry import should_retry_without_dm_topic_reply_anchor
+        return should_retry_without_dm_topic_reply_anchor(cls, error, metadata, reply_to_message_id)
 
     async def _send_with_dm_topic_reply_anchor_retry(
         self, send_fn: Any, send_kwargs: dict[str, Any], metadata: Optional[dict[str, Any]],
@@ -4276,8 +4270,11 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
             approval_id = next(self._approval_counter)
             buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
                        for label, choice, _ in prompt.actions]
-            return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), (
-                lambda msg: self._approval_state.__setitem__(approval_id, prompt.session_key))
+            def on_sent(_msg):
+                self._approval_state[approval_id] = prompt.session_key
+                if prompt.request_id:
+                    self._approval_request_ids[approval_id] = prompt.request_id
+            return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
         return await self._send_prompt(
             "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
             thread_id=self._metadata_thread_id(prompt.metadata), reply_to_mode=self._reply_to_mode)
@@ -4776,13 +4773,14 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
             _toast("platform.telegram.approval.toast_already_resolved"))
         if not session_key:
             return
+        request_id = self._approval_request_ids.pop(approval_id, None)
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         try:
             # Rendering happens after so the message reflects what actually occurred: a tap that lands after
             # the approval wait timed out (count == 0) must NOT claim "Approved" — the command was already
             # denied and will not run (#63501 regression follow-up: 60s waits made stale taps common).
-            from tools.approval import resolve_gateway_approval
-            count = resolve_gateway_approval(session_key, choice)
+            from tools.approval import resolve_gateway_approval_card
+            count = resolve_gateway_approval_card(session_key, choice, request_id)
             logger.info(
                 "Telegram button resolved %d approval(s) for session %s (choice=%s, user=%s)", count, session_key, choice, user_display)
         except Exception as exc:

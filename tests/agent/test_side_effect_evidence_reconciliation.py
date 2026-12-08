@@ -36,10 +36,19 @@ def test_markdown_parity_heading_is_descriptive_not_a_fresh_claim():
         "Current state: the service is deployed to production.",
         "Inspection shows the runtime was deployed before this turn.",
         "The service was not deployed.",
+        "I haven’t changed the directory protection or deployed anything.",
+        "The release wasn‘t deployed.",
     ],
 )
 def test_non_fresh_deployment_descriptions_do_not_require_evidence(response):
     assert not _warns(response)
+
+
+def test_typographic_denial_does_not_hide_a_separate_affirmative_claim():
+    footer = build_side_effect_evidence_footer(
+        [], "I haven’t uploaded anything, but I’ve deployed the release."
+    )
+    assert "evidence for: deploy." in footer
 
 
 @pytest.mark.parametrize(

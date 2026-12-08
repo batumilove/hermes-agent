@@ -487,7 +487,7 @@ def _apply_output_hooks(
     try:
         from agent.side_effect_evidence import build_side_effect_evidence_footer
         footer = build_side_effect_evidence_footer(messages, final_response)
-        if footer:
+        if footer and not final_response.rstrip().endswith("\n\n" + footer):
             final_response = final_response.rstrip() + "\n\n" + footer
     except Exception as exc:
         logger.debug("side-effect evidence verifier footer failed: %s", exc, exc_info=True)
