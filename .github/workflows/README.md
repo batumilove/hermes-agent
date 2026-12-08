@@ -38,7 +38,7 @@ pull_request / push main
  │                             │          case-collision, blob-size, lazy-deps-guard
  │                             ├─ PR only: history-check, lockfile-diff, prompt-surface-diff,
  │                             │           supply-chain-audit
- │                             └─ all-checks-pass  ← the ONLY required branch-protection check
+ │                             └─ all-checks-pass  ← GitHub Actions aggregate gate
  ├─ docker.yml   (own run; build/test, push :main on main)
  ├─ nix.yml      (own run; nix flake check)
  └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk
@@ -152,7 +152,7 @@ Blacksmith.
 
 ## Regular CI: `ci.yaml`
 
-**Name:** `CI`. **Required check:** `All required checks pass (v2)`.
+The `CI` workflow reports `All required checks pass`.
 
 ### Triggers
 
@@ -239,7 +239,7 @@ of every suite that reads it.
 | Prompt surface diff | `prompt-surface-diff.yml` | PR and `python` (advisory) | push, or no Python change |
 | Lint Docker scripts | `docker-lint.yml` | `docker_meta` | no Docker meta change |
 | Supply-chain scan | `supply-chain-audit.yml` | PR and (`scan` or `deps`) | push, or neither lane |
-| All required checks pass (v2) | inline | `always()` | never |
+| All required checks pass | inline | `always()` | never |
 | CI timing report | inline | `always()`. Saves a baseline on `main`; makes a diff report on PRs | never |
 
 Not part of `ci.yaml`: the Docker image build, `nix flake check`, and the OSV
@@ -261,9 +261,9 @@ ones. OSV runs on a weekly schedule.
   jobs (`history-check`, `lockfile-diff`, `prompt-surface-diff`,
   `supply-chain`) and the deferred `e2e-desktop` may skip.
 
-Branch protection requires only this check. The `(v2)` suffix is deliberate.
-When a new job joins the required set, bump the version here and in the
-`protect-main` ruleset together, so old greens on open PRs stop counting.
+The `batumi/live` ruleset `19142865` requires both `All required checks pass`
+from GitHub Actions (app `15368`) and `Sandchest` (app `5643482`). Strict
+enforcement requires the pull request branch to be up to date with the base.
 
 ### Release mode (`inputs.release == true`)
 
