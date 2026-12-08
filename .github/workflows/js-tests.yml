@@ -98,7 +98,9 @@ jobs:
           working-directory: website
 
       - name: Prepare locked Electron runtime before parallel checks
-        run: node scripts/build/electron-runtime.mjs --source .
+        uses: ./.github/actions/retry
+        with:
+          command: node scripts/build/electron-runtime.mjs --source .
 
       # The WhatsApp bridge is a standalone npm package, outside the root
       # workspaces, so run-workspace-checks never sees it. Two of its suites

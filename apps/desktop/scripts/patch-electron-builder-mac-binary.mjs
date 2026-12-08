@@ -12,7 +12,7 @@ const signerRequire = createRequire(signerEntry)
 const binaryEntry = signerRequire.resolve('isbinaryfile')
 const signerVersion = JSON.parse(fs.readFileSync(path.resolve(path.dirname(signerEntry), '../package.json'), 'utf8')).version
 const binaryVersion = JSON.parse(fs.readFileSync(path.resolve(path.dirname(binaryEntry), '../package.json'), 'utf8')).version
-if (signerVersion !== '2.4.0' || binaryVersion !== '5.0.7') {
+if (signerVersion !== '2.7.2' || binaryVersion !== '5.0.7') {
   throw new Error('Revalidate signing probe ownership for the installed osx-sign/isbinaryfile versions')
 }
 

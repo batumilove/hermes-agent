@@ -324,6 +324,7 @@ RUN /opt/hermes/.venv/bin/python -I scripts/generate_icons.py --source /opt/herm
 FROM runtime_base AS frontend_build
 COPY package.json package-lock.json .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
 COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
@@ -347,6 +348,7 @@ RUN node scripts/build/tui.mjs --source /opt/hermes --out /opt/products/tui && \
 FROM runtime_base AS webapp_build
 COPY package.json package-lock.json .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/desktop/scripts/build-webapp.mjs apps/desktop/scripts/
 COPY apps/shared/package.json apps/shared/
