@@ -49,11 +49,17 @@
     "uuid": "14.0.2",
     "nanoid": "3.3.20",
     "js-yaml": "4.3.2",
-    "dompurify": "3.4.17",
+    "cross-spawn": "7.1.2",
+    "dompurify": "3.5.0",
+    "http-proxy-middleware@^2": "2.0.12",
+    "terser": "5.51.4",
+    "websocket-driver": "0.8.3",
+    "ws@^7": "7.5.14",
+    "ws@^8": "8.23.0",
     "mermaid": "11.17.2",
     "katex": "0.19.0",
     "image-size": "npm:@nous-research/image-size@2.0.3",
-    "tar": "7.5.22",
+    "tar": "8.0.2",
     "qs": "6.16.2",
     "nanoid@^3": "3.3.20",
     "brace-expansion": "5.0.12",
@@ -71,12 +77,12 @@
     "launch-editor": "2.14.2",
     "body-parser@^1": "1.20.9",
     "glob@^10": {
-      ".": "14.0.3",
-      "minimatch": "11.0.3"
+      ".": "14.0.8",
+      "minimatch": "11.0.10"
     },
     "glob@^13": {
-      ".": "14.0.3",
-      "minimatch": "11.0.3"
+      ".": "14.0.8",
+      "minimatch": "11.0.10"
     },
     "minimatch": "$minimatch"
   },

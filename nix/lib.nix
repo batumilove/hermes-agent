@@ -215,6 +215,7 @@ let
       (repoRoot + "/package.json")
       (repoRoot + "/package-lock.json")
       (repoRoot + "/vendor/npm/minimatch-compat")
+      (repoRoot + "/vendor/npm/tar-compat")
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs
   );
@@ -260,6 +261,7 @@ let
     # importNpmLock treats relative directory resolutions as workspace links;
     # this installed local package is packed instead, with its own dependencies.
     packageSourceOverrides."node_modules/minimatch" = repoRoot + "/vendor/npm/minimatch-compat";
+    packageSourceOverrides."node_modules/tar" = repoRoot + "/vendor/npm/tar-compat";
     package = rootPackageJson // lib.optionalAttrs (rootPackageJson ? overrides) {
       overrides = offlineOverrides;
     };

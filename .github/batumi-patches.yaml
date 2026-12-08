@@ -5,6 +5,36 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: operational-routing-acceptance-docs
+  kind: compatibility
+  rationale: Explain complete Mattermost mention tokens and observable routing acceptance,
+    and distinguish launch-time update recovery from an observation-only plan handler.
+  paths:
+  - website/docs/user-guide/messaging/mattermost.md
+  - website/docs/developer-guide/source-update-completion.md
+  tests:
+  - python scripts/check_fork_delta.py
+  retirement: Remove when upstream documents equivalent mention-boundary acceptance and
+    launch-time completion receipt reconciliation.
+- id: whatsapp-unusable-session-credentials
+  kind: core
+  rationale: Reject unusable WhatsApp credential files before gateway startup and
+    require usable credentials before the dashboard or CLI reports an existing link.
+  paths:
+  - gateway/platforms/whatsapp_common.py
+  - hermes_cli/main_platform_setup.py
+  - hermes_cli/web_routers/messaging.py
+  - plugins/platforms/whatsapp/adapter.py
+  - tests/gateway/test_whatsapp_connect.py
+  - tests/gateway/test_whatsapp_creds_issue.py
+  - tests/hermes_cli/test_whatsapp_dashboard_repair.py
+  - tests/hermes_cli/test_whatsapp_setup_ordering.py
+  - website/docs/user-guide/messaging/whatsapp.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_whatsapp_connect.py tests/gateway/test_whatsapp_creds_issue.py
+    tests/hermes_cli/test_whatsapp_dashboard_repair.py tests/hermes_cli/test_whatsapp_setup_ordering.py
+  retirement: Remove when upstream rejects unusable WhatsApp credential files with
+    equivalent coverage of gateway startup, dashboard pairing, and CLI setup.
 - id: insights-private-stage-metadata
   kind: extension
   rationale: Preserve bounded read-only Insights metadata extraction and new-only private
@@ -836,8 +866,21 @@ patches:
     advisory. Pin MCP 2.2.0 to close GHSA-84m7-p3x7-pcfv session resource exhaustion. November fixes
     pyasn1, joi, follow-redirects, glob and minimatch advisories, retaining legacy callable consumers
     through a first-party adapter to the patched minimatch engine and validating the Nix offline closure.
-    Docker frontend stages include the local adapter and the matching npm install configuration.
+    Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
+    include both local adapters and the matching npm install configuration.
   paths:
+  - apps/desktop/package.json
+  - apps/desktop/electron-builder.config.cjs
+  - apps/desktop/scripts/mac-sign.mjs
+  - apps/desktop/scripts/mac-sign-cache.test.mjs
+  - apps/desktop/scripts/mac-sign.test.mjs
+  - apps/desktop/scripts/patch-electron-builder-mac-binary.mjs
+  - apps/desktop/scripts/sign-nested-chromium.test.mjs
+  - apps/desktop/scripts/stage-native-deps.mjs
+  - apps/desktop/scripts/stage-native-deps.test.mjs
+  - tests-js/dependency-glob-compatibility.test.mjs
+  - tests-js/package.json
+  - web/package.json
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - .npmrc
@@ -868,6 +911,7 @@ patches:
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts
