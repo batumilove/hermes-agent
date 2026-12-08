@@ -183,7 +183,7 @@ jobs:
             printf -- '- New upstream base: `%s`\n' "$upstream_sha"
             printf -- '- Immutable source: `%s` (`%s`)\n' "$source_head" "$source_branch"
             printf -- '- Exact projected import tree: `%s`\n\n' "$source_tree"
-            printf 'The controller used Git objects only and executed no incoming scripts. This draft requires the Sandchest check and human review; squash/rebase preserves the projected-tree proof. Keep the source branch reachable for provenance validation.\n'
+            printf 'The controller used Git objects only and executed no incoming scripts. Review the draft and follow the base branch rules before merging. Squash or rebase preserves the projected-tree proof. Keep the source branch reachable for provenance validation.\n'
           } > "$scratch/body.md"
           pr_url=$(gh pr create \
             --repo "$GITHUB_REPOSITORY" --base batumi/live --head "$branch" --draft \
