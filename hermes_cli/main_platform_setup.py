@@ -152,7 +152,7 @@ def cmd_whatsapp(args):
 
     _whatsapp_allowed_users(wa_mode, get_env_value, save_env_value)
 
-    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
+    from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir, whatsapp_creds_issue
     bridge_dir = resolve_whatsapp_bridge_dir()
     bridge_script = bridge_dir / "bridge.js"
     if not bridge_script.exists():
@@ -161,10 +161,10 @@ def cmd_whatsapp(args):
     if not _whatsapp_install_bridge(bridge_dir):
         return
 
-    # Existing session: re-pair or keep.
+    # Existing session: re-pair or keep. A creds.json the bridge cannot load is no session.
     session_dir = get_hermes_home() / "whatsapp" / "session"
     session_dir.mkdir(parents=True, exist_ok=True)
-    if (session_dir / "creds.json").exists():
+    if whatsapp_creds_issue(session_dir / "creds.json") is None:
         print("✓ Existing WhatsApp session found")
         if _yes_no("\n  Re-pair? This will clear the existing session. [y/N] "):
             shutil.rmtree(session_dir, ignore_errors=True)
@@ -203,7 +203,7 @@ def cmd_whatsapp(args):
             cwd=str(bridge_dir), env=with_hermes_node_path(), check=False)
 
     print()
-    if not (session_dir / "creds.json").exists():
+    if whatsapp_creds_issue(session_dir / "creds.json") is not None:
         print("⚠ Pairing may not have completed. Run 'hermes whatsapp' to try again.")
         return
     # Only enable WhatsApp now that pairing actually succeeded (see above).
