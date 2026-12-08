@@ -79,8 +79,10 @@ and preserves both histories. The review branch imports that exact source tree
 as one commit whose parent is the current live head, followed by a metadata-only
 provenance commit.
 
-The verified GitHub ruleset `19142865` requires linear history and the status
-context `All required checks pass`; pull requests permit squash or rebase.
+The verified GitHub ruleset `19142865` requires linear history, resolved review
+threads, and the `Sandchest` check run (`integration_id: 5643482`, updated
+2026-12-07 from GitHub Actions' `All required checks pass`); pull requests
+permit squash or rebase.
 Protection remains unchanged. Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
 The projected tree removes **only** `.github/upstream-sync-provenance.json`.
