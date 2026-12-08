@@ -239,14 +239,18 @@ of every suite that reads it.
 | Prompt surface diff | `prompt-surface-diff.yml` | PR and `python` (advisory) | push, or no Python change |
 | Lint Docker scripts | `docker-lint.yml` | `docker_meta` | no Docker meta change |
 | Supply-chain scan | `supply-chain-audit.yml` | PR and (`scan` or `deps`) | push, or neither lane |
+| Dependency vulnerability gate | `osv-scanner.yml` | `scan` | scan lane unselected |
 | All required checks pass | inline | `always()` | never |
 | CI timing report | inline | `always()`. Saves a baseline on `main`; makes a diff report on PRs | never |
 
-Not part of `ci.yaml`: the Docker image build, `nix flake check`, and the OSV
-scan. Docker and Nix run in their own workflows. A reusable-workflow call
-keeps the caller run "in progress", and GitHub refuses `gh run rerun` on a run
-that is in progress, so one slow job would block reruns of the fast required
-ones. OSV runs on a weekly schedule.
+Docker image builds and `nix flake check` run in separate workflows so their
+jobs do not delay retries of the CI run. GitHub accepts a rerun only after the
+workflow run finishes, including any jobs that run after the aggregate gate.
+
+`ci.yaml` calls the OSV lockfile scan when the classifier selects `scan`.
+The scanner also has a weekly schedule. Findings or scan errors fail the
+aggregate gate. Changes under `.github/` select all classified lanes, including
+`scan`, so a documentation edit there can surface existing lockfile findings.
 
 ### The gate: `all-checks-pass`
 
