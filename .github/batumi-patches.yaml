@@ -857,6 +857,9 @@ patches:
     through a first-party adapter to the patched minimatch engine and validating the Nix offline closure.
     Docker frontend stages include the local adapter and the matching npm install configuration.
   paths:
+  - apps/desktop/package.json
+  - tests-js/package.json
+  - web/package.json
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - .npmrc
