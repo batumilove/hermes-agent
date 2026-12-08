@@ -80,6 +80,7 @@ def _connect_patches(mock_proc, mock_fh):
         patch("builtins.open", return_value=mock_fh),
         patch("plugins.platforms.whatsapp.adapter.asyncio.sleep", new_callable=AsyncMock),
         patch("plugins.platforms.whatsapp.adapter.asyncio.create_task"),
+        patch("plugins.platforms.whatsapp.adapter.whatsapp_creds_issue", return_value=None),
     ]
     return base
 
@@ -150,7 +151,7 @@ class TestFileHandleClosedOnError:
         patches = _connect_patches(mock_proc, mock_fh)
 
         with patches[0], patches[1], patches[2], patches[3], patches[4], \
-             patches[5], patches[6], patches[7]:
+             patches[5], patches[6], patches[7], patches[8]:
             result = await adapter.connect()
 
         assert result is False
@@ -173,6 +174,7 @@ class TestConnectCleanup:
         with patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True), \
              patch.object(Path, "exists", autospec=True, side_effect=_path_exists), \
              patch("subprocess.run", return_value=install_result), \
+             patch("plugins.platforms.whatsapp.adapter.whatsapp_creds_issue", return_value=None), \
              patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
              patch("gateway.status_scoped_locks.release_scoped_lock") as mock_release:
             result = await adapter.connect()
@@ -548,6 +550,52 @@ class TestNoCredsPreflight:
         assert adapter._fatal_error_code != "whatsapp_not_paired"
 
 
+class TestUnusableCredsPreflight:
+    """A ``creds.json`` the bridge will not load is "not paired", not "paired but slow".
+
+    A full disk or a kill mid-write leaves an empty or truncated file behind. ``exists()`` let it
+    pass the preflight, so the gateway spawned a bridge that only printed QR codes, paid the 30s
+    timeout and queued WhatsApp again every few minutes.
+    """
+
+    @pytest.mark.parametrize("payload, issue", [
+        ("", "empty"),
+        ('{"me":{"id":"15550001111:1@s.whatsapp.net"', "not valid JSON"),
+        ("[]", "not a JSON object"),
+    ], ids=["empty", "truncated", "array"])
+    def test_unusable_creds_fail_once_as_not_paired(self, tmp_path, payload, issue):
+        adapter = _make_adapter()
+        adapter._session_path = tmp_path / "session"
+        adapter._session_path.mkdir()
+        (adapter._session_path / "creds.json").write_text(payload, encoding="utf-8")
+
+        with patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True), \
+             patch.object(Path, "exists", return_value=True):
+            assert adapter._preflight() is False
+
+        assert adapter.fatal_error_code == "whatsapp_not_paired"
+        assert adapter.fatal_error_retryable is False
+        assert f"creds.json at {adapter._session_path / 'creds.json'} is {issue}" in adapter.fatal_error_message
+        assert "Re-pair from the dashboard" in adapter.fatal_error_message
+
+    @pytest.mark.asyncio
+    async def test_connect_never_reaches_the_session_for_unusable_creds(self, tmp_path):
+        adapter = _make_adapter()
+        adapter._session_path = tmp_path / "session"
+        adapter._session_path.mkdir()
+        (adapter._session_path / "creds.json").write_text("", encoding="utf-8")
+        adapter._acquire_platform_lock = MagicMock(return_value=False)
+
+        with patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True), \
+             patch.object(Path, "exists", return_value=True):
+            assert await adapter.connect() is False
+
+        adapter._acquire_platform_lock.assert_not_called()  # bridge never started
+        assert adapter.fatal_error_code == "whatsapp_not_paired"
+        assert adapter.fatal_error_retryable is False
+        assert f"creds.json at {adapter._session_path / 'creds.json'} is empty" in adapter.fatal_error_message
+
+
 class TestNamedConnectFailures:
     """A failed connect names its cause; an unnamed False loops forever as an unclassified failure (#126358)."""
 
@@ -567,6 +615,7 @@ class TestNamedConnectFailures:
         ensure_import = MagicMock(side_effect=InstallError("venv", cause))
         with patch("plugins.platforms.whatsapp.adapter.check_whatsapp_requirements", return_value=True), \
              patch.object(Path, "exists", return_value=True), patch.dict(sys.modules, {"aiohttp": aiohttp_module}), \
+             patch("plugins.platforms.whatsapp.adapter.whatsapp_creds_issue", return_value=None), \
              patch("pm.extras.ensure_import", ensure_import), \
              patch("pm.install.lazy_installs_allowed", return_value=lazy_allowed), \
              patch("pm.environments.running_from_selected_environment", return_value=True):

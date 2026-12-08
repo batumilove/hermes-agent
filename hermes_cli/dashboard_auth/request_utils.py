@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from typing import Callable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -14,7 +14,7 @@ from hermes_cli.dashboard_auth.base import DashboardAuthProvider, ProviderError
 
 # Paths a post-login redirect must never land on: the auth flow itself (would loop) and any
 # ``/api/*`` target (raw JSON in the address bar, indistinguishable from a weaponised redirect).
-_NEXT_DENY_PREFIXES = ("/login", "/auth/", "/api/auth/")
+_NEXT_DENY_PREFIXES = ("//", "/login", "/auth/", "/api/")
 
 
 def client_ip(request: Request) -> str:
@@ -94,13 +94,16 @@ def cookie_origin_is_allowed(request: Request) -> bool:
 
 
 def is_safe_next_path(path: str) -> bool:
-    """Same-origin post-login target: rejects non-relative and protocol-relative (``//evil``)
-    values, the auth routes themselves, and every ``/api`` path."""
-    if not path.startswith("/") or path.startswith("//"):
+    """Validate a same-origin landing after decoding and resolving URL dot segments."""
+    while (decoded := unquote(path)) != path:
+        path = decoded
+    if (not path.startswith("/") or path.startswith("//") or "\\" in path
+            or any(ord(char) < 32 or ord(char) == 127 for char in path)):
         return False
-    if any(path == p or path.startswith(p) for p in _NEXT_DENY_PREFIXES):
-        return False
-    return not (path == "/api" or path.startswith("/api/"))
+    landing = urlsplit(path).path
+    normalized = urljoin("/", landing)
+    return all(target != "/api" and not target.startswith(_NEXT_DENY_PREFIXES)
+               for target in (landing, normalized))
 
 
 def access_token_max_age(session) -> int:
