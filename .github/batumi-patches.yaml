@@ -1241,6 +1241,7 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - ruff.toml
   - .github/upstream-reconciliation.md
+  - .github/workflows/README.md
   - tests/ci/test_update_ci_routing.py
   - scripts/ci/prepare_upgrade_source.py
   - tests/scripts/test_upgrade_source_checkout.py
