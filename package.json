@@ -64,7 +64,8 @@
     "undici@^7": "7.30.1",
     "postcss": "8.5.29",
     "postcss-selector-parser": "7.1.6",
-    "tar": "8.0.2",
+    "tar@^7": "$tar",
+    "tar@^8": "8.0.2",
     "ws@^8": "8.23.0",
     "axios@^1": "1.20.0",
     "fast-uri@^3": "3.1.9",
@@ -125,6 +126,7 @@
   "dependencies": {
     "js-yaml": "4.3.2",
     "semver": "7.7.4",
-    "minimatch": "file:vendor/npm/minimatch-compat"
+    "minimatch": "file:vendor/npm/minimatch-compat",
+    "tar": "file:vendor/npm/tar-compat"
   }
 }
