@@ -413,18 +413,14 @@ jobs:
   #   Release (inputs.release): strict — every required job must be
   #   `success`. A skipped required lane fails the gate; only the PR-only
   #   jobs (history-check, lockfile-diff, prompt-surface-diff, supply-chain) and
-  #   the deferred Desktop E2E (e2e-desktop) may skip. The OSV scan's
-  #   findings are advisory, but its execution is required.
+  #   the deferred Desktop E2E (e2e-desktop) may skip. When selected,
+  #   the OSV scan fails the gate on findings or execution errors.
   #
-  # Branch protection should require ONLY this check.
+  # The batumi/live ruleset requires this aggregate check and Sandchest.
   #
-  # The check name carries a version. The ruleset requires a check NAME, and a
-  # green check run recorded on a PR head stays valid forever, so a PR whose
-  # last CI predates a new required job still merges on that old green (32
-  # PRs merged without the code-health ratchet that way). When the required
-  # set gains a job every open PR must pass, bump the version here and in the
-  # protect-main ruleset in the same rollout: older greens then no longer
-  # count, and each PR needs one fresh CI run before it can merge.
+  # GitHub matches the aggregate by check name and reporting app. If a gate
+  # change needs fresh results from every open PR, coordinate a check-name
+  # change with the ruleset so existing green results cannot satisfy it.
   #
   # Outputs ``needs-json`` — a compact ``{job_name: result}`` dict — so
   # the live comment poller can list failed jobs in the PR comment.
