@@ -860,6 +860,9 @@ patches:
   paths:
   - apps/desktop/package.json
   - apps/desktop/scripts/mac-sign.mjs
+  - apps/desktop/scripts/mac-sign.test.mjs
+  - apps/desktop/scripts/patch-electron-builder-mac-binary.mjs
+  - apps/desktop/scripts/sign-nested-chromium.test.mjs
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
