@@ -82,15 +82,14 @@ jobs:
       - name: Validate installed derivative and stage original upstream identity
         run: python3 scripts/ci/svgr_upstream_tracking.py stage --installed
 
-      - name: Prepare least-privilege scanner tools and output
+      - name: Prepare scanner tools and output
         run: |
           set -euo pipefail
           install -d -m 0700 "$RUNNER_TEMP/osv-tools" "$RUNNER_TEMP/osv-output"
           image=ghcr.io/google/osv-scanner-action:v2.5.1@sha256:dcd947131d8d11b8d0964de6590661fb921a4ecbd7b90a7cb21083acfc3fd8cc
           container=$(docker create "$image")
           trap 'docker rm "$container"' EXIT
-          # The pinned image stores executables under mode-0700 /root.
-          # Extract unchanged binaries, never relax /root or run scans as root.
+          # The image stores its binaries under /root, which the runner UID cannot traverse.
           docker cp "$container:/root/osv-scanner" "$RUNNER_TEMP/osv-tools/osv-scanner"
           docker cp "$container:/root/osv-reporter" "$RUNNER_TEMP/osv-tools/osv-reporter"
 
@@ -144,9 +143,10 @@ jobs:
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
 
-          path = Path(__import__("os").environ["RUNNER_TEMP"]) / "osv-output/results.json"
+          path = Path(os.environ["RUNNER_TEMP"]) / "osv-output/results.json"
           if not path.is_file() or path.stat().st_size == 0:
               raise SystemExit("OSV scan did not produce results.json")
 
@@ -162,7 +162,7 @@ jobs:
       # Direct digest-pinned osv-reporter invocation (was
       # google/osv-scanner-action/osv-reporter-action@6e4298eb… # v2.5.1):
       # same rationale as the scanner step above. The reporter action uses
-      # entrypoint /root/osv-reporter in the same image.
+      # reporter binary in the same image.
       - name: Report vulnerabilities
         env:
           GITHUB_TOKEN: ${{ github.token }}

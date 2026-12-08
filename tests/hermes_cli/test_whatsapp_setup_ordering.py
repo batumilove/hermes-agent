@@ -138,3 +138,56 @@ def test_existing_pairing_skip_branch_enables_whatsapp(isolated_home, monkeypatc
 
     # The skip-rebar branch should have set the env var on its way out.
     assert _env_value(isolated_home, "WHATSAPP_ENABLED") == "true"
+
+
+def _run_wizard_to_the_qr(monkeypatch, bridge_run=None):
+    """Drive ``cmd_whatsapp`` past mode, allowlist and npm with every prompt answered "no".
+
+    ``bridge_run`` replaces the ``--pair-only`` bridge subprocess; the default stands in for a
+    bridge that exits without a scan.
+    """
+    from hermes_cli.main_platform_setup import cmd_whatsapp
+
+    monkeypatch.setenv("WHATSAPP_MODE", "bot")
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "15551234567")
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "n")
+    monkeypatch.setattr("hermes_cli.main._require_tty", lambda *_a, **_kw: None)
+    monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("subprocess.run", bridge_run or (lambda *_a, **_kw: MagicMock(returncode=0, stderr="")))
+    _orig_exists = Path.exists
+    # Bridge dependencies count as installed; every other path keeps its real exists().
+    monkeypatch.setattr(Path, "exists", lambda self: True if self.name == "node_modules" else _orig_exists(self))
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        cmd_whatsapp(MagicMock())
+    return buf.getvalue()
+
+
+def test_unusable_creds_offer_pairing_and_an_aborted_scan_stays_disabled(isolated_home, monkeypatch):
+    """A zero-byte creds.json (full disk, killed write) is no session: the wizard must not report
+    it as "configured and paired", and a scan that never happened must not enable WhatsApp."""
+    session = isolated_home / "whatsapp" / "session"
+    session.mkdir(parents=True)
+    (session / "creds.json").write_bytes(b"")
+
+    out = _run_wizard_to_the_qr(monkeypatch)
+
+    assert "Existing WhatsApp session found" not in out
+    assert "configured and paired" not in out
+    assert "Pairing may not have completed" in out
+    assert _env_value(isolated_home, "WHATSAPP_ENABLED") is None
+
+
+def test_scan_that_writes_loadable_creds_enables_whatsapp_over_a_dead_file(isolated_home, monkeypatch):
+    session = isolated_home / "whatsapp" / "session"
+    session.mkdir(parents=True)
+    (session / "creds.json").write_bytes(b"")
+
+    def scanned(*_a, **_kw):
+        (session / "creds.json").write_text('{"me":{"id":"15551234567:1@s.whatsapp.net"}}', encoding="utf-8")
+        return MagicMock(returncode=0, stderr="")
+
+    out = _run_wizard_to_the_qr(monkeypatch, bridge_run=scanned)
+
+    assert "WhatsApp paired successfully" in out
+    assert _env_value(isolated_home, "WHATSAPP_ENABLED") == "true"

@@ -16,7 +16,7 @@ class DirectoryTrackingTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp)
+            root=Path(temp).resolve()
             shutil.copytree(ROOT/'website',root/'website',ignore=shutil.ignore_patterns('node_modules','build','.docusaurus'))
             # Exact historical bytes, available even in a depth-one CI checkout.
             for name, digest in (

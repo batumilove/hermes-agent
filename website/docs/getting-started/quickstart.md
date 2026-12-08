@@ -51,24 +51,21 @@ Pick the row that matches your goal:
 ---
 
 ## 1. Install Hermes Agent
-### With the Hermes Desktop installer on macOS or Windows (recommended)
-To easily install the command-line and desktop applications, [download the Hermes Desktop installer](https://hermes-agent.nousresearch.com/) from our website and run it.
+This fork supports standard Linux and macOS on **x86_64 and ARM64**, including
+Linux inside WSL2. Native Windows and Android/Termux are unsupported.
+See [Platform Support](./platform-support.md).
 
-### Without Hermes Desktop:
-For a command-line only install without Hermes Desktop, run:
+### macOS desktop
 
-For aarch64 Android devices, use the separate [Termux APT guide](./termux.md).
+Use a macOS desktop bundle built by this fork; see the
+[installation guide](./installation.md). The `Hermes-Setup.dmg` bootstrap is
+Apple Silicon only. Intel Macs use the source installer or a `darwin-x64` bundle.
+Linux desktop users install from source and run `hermes desktop`.
 
-#### Linux / macOS / WSL2
+### Linux / macOS / WSL2 source install
+
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
-```
-
-#### Windows (native)
-
-Run in powershell:
-```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1) 
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
 ```
 
 After it finishes, reload your shell:
@@ -149,8 +146,6 @@ Good defaults:
 | **OpenCode Go** | $10/month subscription for open models | Set `OPENCODE_GO_API_KEY` |
 | **DeepSeek** | Direct DeepSeek API access | Set `DEEPSEEK_API_KEY` |
 | **NVIDIA NIM** | Nemotron models via build.nvidia.com or local NIM | Set `NVIDIA_API_KEY` (optional: `NVIDIA_BASE_URL`) |
-| **GitHub Copilot** | GitHub Copilot subscription (GPT-5.x, Claude, Gemini, etc.) | OAuth via `hermes model`, or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
-| **GitHub Copilot ACP** | Copilot ACP agent backend (spawns local `copilot` CLI) | `hermes model` (requires `copilot` CLI + `copilot login`) |
 | **Vercel AI Gateway** | Vercel AI Gateway routing | Set `AI_GATEWAY_API_KEY` |
 | **Custom Endpoint** | VLLM, SGLang, Ollama, or any OpenAI-compatible API | Set base URL + API key |
 

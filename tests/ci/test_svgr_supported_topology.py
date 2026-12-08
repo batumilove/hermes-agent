@@ -15,7 +15,7 @@ spec.loader.exec_module(m)
 class SupportedTopology(unittest.TestCase):
     def test_supported_graph_and_partial_removal_refusals(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             shutil.copytree(ROOT/'website/vendor', root/'website/vendor')
             for name in ('package.json', 'package-lock.json'):
                 shutil.copyfile(ROOT/'website'/name, root/'website'/name)

@@ -3,7 +3,7 @@ components:
 - id: hermes-extensions
   repository: batumilove/hermes-extensions
   url: https://github.com/batumilove/hermes-extensions.git
-  commit: 93c23dd26ca26632d84c49b5bd113101b1ac924d
+  commit: 156864a030d20cb692843ad8525c1f94c23afb7b
   kind: plugin-bundle
   plugins:
   - batumi-policy
@@ -26,7 +26,7 @@ components:
 - id: hermes-ops
   repository: batumilove/hermes-ops
   url: https://github.com/batumilove/hermes-ops.git
-  commit: 3c1cd919a029fe69a9521f9f5edd2614e25271a7
+  commit: eb9a4559046bbb8035390d91a869ffa1470f641d
   kind: operations
   plugins: []
 - id: honcho

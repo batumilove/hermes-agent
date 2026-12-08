@@ -19,7 +19,7 @@ spec.loader.exec_module(m)
 class AdversarialTracking(unittest.TestCase):
     def test_source_lock_root_override_and_installed_controls(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vendor = root/'website/vendor/svgr-plugin-svgo'
             shutil.copytree(ROOT/'website/vendor/svgr-plugin-svgo', vendor)
             for name in ('package.json', 'package-lock.json'):
