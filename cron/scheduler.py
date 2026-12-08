@@ -3228,7 +3228,8 @@ def _alert_delivery_failure(
         if incident_id:
             _mark_incident_alerted(incident_id)
     except Exception as exc:
-        logger.warning("Job '%s': delivery-failure alert could not be sent: %s", job.get("id"), exc)
+        logger.warning("Job '%s': delivery-failure alert could not be sent: %s", job.get("id"), exc,
+                       exc_info=True)
 
 
 def _deliver_crash_failure(

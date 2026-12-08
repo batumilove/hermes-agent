@@ -77,7 +77,7 @@ def _is_gateway_unavailable(exc: BaseException) -> bool:
     ``hermes update`` or a restart is draining the gateway fails this way."""
     try:
         from hermes_cli.gateway_client import GatewayUnavailableError
-    except Exception:  # a cron-only install without the CLI client
+    except ImportError:  # a cron-only install without the CLI client
         return False
     seen: set[int] = set()
     cur: Optional[BaseException] = exc

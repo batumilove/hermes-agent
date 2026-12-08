@@ -878,8 +878,8 @@ class _AsyncStderrHandler(_NonFormattingQueueHandler):
             try:
                 self._stream.write(self.format(record) + "\n")
                 self._stream.flush()
-            except Exception:
-                pass  # failed stderr must not recurse through logging
+            except Exception:  # health: allow BLE001 S110 -- best-effort stderr sink: a formatting or write failure must neither kill the daemon thread nor recurse into logging
+                pass
 
     def close(self):
         if not self._closing:
