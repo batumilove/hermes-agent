@@ -2582,15 +2582,20 @@ patches:
   retirement: Remove after upstream provides equivalent retained cleanup ownership, mandatory worker policy and bounded shutdown contracts.
 - id: browser-vault-authorized-otp-instructions
   kind: operations
-  rationale: Allow explicitly user-authorized email and SMS one-time code entry on the verified
-    account/site tab while retaining password and payment protections. Document that ordinary
-    browser input does not provide vault secret isolation; handlers and schemas are unchanged.
+  rationale: Allow user-given or user-authorized-fetch credential input while retaining the
+    page-supplied-secret prohibition, authorized OTP origin binding and payment protections.
+    Preserve configured credential discovery and recommend vault storage without repeating secrets.
+    Ordinary browser input does not provide vault secret isolation.
   paths:
   - tools/browser_vault_tool.py
+  - model_tools.py
+  - tests/fixtures/prompt_surface/surfaces.json
+  - tests/fixtures/prompt_surface/tools/browser_exec.json
+  - tests/tools/test_browser_vault_guidance.py
   - contributors/emails/codex-agent@example.invalid
   tests:
-  - scripts/run_tests.sh tests/tools/test_browser_vault.py
-  retirement: Remove when upstream documents equivalent authorized OTP input and secret-isolation boundaries.
+  - scripts/run_tests.sh tests/tools/test_browser_vault_guidance.py tests/tools/test_browser_vault.py tests/tools/test_browser_vault_origin_guard.py tests/ci/test_prompt_surface.py
+  retirement: Remove when upstream provides equivalent authorized credential guidance, OTP origin binding and secret-isolation boundaries.
 - id: ci-aggregate-bounded-context
   kind: operations
   rationale: Pass every dependency result and detector lane selection to the required gate without
@@ -2911,3 +2916,56 @@ patches:
   retirement: Remove when upstream provides equivalent bounded host-turn custody and collector attachment
     with original-reader freshness, callback lifetime, process/profile/registration binding and concurrent
     single-admission regression coverage.
+
+- id: browser-harness-task-daemon-cleanup
+  kind: core
+  rationale: Stop named browser_harness.daemon processes when the last task driving them closes via
+    cleanup_browser(task_id), preventing cron jobs and isolated tasks with per-run BU_NAME session names
+    from leaking daemon processes for the lifetime of the gateway.
+  paths:
+  - tools/browser_use_cli.py
+  - tools/browser_session_lifecycle.py
+  - tests/tools/test_browser_use_cli_owned_daemon.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_browser_use_cli_owned_daemon.py tests/tools/test_browser_cleanup.py
+    tests/tools/test_browser_hybrid_routing.py tests/tools/test_browser_profile_scope_edges.py
+  retirement: Remove when upstream stops named browser_harness daemons on task-scoped browser teardown
+    with matching regression coverage.
+
+- id: dashboard-managed-files-root-confinement
+  kind: core
+  rationale: Confine dashboard file routes to a locked managed-files root and harden post-login
+    targets. Reads and writes resolve through realpath and must stay under the root (parent
+    segments, absolute paths and symlinks outside it are rejected before resolution), hosted
+    git-root discovery stops at the hosted boundary, a local locked root never authorizes an SSH
+    backend, spot-editor writes use an exclusive random temp file, and a ``next=`` target is
+    decoded repeatedly, stripped of backslashes and control characters, dot-segment-resolved and
+    denied for the auth and ``/api`` routes.
+  paths:
+  - hermes_cli/dashboard_auth/request_utils.py
+  - hermes_cli/dashboard_auth/routes.py
+  - hermes_cli/web_routers/files.py
+  - hermes_cli/web_server_files.py
+  - tests/hermes_cli/test_dashboard_auth_password_login.py
+  - tests/hermes_cli/test_web_server_files.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_dashboard_auth_password_login.py
+    tests/hermes_cli/test_web_server_files.py
+  retirement: Remove when upstream confines managed dashboard file access to a locked root with
+    equivalent write, symlink and parent-segment refusal, bounded git-root discovery and decoded
+    post-login target validation, with matching regression coverage.
+
+- id: whatsapp-session-recovery-docs
+  kind: operations
+  rationale: Document where the Baileys bridge stores its WhatsApp session per profile (default,
+    legacy and ``session_path`` override), how to recognise damaged credentials, and the backup
+    coverage gaps (quick snapshots exclude the session directory; archive integrity does not prove
+    a usable login) so recovery and re-pairing follow the supported flow without copying keys.
+  paths:
+  - website/docs/reference/faq.md
+  - website/docs/user-guide/messaging/whatsapp.md
+  tests:
+  - python3 website/scripts/check_doc_links.py
+  - python3 scripts/check
+  retirement: Remove when upstream documents WhatsApp session locations, damaged-credential
+    recovery and backup coverage with the same per-profile and pairing-safety guidance.
