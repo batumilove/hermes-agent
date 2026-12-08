@@ -928,6 +928,10 @@ patches:
     Docker frontend stages include the local adapter and the matching npm install configuration.
   paths:
   - apps/desktop/package.json
+  - apps/desktop/scripts/mac-sign.mjs
+  - apps/desktop/scripts/stage-native-deps.mjs
+  - apps/desktop/scripts/stage-native-deps.test.mjs
+  - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
   - web/package.json
   - pm/AGENTS.md
