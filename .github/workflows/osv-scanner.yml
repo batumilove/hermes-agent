@@ -66,6 +66,22 @@ jobs:
             nix/node-gyp-11-4-0-package-lock.json \
             .osv-lockfiles/node-gyp-11-4-0/package-lock.json
 
+      - name: Set up pinned website runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # 7.0.0
+        with:
+          node-version: 26.12.1
+
+      - name: Clean install derivative with lifecycle scripts suppressed
+        run: |
+          set -euo pipefail
+          npm install --global npm@12.1.0 --ignore-scripts --audit=false --fund=false
+          test "$(node --version)" = v26.12.1
+          test "$(npm --version)" = 12.1.0
+          npm --prefix website ci --ignore-scripts --audit=false --fund=false
+
+      - name: Validate installed derivative and stage original upstream identity
+        run: python3 scripts/ci/svgr_upstream_tracking.py stage --installed
+
       - name: Prepare scanner tools and output
         run: |
           set -euo pipefail
@@ -76,6 +92,22 @@ jobs:
           # The image stores its binaries under /root, which the runner UID cannot traverse.
           docker cp "$container:/root/osv-scanner" "$RUNNER_TEMP/osv-tools/osv-scanner"
           docker cp "$container:/root/osv-reporter" "$RUNNER_TEMP/osv-tools/osv-reporter"
+
+      - name: Enforce original SVGR upstream advisory scan
+        run: |
+          set -euo pipefail
+          rc=0
+          docker run --rm \
+            --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$PWD:/src:ro" -w /src \
+            -v "$RUNNER_TEMP/osv-tools:/tools:ro" \
+            -v "$RUNNER_TEMP/osv-output:/output" \
+            -e HOME=/output --entrypoint /tools/osv-scanner \
+            ghcr.io/google/osv-scanner-action:v2.5.1@sha256:dcd947131d8d11b8d0964de6590661fb921a4ecbd7b90a7cb21083acfc3fd8cc \
+            --output=/output/svgr-upstream-results.json --format=json \
+            --lockfile=.osv-lockfiles/svgr-upstream/package-lock.json || rc=$?
+          python3 scripts/ci/svgr_upstream_tracking.py check \
+            --exit-code="$rc" --results="$RUNNER_TEMP/osv-output/svgr-upstream-results.json"
 
       # Direct digest-pinned osv-scanner invocation (was
       # google/osv-scanner-action/osv-scanner-action@6e4298eb… # v2.5.1).
