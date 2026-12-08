@@ -71,14 +71,14 @@ async function signThroughBuilder(f) {
     info: { getWorkspaceRoot: async () => repo },
     buildResourcesDir: path.join(desktop, 'build'),
     resourceList: Promise.resolve([]),
-    getResource: async value => path.resolve(desktop, value),
+    getResource: async value => value ? path.resolve(desktop, value) : undefined,
     expandArch: value => [value]
   }
   packager.helper = new MacTargetHelper(packager)
   const identity = { name: 'Developer ID Application: Test Fixture (ABC123)' }
   const declared = typeof config.mac.sign === 'object' ? config.mac.sign : undefined
   const opts = await packager.helper.buildSignOptions(
-    f.app, identity, declared, path.join(f.root, 'fixture.keychain-db'), Arch.arm64, 'mac')
+    f.app, identity, declared, path.join(f.root, 'fixture.keychain-db'), Arch.arm64, 'mac', true)
   // This is the builder's real dispatch, not a test-only invocation of a factory.
   await MacPackager.prototype.doSign.call(packager, opts, config.mac.sign, identity)
 }
