@@ -2360,11 +2360,11 @@ def _resolve_gateway_model_context(
     ``route`` (``provider`` / ``base_url`` / ``api_key`` of a session-only /model switch) replaces the
     default runtime credentials so the window is looked up against the endpoint that actually serves
     ``model``; a ``model.context_length`` pin only survives when that route still matches the config.
-    ``context_source`` is ``"default"`` only for a model unknown to the catalog that fell through to
-    ``DEFAULT_FALLBACK_CONTEXT`` — a catalog-listed 256K model is ``"detected"``.
+    ``context_source`` is ``"default"`` only for a model no source knows that fell through to a resolver
+    default (Bedrock's static 128K, or ``DEFAULT_FALLBACK_CONTEXT``) — a catalog-listed model is ``"detected"``.
     """
-    from agent.model_metadata import (
-        DEFAULT_CONTEXT_LENGTHS, DEFAULT_FALLBACK_CONTEXT, _longest_key_match, get_model_context_length)
+    from agent.context_pin import is_fallback_context_length
+    from agent.model_metadata import get_model_context_length
     resolved_model = model or _resolve_gateway_model()
     config_context_length = provider = base_url = api_key = custom_providers = None
     configured_model = configured_provider = configured_base_url = None
@@ -2427,8 +2427,8 @@ def _resolve_gateway_model_context(
         resolved_model, base_url=base_url or "", api_key=api_key or "",
         config_context_length=config_context_length, provider=provider or "",
         custom_providers=custom_providers)
-    fell_through = (context_length == DEFAULT_FALLBACK_CONTEXT
-                    and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, str(resolved_model).lower()) is None)
+    fell_through = is_fallback_context_length(  # Bedrock's static 128K or the generic 256K, unknown model
+        context_length, model=str(resolved_model), provider=provider or "", base_url=base_url or "")
     context_source = ("config" if config_context_length is not None
                       else "default" if fell_through else "detected")
     return _GatewayModelContext(
@@ -3068,104 +3068,12 @@ import weakref as _weakref
 _gateway_runner_ref: _weakref.ref = lambda: None
 
 
-def _normalize_empty_agent_response(
-    agent_result: dict, response: str, *, history_len: int = 0) -> str:
-    """Normalize empty/None agent responses into user-facing messages.
-    Covers ``failed``, work done (api_calls > 0) with no text, and never-ran (api_calls == 0, the
-    post-/stop silent-drop from a stale generation token) with a retry hint.
-
-    Consolidates the existing ``failed`` handler and adds a catch-all for the case where the agent did work
-    (api_calls > 0) but returned no text. Fix for #18765.
-    Also surfaces a retry hint when the agent never ran at all (api_calls == 0) for a non-interrupted,
-    non-failed turn -- this is the silent-drop pattern observed after ``/stop`` where the next user message
-    hits a stale generation token and returns an empty result, leaving the platform with nothing to send.
-    (#31884)
-
-    A failed context-overflow turn whose ``final_response`` is only the raw provider envelope
-    (``HTTP 400: {...}``) is rewritten too: returned unchanged, chat sanitizers turn it into a
-    generic provider-failed reply and the user never sees /compact. Curated agent text survives.
-    """
-    is_overflow = is_context_overflow_failure_result(agent_result, history_len)
-    if response and not (is_overflow and _looks_like_gateway_provider_error(response)):
-        return response
-    if agent_result.get("failed"):
-        # ``error`` can be an EXPLICIT None (bypasses dict.get default) -> would render "failed: None".
-        error_detail = agent_result.get("error") or t("gateway.shared.unknown_error")
-        error_str = str(error_detail).lower()
-        # Persistence failures: suggesting /reset would destroy context without fixing storage.
-        failure_reason = str(agent_result.get("failure_reason") or "")
-        if failure_reason.startswith("session_persistence_failed") or "session storage" in error_str:
-            if failure_reason.endswith(":disk") or "disk" in error_str:
-                return t("gateway.errors.session_storage_unavailable_disk")
-            return t("gateway.errors.session_storage_unavailable")
-        if is_overflow:
-            return _context_overflow_reply()
-        # Raw exception text (class names, JSON bodies, URLs) stays in the gateway log.
-        logger.warning("Agent turn failed; reply sanitized for chat. Detail: %s", str(error_detail)[:500])
-        return t("gateway.errors.generic_failed")
-
-    api_calls = int(agent_result.get("api_calls", 0) or 0)
-    if agent_result.get("interrupted"):
-        # Interrupted with api_calls > 0 = deliberately stopped/steered; silence is intentional (queued
-        # messages arrive via the recursive drain). ZERO api_calls = never processed (stale /stop flag).
-        # An interrupted run that did work (api_calls > 0) is the drain of a run the user deliberately
-        # stopped or steered — its silence is intentional, and any queued/interrupting message is delivered
-        # by the recursive drain inside _run_agent before this result is seen. An interrupted run with ZERO
-        # api_calls never processed the user's message at all: it was killed at the top of the tool loop by
-        # an interrupt flag left over from a recent /stop (#44212). Pure silence there swallows a real user
-        # message, so surface it.
-        # api_calls == 0, not failed, not interrupted: the agent never ran for this turn. This is the
-        # post-/stop generation-race pattern where the gateway would otherwise silently drop the turn
-        # (response=0 chars) and the user sees no reply at all. Surface a short retry hint so the message
-        # isn't lost in silence. (#31884)
-        if api_calls == 0:
-            return t("gateway.errors.interrupted_before_start")
-        return response
-    if api_calls > 0:
-        # Hidden-reasoning-only retry exhaustion: the loop's sentinel text ("Codex response remained
-        # incomplete after 3 continuation attempts") doubles as final_response, so it would be delivered
-        # verbatim into the channel — where peer agents can ingest it as a completed assistant turn
-        # (#51628). Blank it here so the normal empty-response handling (and the suppression below) applies.
-        if _is_gateway_hidden_reasoning_incomplete_turn(agent_result):
-            return ""
-        if agent_result.get("partial"):
-            # ``error`` mirrors the loop's own final text (curated, e.g. "Response truncated due to
-            # output length limit") and is kept; a raw provider envelope goes to the log instead.
-            err = str(agent_result.get("error") or t("gateway.errors.processing_incomplete"))
-            # A loop site code (truncated, context_overflow, ...) already wrote the full
-            # what-happened / what-to-do sentence: deliver it verbatim. Wrapping it would cut it
-            # mid-sentence at 200 chars and append a second, conflicting set of instructions.
-            from agent.turn_failure_copy import SITE_FAILURE_CODES
-            if (str(agent_result.get("failure_reason") or "") in SITE_FAILURE_CODES
-                    and err.strip() and not _looks_like_gateway_provider_error(err)):
-                return err if err.startswith("⚠️") else f"⚠️ {err}"
-            if _looks_like_gateway_provider_error(err):
-                logger.warning("Agent turn ended partially; reply sanitized for chat. Detail: %s", err[:500])
-                reason = ""
-            else:
-                reason = f": {err[:200]}"
-            return t("gateway.errors.stopped_before_finishing", reason=reason)
-        return t("gateway.errors.no_response")
-
-    # api_calls == 0, not failed/interrupted: agent never ran (post-/stop race); don't drop silently.
-    if api_calls == 0 and not agent_result.get("partial"):
-        return t("gateway.errors.previous_turn_cleanup")
-
-    return response
-
-
-def _is_gateway_hidden_reasoning_incomplete_turn(agent_result: dict) -> bool:
-    """Detect retry-exhausted turns with hidden reasoning but no visible answer.
-    The loop returns the retry-exhaustion sentinel as BOTH ``final_response`` and ``error``, so a
-    non-empty ``final_response`` proves nothing; any text other than the sentinel is a real answer."""
-    if (not isinstance(agent_result, dict) or agent_result.get("failed")
-            or agent_result.get("interrupted") or not agent_result.get("partial")):
-        return False
-    error_text = str(agent_result.get("error", "") or "").strip()
-    if "remained incomplete after" not in error_text.lower():
-        return False
-    final_response = str(agent_result.get("final_response") or "").strip()
-    return not final_response or final_response == error_text
+# Facade re-export: empty-response normalization lives in run_empty_response (file-size ratchet;
+# moved code keeps its cap — see root AGENTS.md). Callers import these from gateway.run.
+from gateway.run_empty_response import (
+    _is_gateway_hidden_reasoning_incomplete_turn,
+    _normalize_empty_agent_response,
+)
 
 
 def _should_clear_resume_pending_after_turn(agent_result: dict) -> bool:
@@ -3321,7 +3229,6 @@ def _instantiate_builtin_adapter(platform: Platform, config: Any) -> Optional[Ba
         logger.warning(warning)
         return None
     return adapter_cls(config)
-
 
 
 from gateway.shutdown_watchdog import (
@@ -3681,12 +3588,6 @@ class GatewayRunner(GatewayForkContractsMixin,
             gateway_state=gateway_state, exit_reason=exit_reason,
             restart_requested=self._restart_requested, active_agents=self._active_work_count(),
             active_work=active_work)
-
-    def _persist_active_agents(self) -> None:
-        """Persist the live in-flight agent count to ``gateway_state.json`` at every turn boundary.
-        Passes ONLY ``active_agents`` so the read-merge-write keeps lifecycle state (gateway_state=None
-        would clobber it). Best-effort: a failed write must never disrupt a turn."""
-        _write_runtime_status_quiet(active_agents=self._active_work_count())
 
     def _running_agent_ids(self) -> set:
         """``id()`` of every agent mid-turn — identity-keyed so the lookup is O(1) and independent of
@@ -4420,9 +4321,9 @@ def _housekeeping_deferred_fts_retry() -> None:
 
 
 def _housekeeping_memory_trim() -> None:
-    """Messaging-gateway counterpart to the TUI idle reaper; config-gated and rate-limited inside."""
-    from hermes_cli.mem_trim import trim_memory
-    trim_memory(reason="messaging gateway housekeeping")
+    """Messaging-gateway counterpart to the TUI idle reaper; timer lane: full GC only once idle (#139763)."""
+    from hermes_cli.mem_trim import trim_memory_when_idle
+    trim_memory_when_idle(reason="messaging gateway housekeeping")
 
 
 def _housekeeping_checkpoint_prune() -> None:
@@ -4468,12 +4369,11 @@ def _start_gateway_housekeeping(
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import housekeeping_media_caches, maybe_post_auto_prune_prompt
+    from gateway.status_components import publish_housekeeping_status
     chores: list[tuple[int, str, Any]] = [
-        # First every tick: re-stamp ``updated_at`` in gateway_state.json so it is a real heartbeat.
-        # ``hermes gateway status`` / ``/api/status`` warn when it ages past 2x ``interval`` with the
-        # PID alive — the thread (or a chore blocked on the loop) wedged (#113372). Runs first so a
-        # wedged chore stops the NEXT stamp instead of a slow one delaying this tick's.
-        (1, "Runtime heartbeat", _write_runtime_status_quiet)]
+        # Status readers warn when this heartbeat ages past 2x interval with the PID alive
+        # (#113372). Run first so a wedged chore stops the NEXT stamp rather than delaying this one.
+        (1, "Runtime heartbeat", lambda: publish_housekeeping_status(cron_thread, cron_provider, stop_event))]
     if adapters is not None or runner is not None:
         # Restart-safe cron workers run outside the gateway cgroup and queue their final send for
         # whichever gateway is live; drained here (not the scheduler tick) so external providers get it too.
@@ -5076,6 +4976,7 @@ def main():
     require_supported_host()
 
     _guard_corrupt_user_config()
+    from hermes_cli.resource_limits import apply_malloc_arena_max  # runs before any thread (glibc latches)
 
     os.environ.setdefault("AI_AGENT", "hermes-agent")
     os.environ.setdefault("HERMES_AGENT", "true")
@@ -5096,13 +4997,12 @@ def main():
         from hermes_cli.stdio import configure_windows_stdio
         configure_windows_stdio()
 
-    for _step in (_register_identity, _arm_watchdog, _utf8_stdio):
+    for _step in (apply_malloc_arena_max, _register_identity, _arm_watchdog, _utf8_stdio):
         _best_effort(_step)
 
-    # pm startup contract (PATH provisioning for the store's tools), then
-    # the post-update bootstrap: the same one-pass record-gated maintenance
-    # registry the CLI dispatch path runs (hermes_cli/main.py) — this
-    # entrypoint bypasses that dispatch, so run it here too. Never raises.
+    # pm startup contract (PATH provisioning for the store's tools), then the post-update bootstrap: the
+    # same one-pass record-gated maintenance registry the CLI dispatch path runs (hermes_cli/main.py) —
+    # this entrypoint bypasses that dispatch, so run it here too. Never raises.
     try:
         from hermes_cli.venv_sync import check_runtime
         from pm.paths import install_root
@@ -5159,14 +5059,10 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
     """Flush stdio, release the PID file + lock, stamp the clean exit, flush opt-in metrics, hard-exit.
     ``os._exit`` (not ``sys.exit``): SystemExit runs ``Py_FinalizeEx``, which joins every non-daemon
     thread — exactly the hang a wedged worker causes. It bypasses ``atexit``, so the metrics flush,
-    PID/lock release and the bounded log drain (file handlers sit behind a ``QueueListener`` thread)
-    are done here explicitly; graceful teardown is already complete by the time this runs. See #53107.
-    The atexit-registered ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never
-    run either. ``_stop_impl`` releases both on the full shutdown, but the EARLY exits — clean-fatal-config
-    (#51228) and startup-aborted-before-running — raise ``SystemExit`` right after ``runner.start()``
-    without ``_stop_impl``, so atexit was all that released them there; this backstop does now (#53107).
-    Both are idempotent (``remove_pid_file`` only unlinks this process's PID file; the lock release no-ops
-    once released): a no-op on the normal shutdown, the actual cleanup on the early exits.
+    PID/lock release, CPU profile and bounded log drain (``QueueListener`` thread) are done here explicitly.
+    The atexit ``remove_pid_file`` / ``release_gateway_runtime_lock`` (``start_gateway``) never run either:
+    ``_stop_impl`` releases both on full shutdown, but the EARLY exits (clean-fatal-config #51228,
+    startup-aborted) raise ``SystemExit`` without it, so this idempotent backstop does (#53107).
     """
     for stream in (sys.stdout, sys.stderr):
         with suppress(Exception):
@@ -5189,13 +5085,17 @@ def _exit_after_graceful_shutdown(exit_code: int) -> None:
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
         flush_before_hard_exit()  # the runtimes' atexit flush: open sessions + queued opt-in rows (bounded)
 
+    def _write_cpu_profile() -> None:  # --cpu-profile's atexit writer never runs past os._exit; no-op when off
+        from hermes_cli.cpu_profile import write_cpu_profile
+        write_cpu_profile()
+
     def _drain_logs() -> None:
         # os._exit bypasses the listener's atexit drain. Bounded, no restart — NOT flush_log_queue():
         # a listener wedged on the rotation lock would re-freeze shutdown in an unbounded stop() join.
         from hermes_logging import drain_log_queue
         drain_log_queue(timeout=1.0)
 
-    for _step in (_release_locks, _mark_exited, _flush_metrics, _drain_logs):
+    for _step in (_release_locks, _mark_exited, _flush_metrics, _write_cpu_profile, _drain_logs):
         _best_effort(_step)
     os._exit(exit_code)
 

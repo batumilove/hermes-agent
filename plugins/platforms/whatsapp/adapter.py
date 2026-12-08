@@ -282,7 +282,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
+from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, whatsapp_creds_issue
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
@@ -651,7 +651,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         return True
 
     def _preflight(self) -> bool:
-        """Node + bridge script + creds.json + aiohttp present, else a named fatal error (an unpaired bridge only prints QR codes; retries would pay 30s each)."""
+        """Node + bridge script + a creds.json the bridge will load + aiohttp present, else a named fatal error (an unpaired bridge only prints QR codes; retries would pay 30s each)."""
         bridge_path = Path(self._bridge_script)
         creds_path = self._session_path / "creds.json"
         checks = (
@@ -659,15 +659,26 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
              "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),
             (bridge_path.exists, ("[%s] Bridge script not found: %s", self.name, bridge_path),
              "whatsapp_bridge_missing", f"WhatsApp bridge script missing at {bridge_path}."),
-            (creds_path.exists, ("[%s] WhatsApp is enabled but not paired (no creds.json at %s). Pair from the dashboard or run "
-                                 "`hermes whatsapp`; remove WHATSAPP_ENABLED from your .env to disable.", self.name, creds_path),
-             "whatsapp_not_paired", "WhatsApp enabled but not paired — pair from the dashboard or run `hermes whatsapp`."),
         )
         for ok, warn_args, code, message in checks:
             if not ok():
                 logger.warning(*warn_args)
                 self._set_fatal_error(code, message, retryable=False)
                 return False
+        if (issue := whatsapp_creds_issue(creds_path)) is not None:
+            if issue == "missing":
+                logger.warning("[%s] WhatsApp is enabled but not paired (no creds.json at %s). Pair from the dashboard or run "
+                               "`hermes whatsapp`; remove WHATSAPP_ENABLED from your .env to disable.", self.name, creds_path)
+                message = "WhatsApp enabled but not paired — pair from the dashboard or run `hermes whatsapp`."
+            else:
+                # The bridge discards such a file and starts a fresh unregistered identity: no more paired than no file.
+                logger.warning("[%s] WhatsApp is enabled but not paired (creds.json at %s is %s, so the bridge would discard it "
+                               "and only print QR codes). Re-pair from the dashboard or run `hermes whatsapp`; remove "
+                               "WHATSAPP_ENABLED from your .env to disable.", self.name, creds_path, issue)
+                message = (f"WhatsApp enabled but not paired — creds.json at {creds_path} is {issue}. "
+                           "Re-pair from the dashboard or run `hermes whatsapp`.")
+            self._set_fatal_error("whatsapp_not_paired", message, retryable=False)
+            return False
         if (missing := ensure_aiohttp()) is not None:  # may install it: connect runs this off the event loop
             why, retryable = missing
             message = (f"aiohttp is unavailable ({why}); the WhatsApp bridge client needs it. "

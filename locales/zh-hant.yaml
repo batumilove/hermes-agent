@@ -682,6 +682,7 @@ gateway:
     session_storage_unavailable: "⚠️ 工作階段儲存空間暫時無法使用，為保護你的對話歷史，這一輪已停止。你的訊息應已儲存 — 請稍後再傳送一次。"
     generic_failed: "⚠️ 發生錯誤，我無法完成這則回覆。請使用 /retry 重試，或使用 /new 開始新的對話。技術細節請見閘道日誌（`hermes logs`）。"
     interrupted_before_start: "⚠️ 你的訊息在開始處理前就被中斷（可能是因為剛才的 /stop）。請重新傳送。"
+    interrupted_before_start_system: "⚠️ 你的訊息在開始處理前就被中斷 — 是 {cause} 停止了本輪，而不是你，沒有遺失任何內容。請重新傳送。"
     processing_incomplete: "處理未完成"
     stopped_before_finishing: "⚠️ 我在完成前不得不停止{reason}。請使用 /retry 重試；若這段對話已相當長，可使用 /compress。"
     no_response: "⚠️ 處理已完成，但沒有產生任何回應。這可能是暫時性錯誤 — 請試著重新傳送訊息。"
@@ -1371,6 +1372,12 @@ platform:
       unauthorized: "只有已授權的 Matrix 使用者可以使用這些控制項。"
       not_requester: "只有提出此操作的使用者可以使用這些控制項。"
   feishu:
+    clarify:
+      title: "Hermes 需要你的輸入"
+      other: "✏️ 其他（輸入答案）"
+      awaiting_typed: "等待 {user} 輸入回應…"
+    picker:
+      apply_error: "套用選擇時發生錯誤：{error}"
     approval:
       action_session: "本次工作階段"
       action_always: "永久"
@@ -1474,6 +1481,8 @@ platform:
     prompt_other: "✏️ 其他（輸入答案）"
     prompt_expired: ⌛ 該提示已不再等待回答。請以一般訊息傳送您的回覆。
 slash:
+  rewind:
+    description: "回溯至先前的提示以編輯並重新傳送,或從該處分支 (Esc Esc)"
   approve:
     description: "批准待處理的危險指令"
   bg:
@@ -1701,6 +1710,20 @@ slash:
   quit:
     description: "離開 CLI（加上 --delete 同時移除工作階段歷史）"
 cli:
+  backtrack:
+    title: "↺ 回溯 — 選擇先前的提示"
+    keys_hint: "↑/↓ 選擇 · Enter 編輯並重新傳送 · f 從此處分支 · Esc 關閉"
+    preview_label: "提示 {number} / {total}:"
+    more_lines: "…(還有 {count} 行)"
+    editing_hint: "↺ 正在編輯提示 {number} — Enter 回溯至此並傳送 · Esc Esc 取消"
+    edit_cancelled: "↺ 已取消回溯;未移除任何內容。"
+    rewound: "↺ 已回溯至提示 {number}(已封存 {count} 則訊息);正在傳送編輯內容。"
+    forked: "⑂ 已在提示 {number} 之前建立分支;原始工作階段 {parent} 未變更。請編輯下方提示,然後按 Enter 傳送。"
+    nothing: "(._.) 沒有可回溯的先前提示。"
+    target_changed: "(x_x) 自你選擇提示 {number} 後工作階段已變更;未移除任何內容。你的編輯已放回輸入框。"
+    invalid: "(._.) 沒有提示 {value} — 請選擇 1 至 {total}。"
+    usage: "用法:/rewind [N | fork N]"
+    rewind_failed: "(x_x) 回溯失敗;歷史記錄未變更:{error}"
   modern:
     thought_for: "思考了 {seconds} 秒"
     thought: "思考"
@@ -2164,6 +2187,7 @@ cli:
     images_attached_other: "📎 已附加 {count} 張圖片"
     command_interrupted: "指令已中斷。"
     welcome: "歡迎使用 Hermes Agent！輸入訊息開始，或輸入 /help 查看指令。"
+    vscode_images_hint: "VS Code 可以在這裡以完整解析度顯示圖片：請在設定中開啟 terminal.integrated.enableImages。"
     activated_skills_label: "已啟用的技能："
     redaction_disabled_title: "⚠  機密遮蔽已停用"
     redaction_disabled_body: "（HERMES_REDACT_SECRETS={value}）。API 金鑰與 token 可能會原文出現在聊天輸出、工作階段 JSON 和日誌中。在 config.yaml 中設定 {setting} 可重新啟用。"
@@ -2618,6 +2642,7 @@ cli:
     goal_turns: "⊙ 目標 {used}/{max}"
     goal: "⊙ 目標"
     ctx_pinned: " 已釘選"
+    ctx_fallback: " 預設值"
     ctx_unknown: "ctx --"
     yolo_badge: "⚠ YOLO"
     stash_header_one: "📌 暫存（{count} 項）"

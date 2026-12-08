@@ -72,6 +72,8 @@ const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
 /** @satisfies {Configuration} */
 module.exports = {
   electronVersion,
+  // Keep gzip/JSON block maps readable by installed electron-updater 6 clients.
+  electronUpdaterCompatibility: '>=6',
   appId,
   productName: displayName,
   executableName: displayName,

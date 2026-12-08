@@ -37,8 +37,9 @@ logger = logging.getLogger(__name__)
 
 _Metadata = Optional[dict[str, Any]]
 
-# Server default is 16383, but 4000 is the practical limit for readable messages.
-MAX_POST_LENGTH = 4000
+# Server default is 16383 runes (code points; utf8.RuneCountInString in model/post.go).
+# 16000 keeps every cron report in one post while leaving margin under the server cap.
+MAX_POST_LENGTH = 16000
 
 # Channel type codes returned by the Mattermost API ("P" private → treat as group).
 _CHANNEL_TYPE_MAP = {"D": "dm", "G": "group", "P": "group", "O": "channel"}
@@ -160,6 +161,16 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
         self._reply_mode: str = (
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
         self._dedup = MessageDeduplicator()
+
+    def _is_configured_bot_user(self, user_id: str) -> bool:
+        """Whether an inbound Mattermost sender is an explicitly configured peer bot.
+
+        Mattermost's posted WebSocket event contains only a sender ID, not a bot flag.  Keep the
+        classification opt-in: an unknown account stays a human rather than silently changing its
+        authorization or delivery behavior. ``bot_users`` in config.yaml is read by the base
+        ``build_source``; ``MATTERMOST_BOT_USERS`` is its env spelling.
+        """
+        return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
 
     # --- HTTP helpers ---
 
@@ -634,7 +645,10 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
         source = self.build_source(
             chat_id=channel_id, chat_type=_CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel"),
             user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
-            thread_id=thread_id, message_id=post_id)
+            thread_id=thread_id, message_id=post_id,
+            # A bot account's post carries props.from_bot (a string "true" on the wire).
+            is_bot=str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
+            or self._is_configured_bot_user(sender_id))
         from gateway.platforms.base import resolve_channel_prompt
         message_event = MessageEvent(
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,

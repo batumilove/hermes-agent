@@ -58,6 +58,8 @@ async def _build_profile_authority(runner, name, home, *, register):
             raise RuntimeError(_store_open_failure(runner, home))
         if (await asyncio.to_thread(Path(db.db_path).resolve)).parent != home:
             raise RuntimeError(f'session authority database does not belong to the reserved profile {home}')
+        from hermes_cli.plugins import get_plugin_manager
+        get_plugin_manager().set_runtime_role("gateway")
         registry.add(home, None, name=name)
         try:
             authority = await initialize_session_authority(
@@ -762,6 +764,7 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     tasks = [task for authority in authorities for task in _authority_tasks(authority)]
     wait = TURN_SETTLE_SECONDS if budget is None else max(0.0, min(TURN_SETTLE_SECONDS,
                                                                    budget - STOP_TAIL_RESERVE_SECONDS))
+    deadline = asyncio.get_running_loop().time() + wait
     if tasks:
         done, pending = await asyncio.wait(tasks, timeout=wait) if wait > 0 else (set(), set(tasks))
         for task in done:
@@ -773,7 +776,7 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     from gateway.session_runtime_workers import join_authority_work
     for authority in authorities:
         try:
-            await join_authority_work(authority, 0)
+            await join_authority_work(authority, max(0.0, deadline - asyncio.get_running_loop().time()))
         except TimeoutError:
             logger.warning('Profile %s still has live writers at shutdown; its admissions stay for recovery',
                            getattr(authority, 'profile_id', '?'))

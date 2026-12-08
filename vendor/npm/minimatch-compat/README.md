@@ -1,6 +1,6 @@
 # Legacy minimatch calling convention
 
-This first-party adapter forwards calls to minimatch 11.0.3's `minimatch` function,
+This first-party adapter forwards calls to the patched minimatch `minimatch` function,
 including its attached `match`, `filter`, `defaults`, `braceExpand`,
 `sep` and `GLOBSTAR` helpers. All matching runs in the upstream patched package;
 no vulnerable matcher code is copied. It preserves the CommonJS interface used
