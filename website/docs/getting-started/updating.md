@@ -57,6 +57,10 @@ loaded runtime, served profiles, current adapter connections, scheduler and
 session store. Verify any dashboard or recovery services included in the update
 scope, and confirm that local changes intended to survive the update remain.
 
+If both a plugin and core affect the delivered reply, verify the changed behavior
+in a fresh session through the running gateway. A standalone plugin check does
+not exercise the final delivery path.
+
 If restore validation is in scope, exercise the included restore path against an
 isolated home and validate its restored state without replacing the live home.
 For an observability plugin, verify an authorized synthetic event through export

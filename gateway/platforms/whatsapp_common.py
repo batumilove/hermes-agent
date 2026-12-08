@@ -307,3 +307,30 @@ def resolve_whatsapp_bridge_dir() -> Path:
         return hermes_home_bridge
     except Exception:
         return install_bridge
+
+
+def whatsapp_creds_issue(creds_path: Path) -> Optional[str]:
+    """None when ``creds.json`` holds a session ``bridge.js`` will load, else a short reason it will not.
+
+    Baileys' ``useMultiFileAuthState`` reads the file as UTF-8 JSON and falls back to a fresh
+    unregistered identity whenever that fails; such a bridge only prints QR codes. A write cut short
+    by a full disk or a kill leaves exactly such a file, so ``exists()`` alone called a dead session
+    paired: the gateway paid a 30s QR timeout on every retry and the dashboard reported "connected"
+    without pairing. Anything but a JSON object is refused too: the socket would read its fields off
+    a list or a string.
+    """
+    try:
+        raw = creds_path.read_bytes()
+    except FileNotFoundError:
+        return "missing"
+    except OSError as exc:
+        return f"unreadable ({exc.strerror or exc})"
+    if not raw.strip():
+        return "empty"
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except ValueError:  # a non-UTF-8 file fails the same way for the bridge
+        return "not valid JSON"
+    if not isinstance(payload, dict):
+        return "not a JSON object"
+    return None

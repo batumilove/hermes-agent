@@ -33,6 +33,7 @@ from hermes_cli.dashboard_auth import (
 from hermes_cli.dashboard_auth import routes as auth_routes
 from hermes_cli.dashboard_auth.cookies import SESSION_AT_COOKIE, SESSION_RT_COOKIE
 from hermes_cli.dashboard_auth.login_page import render_login_html
+from hermes_cli.dashboard_auth.request_utils import is_safe_next_path
 from hermes_cli.dashboard_auth.routes import (
     _PW_RATE_MAX_ATTEMPTS,
     _PW_RATE_MAX_BUCKETS,
@@ -40,6 +41,24 @@ from hermes_cli.dashboard_auth.routes import (
 )
 from hermes_cli.web_server_lifecycle import _dashboard_forwarded_allow_ips
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        r"/\example.invalid", r"/sessions\detail", "//example.invalid",
+        "https://example.invalid", "https%3A%2F%2Fexample.invalid",
+        "/%5Cexample.invalid", "%2F%2F%2Fexample.invalid", "/%255Cexample.invalid",
+        "/%09/example.invalid", "/sessions/..//example.invalid", "/sessions/%2e%2e/api",
+    ],
+)
+def test_is_safe_next_path_rejects_unsafe_targets(path):
+    assert is_safe_next_path(path) is False
+
+
+@pytest.mark.parametrize("path", ["/", "/sessions?tab=active#recent", "%2Fsessions", "/a/../sessions"])
+def test_is_safe_next_path_accepts_site_relative_targets(path):
+    assert is_safe_next_path(path) is True
 
 
 # ---------------------------------------------------------------------------
@@ -279,6 +298,18 @@ class TestPasswordLoginRoute:
         # HTTPS request → __Host- prefixed access-token cookie is set.
         assert SESSION_AT_COOKIE in set_cookie
         assert SESSION_RT_COOKIE in set_cookie
+
+    def test_rejected_next_falls_back_to_default_landing(self, gated_app):
+        response = gated_app.post(
+            "/auth/password-login",
+            json={
+                "provider": "testpw", "username": "admin", "password": "hunter2",
+                "next": "/%5Cexample.invalid",
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "next": "/"}
 
     def test_session_cookie_then_grants_authenticated_access(self, gated_app):
         # Log in, then hit an auth-required endpoint with the cookie jar

@@ -45,6 +45,36 @@ patches:
   - scripts/run_tests.sh tests/ci/test_timings_report.py tests/scripts/test_ci_cache_trust.py
   retirement: Remove when upstream reports actual baseline branch provenance without changing cache
     trust or treating unknown legacy provenance as main.
+- id: operational-routing-acceptance-docs
+  kind: compatibility
+  rationale: Explain complete Mattermost mention tokens and observable routing acceptance,
+    and distinguish launch-time update recovery from an observation-only plan handler.
+  paths:
+  - website/docs/user-guide/messaging/mattermost.md
+  - website/docs/developer-guide/source-update-completion.md
+  tests:
+  - python scripts/check_fork_delta.py
+  retirement: Remove when upstream documents equivalent mention-boundary acceptance and
+    launch-time completion receipt reconciliation.
+- id: whatsapp-unusable-session-credentials
+  kind: core
+  rationale: Reject unusable WhatsApp credential files before gateway startup and
+    require usable credentials before the dashboard or CLI reports an existing link.
+  paths:
+  - gateway/platforms/whatsapp_common.py
+  - hermes_cli/main_platform_setup.py
+  - hermes_cli/web_routers/messaging.py
+  - plugins/platforms/whatsapp/adapter.py
+  - tests/gateway/test_whatsapp_connect.py
+  - tests/gateway/test_whatsapp_creds_issue.py
+  - tests/hermes_cli/test_whatsapp_dashboard_repair.py
+  - tests/hermes_cli/test_whatsapp_setup_ordering.py
+  - website/docs/user-guide/messaging/whatsapp.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_whatsapp_connect.py tests/gateway/test_whatsapp_creds_issue.py
+    tests/hermes_cli/test_whatsapp_dashboard_repair.py tests/hermes_cli/test_whatsapp_setup_ordering.py
+  retirement: Remove when upstream rejects unusable WhatsApp credential files with
+    equivalent coverage of gateway startup, dashboard pairing, and CLI setup.
 - id: insights-private-stage-metadata
   kind: extension
   rationale: Preserve bounded read-only Insights metadata extraction and new-only private
@@ -939,8 +969,21 @@ patches:
     advisory. Pin MCP 2.2.0 to close GHSA-84m7-p3x7-pcfv session resource exhaustion. November fixes
     pyasn1, joi, follow-redirects, glob and minimatch advisories, retaining legacy callable consumers
     through a first-party adapter to the patched minimatch engine and validating the Nix offline closure.
-    Docker frontend stages include the local adapter and the matching npm install configuration.
+    Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
+    include both local adapters and the matching npm install configuration.
   paths:
+  - apps/desktop/package.json
+  - apps/desktop/electron-builder.config.cjs
+  - apps/desktop/scripts/mac-sign.mjs
+  - apps/desktop/scripts/mac-sign-cache.test.mjs
+  - apps/desktop/scripts/mac-sign.test.mjs
+  - apps/desktop/scripts/patch-electron-builder-mac-binary.mjs
+  - apps/desktop/scripts/sign-nested-chromium.test.mjs
+  - apps/desktop/scripts/stage-native-deps.mjs
+  - apps/desktop/scripts/stage-native-deps.test.mjs
+  - tests-js/dependency-glob-compatibility.test.mjs
+  - tests-js/package.json
+  - web/package.json
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - .npmrc
@@ -971,6 +1014,7 @@ patches:
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts
@@ -2685,15 +2729,20 @@ patches:
   retirement: Remove after upstream provides equivalent retained cleanup ownership, mandatory worker policy and bounded shutdown contracts.
 - id: browser-vault-authorized-otp-instructions
   kind: operations
-  rationale: Allow explicitly user-authorized email and SMS one-time code entry on the verified
-    account/site tab while retaining password and payment protections. Document that ordinary
-    browser input does not provide vault secret isolation; handlers and schemas are unchanged.
+  rationale: Allow user-given or user-authorized-fetch credential input while retaining the
+    page-supplied-secret prohibition, authorized OTP origin binding and payment protections.
+    Preserve configured credential discovery and recommend vault storage without repeating secrets.
+    Ordinary browser input does not provide vault secret isolation.
   paths:
   - tools/browser_vault_tool.py
+  - model_tools.py
+  - tests/fixtures/prompt_surface/surfaces.json
+  - tests/fixtures/prompt_surface/tools/browser_exec.json
+  - tests/tools/test_browser_vault_guidance.py
   - contributors/emails/codex-agent@example.invalid
   tests:
-  - scripts/run_tests.sh tests/tools/test_browser_vault.py
-  retirement: Remove when upstream documents equivalent authorized OTP input and secret-isolation boundaries.
+  - scripts/run_tests.sh tests/tools/test_browser_vault_guidance.py tests/tools/test_browser_vault.py tests/tools/test_browser_vault_origin_guard.py tests/ci/test_prompt_surface.py
+  retirement: Remove when upstream provides equivalent authorized credential guidance, OTP origin binding and secret-isolation boundaries.
 - id: ci-aggregate-bounded-context
   kind: operations
   rationale: Pass every dependency result and detector lane selection to the required gate without
@@ -3014,3 +3063,56 @@ patches:
   retirement: Remove when upstream provides equivalent bounded host-turn custody and collector attachment
     with original-reader freshness, callback lifetime, process/profile/registration binding and concurrent
     single-admission regression coverage.
+
+- id: browser-harness-task-daemon-cleanup
+  kind: core
+  rationale: Stop named browser_harness.daemon processes when the last task driving them closes via
+    cleanup_browser(task_id), preventing cron jobs and isolated tasks with per-run BU_NAME session names
+    from leaking daemon processes for the lifetime of the gateway.
+  paths:
+  - tools/browser_use_cli.py
+  - tools/browser_session_lifecycle.py
+  - tests/tools/test_browser_use_cli_owned_daemon.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_browser_use_cli_owned_daemon.py tests/tools/test_browser_cleanup.py
+    tests/tools/test_browser_hybrid_routing.py tests/tools/test_browser_profile_scope_edges.py
+  retirement: Remove when upstream stops named browser_harness daemons on task-scoped browser teardown
+    with matching regression coverage.
+
+- id: dashboard-managed-files-root-confinement
+  kind: core
+  rationale: Confine dashboard file routes to a locked managed-files root and harden post-login
+    targets. Reads and writes resolve through realpath and must stay under the root (parent
+    segments, absolute paths and symlinks outside it are rejected before resolution), hosted
+    git-root discovery stops at the hosted boundary, a local locked root never authorizes an SSH
+    backend, spot-editor writes use an exclusive random temp file, and a ``next=`` target is
+    decoded repeatedly, stripped of backslashes and control characters, dot-segment-resolved and
+    denied for the auth and ``/api`` routes.
+  paths:
+  - hermes_cli/dashboard_auth/request_utils.py
+  - hermes_cli/dashboard_auth/routes.py
+  - hermes_cli/web_routers/files.py
+  - hermes_cli/web_server_files.py
+  - tests/hermes_cli/test_dashboard_auth_password_login.py
+  - tests/hermes_cli/test_web_server_files.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_dashboard_auth_password_login.py
+    tests/hermes_cli/test_web_server_files.py
+  retirement: Remove when upstream confines managed dashboard file access to a locked root with
+    equivalent write, symlink and parent-segment refusal, bounded git-root discovery and decoded
+    post-login target validation, with matching regression coverage.
+
+- id: whatsapp-session-recovery-docs
+  kind: operations
+  rationale: Document where the Baileys bridge stores its WhatsApp session per profile (default,
+    legacy and ``session_path`` override), how to recognise damaged credentials, and the backup
+    coverage gaps (quick snapshots exclude the session directory; archive integrity does not prove
+    a usable login) so recovery and re-pairing follow the supported flow without copying keys.
+  paths:
+  - website/docs/reference/faq.md
+  - website/docs/user-guide/messaging/whatsapp.md
+  tests:
+  - python3 website/scripts/check_doc_links.py
+  - python3 scripts/check
+  retirement: Remove when upstream documents WhatsApp session locations, damaged-credential
+    recovery and backup coverage with the same per-profile and pairing-safety guidance.
