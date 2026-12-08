@@ -6,12 +6,22 @@ import { rehashPayloadDigests } from './payload-digests.mjs'
 /**
  * @param {Pick<import('app-builder-lib').ElectronSignOptions, 'entitlements' | 'entitlementsInherit' | 'hardenedRuntime'> & { ignore: (file: string) => boolean }} policy
  * @param {{ env?: NodeJS.ProcessEnv, makeCache?: typeof createMacSignCache, team?: typeof identityTeam, sign?: typeof import('@electron/osx-sign').sign }} [deps]
- * @returns {(opts: import('@electron/osx-sign').SignOptions, packager: { helper: Pick<import('app-builder-lib').MacPackager['helper'], 'getOptionsForFile'> }) => Promise<void>}
+ * @returns {(opts: import('@electron/osx-sign').SignOptions, packager: { helper: Pick<import('app-builder-lib').MacPackager['helper'], 'getOptionsForFile'>, forceCodeSigningFor?: import('app-builder-lib').MacPackager['forceCodeSigningFor'] }) => Promise<void>}
  */
 export function createMacSigner(policy, { env = process.env, makeCache = createMacSignCache, team = identityTeam, sign: signApp } = {}) {
   return async (opts, packager) => {
     const target = opts.platform === 'mas' ? (opts.type === 'development' ? 'mas-dev' : 'mas') : 'mac'
-    const optionsForFile = await packager.helper.getOptionsForFile(opts.app, target, policy)
+    const identity = opts.identity
+    if (!identity) {
+      if (env.HERMES_PAYLOAD_TAG || env.CSC_NAME || env.CSC_LINK || packager.forceCodeSigningFor?.(target)) {
+        throw new Error('A macOS signing identity is required for this build')
+      }
+      console.warn('[mac-sign] no signing identity was found; leaving the local build unsigned')
+      return
+    }
+    const optionsForFile = await packager.helper.getOptionsForFile(
+      opts.app, target, policy, { name: identity }
+    )
     const inheritedIgnore = opts.ignore
     /** @param {string} file */
     const ignored = file => (typeof inheritedIgnore === 'function' && inheritedIgnore(file)) || policy.ignore(file)
@@ -19,8 +29,7 @@ export function createMacSigner(policy, { env = process.env, makeCache = createM
     // the signature cache with the arguments osx-sign would use (inherited
     // entitlements, hardened runtime, secure timestamp); osx-sign then skips them
     // and still seals every bundle and the app.
-    const identity = opts.identity
-    const enabled = target === 'mac' && env.HERMES_MAC_SIGNATURE_CACHE && identity &&
+    const enabled = target === 'mac' && env.HERMES_MAC_SIGNATURE_CACHE &&
       policy.entitlementsInherit && policy.hardenedRuntime
     const cache = enabled && policy.entitlementsInherit ? makeCache({
       root: env.HERMES_MAC_SIGNATURE_CACHE, teamId: await team(identity, opts.keychain), identity,

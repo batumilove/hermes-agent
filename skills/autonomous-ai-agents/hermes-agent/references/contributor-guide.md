@@ -102,14 +102,28 @@ scripts/run_tests.sh -v --tb=long             # pass-through pytest flags
   that disposable environment before regeneration.
 - The runner probes repository `.venv`, `venv`, and the standard source-install
   venv before falling back to `HERMES_PYTHON`. Each candidate must contain pytest.
-- **Windows:** run the same wrapper through Git Bash. See `references/windows-quirks.md`.
+- **Supported hosts:** standard Linux/macOS on x86_64 and ARM64, including WSL2. Native Windows and Android/Termux are unsupported in this fork. Retained upstream Windows compatibility notes are historical; see `references/windows-quirks.md`.
 - After editing `pyproject.toml`, run `hermes pm lock`, re-source `./activate`, and
   commit `pyproject.toml` with `uv.lock`.
   Do not mutate Hermes environments with raw pip or uv commands.
 
 Host-specific tests run on the real host. Use one `@pytest.mark.platforms(...)`
-marker per test, such as `@pytest.mark.platforms("windows", arch="arm64")`.
+marker per test, such as `@pytest.mark.platforms("macos", arch="arm64")`.
 Do not fake the host by patching `sys.platform` or platform probes.
+
+### Fork install and update CI
+
+Use `read_file` to load `website/docs/developer-guide/install-ci.md` in the fork
+checkout before diagnosing install/update CI. The guide is also published on
+[GitHub](https://github.com/batumilove/hermes-agent/blob/batumi/live/website/docs/developer-guide/install-ci.md).
+
+- macOS install E2Es use GitHub-hosted `macos-15` runners.
+- Pre-PM macOS installers receive Node 22.23.4 only in their installer subprocess;
+  the driver and current updater retain locked tooling.
+- Inspect the actual failing job and its transcripts before retrying. Cancellation
+  or a downstream coverage/gate failure alone does not identify a code defect.
+- For installer changes, verify historical release → HEAD and HEAD → NEXT legs
+  on the exact candidate commit. A skipped leg is not validation evidence.
 
 ### System prompt's execution-environment block
 

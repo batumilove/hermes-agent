@@ -124,7 +124,7 @@ jobs:
 
       - name: Prepare isolated acceptance-test dependencies
         shell: bash
-        run: python -m scripts.ci.python_packages pytest==9.1.1 pytest-asyncio==1.3.0 ruamel.yaml==0.18.17 packaging==26.0
+        run: python -m scripts.ci.python_packages pytest==9.1.1 pytest-asyncio==1.3.0 ruamel.yaml==0.18.17 packaging==26.0 psutil==7.2.2
 
       - name: Current installer to PM worker to published command
         shell: bash
@@ -133,6 +133,8 @@ jobs:
         run: bash scripts/run_tests.sh tests/scripts/test_fresh_source_install.py -q -j 1
 
   windows:
+    # This fork supports standard Linux and macOS only.
+    if: ${{ false }}
     name: install.ps1 protocol surface
     runs-on: windows-latest
     timeout-minutes: 10

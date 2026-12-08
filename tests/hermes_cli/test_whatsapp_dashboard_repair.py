@@ -159,6 +159,7 @@ class _Bridge:
     def __init__(self, lines=()):
         self.stdout = lines
         self.returncode: int | None = None
+        self.pid = 4242  # a stopped bridge's group is released (unregister only; never signalled)
 
     def poll(self):
         return self.returncode
@@ -282,6 +283,23 @@ def test_regular_start_keeps_existing_link(pairing):
     assert pairing.start()["status"] == "connected"
     assert pairing.starts == []
     assert (pairing.session / "creds.json").read_text(encoding="utf-8") == pairing.creds
+    assert list(pairing.session.parent.glob("session-backup-*")) == []
+
+
+@pytest.mark.parametrize("payload", [b"", b'{"me":{"id":"15550001111'], ids=["empty", "truncated"])
+def test_regular_start_pairs_instead_of_reporting_connected_for_unusable_creds(pairing, payload):
+    """A creds.json the bridge cannot load is no link: "Pair with QR" must show a QR, not "connected"."""
+    creds = pairing.session / "creds.json"
+    creds.write_bytes(payload)
+
+    result = pairing.start()
+
+    assert result["status"] == "starting"
+    assert result["account_id"] is None
+    assert len(pairing.starts) == 1  # a QR pairing was launched
+    assert pairing.starts[0][1] == pairing.session
+    assert creds.read_bytes() == payload  # paired in place: nothing moved, nothing backed up
+    assert (pairing.session / "app-state.json").read_text(encoding="utf-8") == "preserve"
     assert list(pairing.session.parent.glob("session-backup-*")) == []
 
 

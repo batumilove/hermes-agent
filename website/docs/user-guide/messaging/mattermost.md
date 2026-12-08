@@ -100,23 +100,27 @@ For DMs, simply open a direct message with the bot — it will be able to respon
 
 ## Step 4: Find Your Mattermost User ID
 
-Hermes Agent uses your Mattermost User ID to control who can interact with the bot. To find it:
+Hermes Agent uses your Mattermost User ID to control who can interact with the bot. The profile dialog (avatar → Profile) does not show it.
 
-1. Click your **avatar** (top-left corner) → **Profile**.
-2. Your User ID is displayed in the profile dialog — click it to copy.
+Use one of these (see Mattermost's [Identify a user's ID](https://docs.mattermost.com/administration-guide/configure/user-management-configuration-settings#identify-a-users-id)):
+
+1. **System Console** (system admins): **User Management** → **Users** → open your user. The ID is on the User Configuration page.
+2. **Browser** (any user): while logged in to Mattermost, open `https://your-mattermost-server/api/v4/users/me` in a new tab. The `id` field is your User ID.
+3. **API with the bot token**: look up your username. The `id` field in the response is yours:
+
+   ```bash
+   curl -s -H "Authorization: Bearer YOUR_BOT_TOKEN" \
+     https://your-mattermost-server/api/v4/users/username/YOUR_USERNAME
+   ```
+
+   Don't call `/api/v4/users/me` with the bot token: that returns the **bot's** ID, not yours.
+4. **mmctl** (system admins): `mmctl user list --all` prints one line per user: `<id>: <username> (<email>)`.
 
 Your User ID is a 26-character alphanumeric string like `3uo8dkh1p7g1mfk49ear5fzs5c`.
 
 :::warning
 Your User ID is **not** your username. The username is what appears after `@` (e.g., `@alice`). The User ID is a long alphanumeric identifier that Mattermost uses internally.
 :::
-
-**Alternative**: You can also get your User ID via the API:
-
-```bash
-curl -H "Authorization: Bearer YOUR_TOKEN" \
-  https://your-mattermost-server/api/v4/users/me | jq .id
-```
 
 :::tip
 To get a **Channel ID**: click the channel name → **View Info**. The Channel ID is shown in the info panel. You'll need this if you want to set a home channel manually.
@@ -155,6 +159,12 @@ MATTERMOST_ALLOWED_USERS=3uo8dkh1p7g1mfk49ear5fzs5c
 
 # Optional: channels where bot responds without @mention (comma-separated channel IDs)
 # MATTERMOST_FREE_RESPONSE_CHANNELS=channel_id_1,channel_id_2
+
+# Optional: peer bot user IDs. Posts from Mattermost bot accounts (props.from_bot) are
+# recognised on their own; list personal-access-token bots here. These senders use the bot
+# loop guard; set MATTERMOST_ALLOW_BOTS=all (or mentions) only when bot-to-bot messages are
+# intentional. The config.yaml spelling is `mattermost: bot_users: [...]`.
+# MATTERMOST_BOT_USERS=peer_bot_user_id_1,peer_bot_user_id_2
 ```
 
 Optional behavior settings in `~/.hermes/config.yaml`:
@@ -224,6 +234,35 @@ By default, the bot only responds in channels when `@mentioned`. You can change 
 To find a channel ID in Mattermost: open the channel, click the channel name header, and look for the ID in the URL or channel details.
 
 When the bot is `@mentioned`, the mention is automatically stripped from the message before processing.
+
+### Complete mention tokens
+
+Mentions match the bot's complete username, case-insensitively. For a bot named
+`hermes`, `@hermes` is a mention, but `@hermes+tag` and `@hermes%tag` are not.
+Those longer tokens must not be stripped as though they contained a valid mention.
+In a free-response channel, the bot can still respond to such a message and should
+receive the complete token. A token that is not a valid fleet mention must not
+suppress that channel's primary bot.
+
+### Verify mention routing
+
+Use messages sent by an authorized user after the bot has joined the channel.
+Check that the channel allowlist permits the channel and confirm its mention and
+free-response settings before interpreting the result.
+
+1. In a channel that requires mentions and is not a free-response channel, send
+   `@hermes+tag suffix boundary check`. It should not start an agent turn.
+2. In the same channel, send `@hermes hi`. It should reach the intended profile
+   with the valid mention removed and receive a reply.
+3. In a free-response channel, send the suffix message. It may start a turn, but
+   the agent input should retain `@hermes+tag` intact.
+
+Replace `hermes` with the bot's actual username. Retain message links and correlate
+the posts with the intended profile's available admission or stored-input evidence.
+Silence alone cannot distinguish correct gating from a disconnected bot; the valid
+mention is the control. A bot's prose claiming that it stripped a token is not
+parser evidence. Scope the acceptance result to the suffixes and channel modes
+actually exercised; keep private transcripts and identifiers out of public reports.
 
 ## Channel allowlist (`allowed_channels`)
 

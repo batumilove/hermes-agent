@@ -207,7 +207,12 @@ The gateway starts the WhatsApp bridge automatically using the saved session.
 
 ## Session Persistence
 
-The Baileys bridge saves its session under `~/.hermes/platforms/whatsapp/session`. This means:
+The Baileys bridge normally saves its session under `platforms/whatsapp/session`
+inside the selected profile's Hermes home. Existing installations may retain the
+legacy `whatsapp/session` directory. An explicit
+`platforms.whatsapp.extra.session_path` overrides that choice. Check the selected
+profile's configuration and bridge startup log before inspecting or restoring a
+session; do not assume that the default profile owns it. This means:
 
 - **Sessions survive restarts** — you don't need to re-scan the QR code every time
 - The session data includes encryption keys and device credentials
@@ -228,6 +233,38 @@ This generates a fresh QR code. Scan it again and the session is re-established.
 handles **temporary** disconnections (network blips, phone going offline briefly) automatically
 with reconnection logic.
 
+### Repeated timeouts or a damaged login file
+
+A bridge that repeatedly starts, requests a QR scan, and then disappears may be
+waiting for device linking rather than failing to launch. Connection refusal
+between retry attempts can be a consequence of gateway timeout cleanup. Check
+the bridge startup and connection messages before changing ports or dependencies.
+Keep QR codes, phone identifiers, and credential contents out of shared logs.
+
+The presence of `creds.json` alone does not prove a usable login. An empty file or
+invalid JSON is damaged state; valid JSON alone does not prove WhatsApp still
+accepts the device. Inspect only the necessary metadata without printing keys.
+
+The gateway reports an empty or unreadable `creds.json` as **not paired**
+(`whatsapp_not_paired`) and stops retrying instead of starting the bridge for a QR
+scan on every attempt. In the dashboard, **Pair with QR** then shows a QR code rather
+than reporting the channel as connected.
+
+Before restoring or re-pairing, preserve the existing session directory, including
+its credential and encryption-key files, in a private backup. Check that any
+proposed recovery copy contains usable credentials for this exact profile;
+a successful quick snapshot or an archive integrity check does not establish
+that coverage. Do not delete keys or copy another profile's session to make
+startup succeed. Coordinate through Hermes' supported pairing flow so a gateway
+bridge and pairing process cannot write the same session concurrently.
+
+If usable credentials cannot be recovered, device linking needs the account
+owner's phone: **Settings → Linked Devices → Link a Device**. Generate the fresh
+QR code when the owner is ready to scan. If linking is deferred, preserve the
+session and record WhatsApp recovery as deferred; a telemetry or gateway health
+check does not establish WhatsApp connectivity. Recheck the bridge and adapter
+connection after linking before reporting recovery.
+
 ---
 
 ## Voice Messages
@@ -247,6 +284,12 @@ whatsapp:
 ```
 
 When `send_read_receipts` is `true`, the adapter marks policy-accepted inbound messages as read after DM/group/mention filtering passes. Rejected messages (e.g., from non-allowlisted senders) are not marked read. Disabled by default for privacy. Changing this setting automatically restarts the bridge subprocess on the next connection.
+
+Delivery and read status of the messages Hermes sends is logged to `gateway.log`, one line per status change (`server_ack`, `delivered`, `read`, `played`, or `error` with WhatsApp's error code). In groups, each recipient's receipt is its own line with `recipient=`. Messages typed by a person on the linked phone are not logged.
+
+```
+[WhatsApp] WhatsApp delivery status: message=3EB0A1 chat=15551234567@s.whatsapp.net status=read at=1760000000
+```
 
 ---
 
@@ -316,6 +359,7 @@ Replying to (quoting) an earlier message gives the agent the quoted text as cont
 | **Session not persisting** | Check that `~/.hermes/platforms/whatsapp/session` exists and is writable. If containerized, mount it as a persistent volume. |
 | **Logged out unexpectedly** | WhatsApp unlinks devices after long inactivity. Keep the phone on and connected to the network, then re-pair with `hermes whatsapp` if needed. |
 | **Bridge crashes or reconnect loops** | Restart the gateway, update Hermes, and re-pair if the session was invalidated by a WhatsApp protocol change. |
+| **Gateway logs `whatsapp_not_paired` but `creds.json` exists** | The file is empty or not valid JSON; a full disk or an interrupted write leaves one behind. Re-pair from the dashboard (**Re-pair with QR** keeps a private backup of the old session) or with `hermes whatsapp`. |
 | **Bot stops working after WhatsApp update** | Update Hermes to get the latest bridge version, then re-pair. |
 | **macOS: "Node.js not installed" but node works in terminal** | launchd services don't inherit your shell PATH. Run `hermes gateway install` to re-snapshot your current PATH into the plist, then `hermes gateway start`. See the [Gateway Service docs](./index.md#macos-launchd) for details. |
 | **Messages not being received** | Verify `WHATSAPP_ALLOWED_USERS` includes the sender's number (with country code, no `+` or spaces), or set it to `*` to allow everyone. Set `WHATSAPP_DEBUG=true` in `.env` and restart the gateway to see raw message events in `bridge.log`. |

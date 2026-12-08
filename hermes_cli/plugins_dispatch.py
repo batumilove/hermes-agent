@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from hermes_cli.plugins_turn_boundary import admit_callback, fail_current, reserve_current_activity
+from hermes_cli.plugins_hook_activity import await_hook_result
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -65,6 +67,25 @@ _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
 _HOOK_MAX_ABANDONED_WORKERS = 3
 _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out or is still running"
+
+# The one hook whose callback rewrites the reply the user would otherwise see streaming.
+STREAM_HOLDING_HOOK = "transform_llm_output"
+
+
+def stream_held() -> bool:
+    """True when a plugin loaded in the active profile registered ``transform_llm_output`` with
+    ``hold_stream=True``: that profile's replies reach the user only as the rewritten final.
+    Lazy-discovers first, like ``has_hook``."""
+    from hermes_cli.plugins import _delivery_manager
+
+    return _delivery_manager().holds_stream()
+
+
+def held_stream_transforms() -> tuple[Callable, ...]:
+    """:meth:`PluginDispatchMixin.held_transforms` of the active profile's manager (lazy-discovers)."""
+    from hermes_cli.plugins import _delivery_manager
+
+    return _delivery_manager().held_transforms()
 
 
 def _policy_error_block_directive(hook_name: str, cb: Callable, exc: BaseException) -> dict[str, str]:
@@ -202,6 +223,11 @@ def resolve_plugin_command_result(result: Any) -> Any:
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(result)
+    activity = reserve_current_activity()
+    if activity is False:
+        if inspect.iscoroutine(result):
+            result.close()
+        raise TimeoutError("hook helper admission closed")
     outcome: dict[str, Any] = {}
     failure: dict[str, BaseException] = {}
     done = threading.Event()
@@ -212,13 +238,24 @@ def resolve_plugin_command_result(result: Any) -> Any:
         except BaseException as exc:  # pragma: no cover - re-raised below
             failure["exc"] = exc
         finally:
+            if activity is not None:
+                activity.leave()
             done.set()
 
     # copy_context: the helper thread must see the caller's profile/secret scope, else an
     # async hook under a running loop reads the default HERMES_HOME and get_secret raises.
-    threading.Thread(target=contextvars.copy_context().run, args=(_runner,),
-                     name="hermes-plugin-command-await", daemon=True).start()
+    try:
+        threading.Thread(target=contextvars.copy_context().run, args=(_runner,),
+                         name="hermes-plugin-command-await", daemon=True).start()
+    except RuntimeError:
+        if activity is not None:
+            activity.fail()
+            activity.leave()
+        if inspect.iscoroutine(result):
+            result.close()
+        raise
     if not done.wait(timeout=_PLUGIN_COMMAND_AWAIT_TIMEOUT_SECS):
+        fail_current()
         raise TimeoutError("Plugin command async handler did not complete within "
                            f"{_PLUGIN_COMMAND_AWAIT_TIMEOUT_SECS:.0f}s")
     if "exc" in failure:
@@ -243,15 +280,24 @@ class PluginDispatchMixin:
             if name in parameters and parameters[name].kind in keyword_kinds
         }
 
-    @classmethod
-    def _invoke_hook_callback(cls, callback: Callable, payload: dict[str, Any]) -> Any:
+    def _invoke_hook_callback(self, callback: Callable, payload: dict[str, Any]) -> Any:
         """Invoke a hook while withholding additive fields from narrow legacy callbacks.
 
         An ``async def`` callback returns a coroutine; resolve it the way plugin slash commands
         are (loop-safe), otherwise the bare coroutine object is appended to the results and the
         plugin's body never runs (#12449).
         """
-        return resolve_plugin_command_result(callback(**cls._hook_callback_kwargs(callback, payload)))
+        activity = admit_callback(self, payload)
+        if activity is False:
+            return _HOOK_SKIPPED
+        try:
+            return resolve_plugin_command_result(callback(**self._hook_callback_kwargs(callback, payload)))
+        except BaseException:
+            fail_current()
+            raise
+        finally:
+            if activity is not None:
+                activity.leave()
 
     def invoke_hook(self, hook_name: str, **kwargs: Any) -> list[Any]:
         """Call all callbacks for *hook_name*; return their non-``None`` results.
@@ -260,35 +306,50 @@ class PluginDispatchMixin:
         what they declare. Each callback is isolated. Bounded hooks and ``pre_tool_call`` run under
         ``plugins.hook_callback_timeout`` (worker abandoned, never joined); ``pre_tool_call`` fails
         closed with a block directive, others skip. ``_HOOK_CALLER_THREAD_HOOKS`` always run on the
-        caller thread. ``pre_llm_call`` may return ``{"context": "..."}`` (or a str) to inject.
+        caller thread. ``pre_llm_call`` may return ``{"context": "..."}`` (or a str) to inject, or
+        ``{"action": "block", "message": "..."}`` to end the turn before any inference request.
         """
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return []
-        from hermes_cli.plugins import _resolve_hook_callback_timeout
         # Gateway platform events define event-local envelopes; a bus-wide version here would turn
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
+
+    def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],
+                            failed: Optional[list] = None) -> list[Any]:
+        """:meth:`invoke_hook`'s loop over ``callbacks``; each one that raised or timed out is
+        appended to ``failed`` when given."""
+        from hermes_cli.plugins import _resolve_hook_callback_timeout
         results: list[Any] = []
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
-        for cb in self._hooks.get(hook_name, []):
+        for cb in callbacks:
             try:
                 if use_timeout:
                     ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
                     if ret is _HOOK_SKIPPED:
+                        if failed is not None:
+                            failed.append(cb)
                         if fail_closed:  # policy hook: fail closed with a block directive
                             results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
                         continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
+                    if ret is _HOOK_SKIPPED:
+                        if fail_closed:
+                            results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
+                        continue
                 if ret is not None:
                     results.append(ret)
-            except (Exception, SystemExit) as exc:
+            except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
                 self._report_hook_failure(hook_name, cb, kwargs, exc)
+                if failed is not None:
+                    failed.append(cb)
                 if fail_closed:  # a guard that raised made no decision: same veto as a timeout
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
         return results
@@ -337,6 +398,7 @@ class PluginDispatchMixin:
                 logger.warning(
                     "Hook '%s' callback %s skipped after previous "
                     "timeout or while still running", hook_name, callback_name)
+                fail_current()
                 return _HOOK_SKIPPED
             # Workers abandoned on timeout still hold threads. Once the suppression window has
             # passed, a fresh call id may start a new worker (a hung guard must not fail every
@@ -350,9 +412,13 @@ class PluginDispatchMixin:
                     "Hook '%s' callback %s (%s) skipped: %d abandoned worker(s) still running — "
                     "the plugin is hung; fix or disable it (retried when a worker finishes)",
                     hook_name, callback_name, getattr(cb, "__module__", "unknown plugin"), len(abandoned))
+                fail_current()
                 return _HOOK_SKIPPED
             if suppressed_until is not None:
                 self._hook_timeout_suppressed_until.pop(suppression_key, None)
+            activity = admit_callback(self, kwargs)
+            if activity is False:
+                return _HOOK_SKIPPED
             self._hook_running_callbacks[gate_key] = token
 
         context = contextvars.copy_context()
@@ -377,6 +443,8 @@ class PluginDispatchMixin:
                 failure["exc"] = exc
             finally:
                 _release_token()
+                if activity is not None:
+                    activity.leave()
                 done.set()
 
         thread = threading.Thread(target=_runner, name=f"hermes-hook-{callback_name}"[:40], daemon=True)
@@ -384,11 +452,15 @@ class PluginDispatchMixin:
             thread.start()
         except RuntimeError as exc:
             _release_token()  # the runner's finally never runs when OS thread creation fails
+            if activity is not None:
+                activity.leave()
+            fail_current()
             logger.warning(
                 "Hook '%s' callback %s worker failed to start: %s — skipping",
                 hook_name, callback_name, exc)
             return _HOOK_SKIPPED
         if not done.wait(timeout=timeout):  # do not join — that would reintroduce the hang
+            fail_current()
             with self._hook_timeout_lock:
                 # See #6622.
                 self._hook_timeout_suppressed_until[suppression_key] = (
@@ -534,6 +606,52 @@ class PluginDispatchMixin:
             return False
         return bool(self._hooks.get(hook_name))
 
+    def track_hook(self, context: Any, hook_name: str, callback: Callable, *, hold_stream: bool = False):
+        """Register ``callback`` for ``hook_name`` on behalf of ``context`` (unknown names warn but are
+        still stored). ``hold_stream=True`` on ``transform_llm_output`` declares the rewrite must reach
+        the user first, so this profile's replies are not streamed (:meth:`holds_stream`)."""
+        from hermes_cli.plugins import VALID_HOOKS
+
+        handle = context._track_callback("hook", hook_name, callback, self._hooks, VALID_HOOKS)
+        if hold_stream and hook_name != STREAM_HOLDING_HOOK:
+            logger.warning("Plugin '%s' set hold_stream on '%s'; only %s rewrites the reply, ignored",
+                           context.manifest.name, hook_name, STREAM_HOLDING_HOOK)
+        else:
+            handle.hold_stream = hold_stream
+        return handle
+
+    def holds_stream(self) -> bool:
+        """True while a loaded plugin's ``transform_llm_output`` registration declared ``hold_stream``.
+        Read under the discovery lock: a reload empties the ledger before plugins re-register, and a
+        turn deciding in that window would stream text the plugin must rewrite first."""
+        with self._discovery_lock:
+            return any(r.hold_stream for owned in self._ownership_ledger.values() for r in owned)
+
+    def held_transforms(self) -> tuple[Callable, ...]:
+        """The ``transform_llm_output`` callbacks a turn that holds its stream must run, captured with
+        the hold decision under the discovery lock; ``()`` when nothing holds. A reload during the turn
+        empties ``_hooks`` before plugins re-register, so the held turn keeps the set it started with
+        (:meth:`run_held_transforms`)."""
+        with self._discovery_lock:
+            if not any(r.hold_stream for owned in self._ownership_ledger.values() for r in owned):
+                return ()
+            return tuple(self._hooks.get(STREAM_HOLDING_HOOK, []))
+
+    def run_held_transforms(self, callbacks: tuple[Callable, ...], **kwargs: Any) -> tuple[Optional[str], bool]:
+        """Run a held turn's snapshotted transforms: ``(rewrite, failed)``. ``rewrite`` is the first
+        non-empty string; ``failed`` is True when none came back and a callback raised or timed out,
+        so the caller must not deliver the original."""
+        from agent.safe_worker_policy import safe_worker_enabled
+
+        if safe_worker_enabled():
+            return None, False
+        kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
+        failed: list = []
+        for ret in self._run_hook_callbacks(STREAM_HOLDING_HOOK, callbacks, kwargs, failed):
+            if isinstance(ret, str) and ret:
+                return ret, False
+        return None, bool(failed)
+
     async def ainvoke_hook(self, hook_name: str, **kwargs: Any) -> list[Any]:
         """:meth:`invoke_hook` for callers that are already on an event loop.
 
@@ -542,8 +660,8 @@ class PluginDispatchMixin:
         callback that awaits anything scheduled on that loop can make progress. Through the
         sync path it runs on a helper thread while the caller blocks in ``done.wait()`` — on the
         gateway that stalls the whole event loop for the callback's duration. Sync callbacks
-        run inline. Bounded hooks keep ``plugins.hook_callback_timeout`` via ``asyncio.wait_for``
-        (the coroutine is cancelled, not abandoned); a timed-out ``pre_tool_call`` fails closed.
+        run inline. Bounded hooks keep ``plugins.hook_callback_timeout``; cancelled callbacks
+        retain activity until they actually exit. A timed-out ``pre_tool_call`` fails closed.
         """
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
@@ -554,22 +672,35 @@ class PluginDispatchMixin:
         fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
         for cb in self._hooks.get(hook_name, []):
             callback_name = getattr(cb, "__name__", repr(cb))
+            activity = admit_callback(self, kwargs)
+            if activity is False:
+                if fail_closed:
+                    results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
+                continue
             try:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
-                    ret = await (asyncio.wait_for(ret, timeout) if use_timeout else ret)
+                    ret = await await_hook_result(ret, timeout if use_timeout else None)
                 if ret is not None:
                     results.append(ret)
             except TimeoutError:
+                fail_current()
                 logger.warning("Hook '%s' callback %s timed out after %.0fs", hook_name, callback_name, timeout)
                 if fail_closed:  # policy hook: fail closed with a block directive
                     results.append({"action": "block", "message": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE})
             except (Exception, SystemExit) as exc:
+                fail_current()
                 # Same isolation + failure contract as the sync path (#111922 warn-once, #109624
                 # a raising policy guard fails closed).
                 self._report_hook_failure(hook_name, cb, kwargs, exc)
                 if fail_closed:
                     results.append(_policy_error_block_directive(hook_name, cb, exc))
+            except BaseException:
+                fail_current()
+                raise
+            finally:
+                if activity is not None:
+                    activity.leave()
         return results
 
     def iter_hook_callbacks(self, hook_name: str) -> tuple[Callable, ...]:
