@@ -855,7 +855,8 @@ patches:
     advisory. Pin MCP 2.2.0 to close GHSA-84m7-p3x7-pcfv session resource exhaustion. November fixes
     pyasn1, joi, follow-redirects, glob and minimatch advisories, retaining legacy callable consumers
     through a first-party adapter to the patched minimatch engine and validating the Nix offline closure.
-    Docker frontend stages include the local adapter and the matching npm install configuration.
+    Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
+    include both local adapters and the matching npm install configuration.
   paths:
   - apps/desktop/package.json
   - apps/desktop/scripts/mac-sign.mjs
@@ -894,6 +895,7 @@ patches:
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts

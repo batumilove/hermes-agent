@@ -1,0 +1,15 @@
+{
+  "name": "@hermes-security/tar-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node stream interface for native build tools using the patched tar engine.",
+  "license": "MIT",
+  "main": "index.cjs",
+  "files": ["index.cjs"],
+  "dependencies": {
+    "tar-modern": "npm:tar@8.0.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
