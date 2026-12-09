@@ -1,10 +1,12 @@
 """The canonical-promotion proof follows an alignment from its pull request to the push on main.
 
-blob-size-check.yml runs for push events as well. ``GITHUB_BASE_REF`` is empty there,
-so a condition keyed on it alone never passed ``--canonical-tip``, and the push that
-landed each alignment on main failed in ``fork_check_base`` with "initial import head
-differs from import_tree" (runs 41578794288 and 48117195526) although the same tree
-had passed its pull request.
+blob-size-check.yml runs for push events as well. The condition that passes
+``--canonical-tip`` read ``GITHUB_BASE_REF``, which GitHub sets only for pull_request
+events, so the push that landed each alignment on main failed in ``fork_check_base``
+with "initial import head differs from import_tree" (runs 41578794288 and
+48117195526) although the identical tree had passed its pull request. The lane also
+serves stable releases, which are workflow_dispatch runs: a dispatched run on main is
+not a promotion and must keep the ordinary comparison.
 """
 from __future__ import annotations
 
@@ -17,9 +19,15 @@ import subprocess
 import pytest
 import yaml
 
+from tests.ci import _gha_expr as gha
+
 ROOT = Path(__file__).resolve().parents[2]
 FORK = "batumilove/hermes-agent"
 CONDITION_WORKFLOWS = ("blob-size-check.yml", "lint.yml", "supply-chain-audit.yml")
+PUSH_MAIN = ("push", "refs/heads/main", "")
+PULL_REQUEST_MAIN = ("pull_request", "refs/pull/1/merge", "main")
+PUSH_LIVE = ("push", "refs/heads/batumi/live", "")
+DISPATCH_MAIN = ("workflow_dispatch", "refs/heads/main", "")
 
 
 def _git(repo, *args):
@@ -86,13 +94,24 @@ def promotion(tmp_path):
     return repo, official, live, tip, previous
 
 
-def _judge(repo, event):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/blob-size-check.yml").read_text(encoding="utf-8-sig"))
-    step = next(s for s in workflow["jobs"]["check-blob-size"]["steps"]
-                if s.get("name", "").startswith("Judge fork additions"))
+def _canonical_step(name="blob-size-check.yml"):
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8-sig"))
+    for job in workflow["jobs"].values():
+        for step in job.get("steps") or []:
+            if "set -- --canonical-tip" in (step.get("run") or ""):
+                return step
+    raise AssertionError(f"{name}: no step passes the canonical tip")
+
+
+def _judge(repo, event, *, repository=FORK):
+    step = _canonical_step()
+    event_name, ref, base_ref = event
     environment = {key: value for key, value in os.environ.items()
-                   if key not in ("GITHUB_BASE_REF", "GITHUB_REF", "GITHUB_REPOSITORY")}
-    environment.update(event)
+                   if key not in ("GITHUB_BASE_REF", "GITHUB_REF", "GITHUB_REPOSITORY", "PROMOTE")}
+    environment.update(GITHUB_REPOSITORY=repository, GITHUB_REF=ref, GITHUB_BASE_REF=base_ref)
+    if "PROMOTE" in (step.get("env") or {}):
+        context = {"github": {"event_name": event_name, "ref": ref, "base_ref": base_ref}}
+        environment["PROMOTE"] = gha.to_string(gha.render(step["env"]["PROMOTE"], context))
     # The runner's default shell: bash --noprofile --norc -eo pipefail.
     return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=environment,
                           capture_output=True, text=True, check=False, timeout=120)
@@ -105,7 +124,7 @@ def _canonical_ref(repo):
 
 def test_push_of_an_exact_promotion_to_main_passes(promotion):
     repo, _official, live, _tip, _previous = promotion
-    result = _judge(repo, {"GITHUB_REPOSITORY": FORK, "GITHUB_REF": "refs/heads/main"})
+    result = _judge(repo, PUSH_MAIN)
     assert result.returncode == 0, result.stderr
     assert _canonical_ref(repo) == live
 
@@ -117,14 +136,14 @@ def test_push_that_is_not_an_exact_promotion_is_refused(promotion):
     (repo / "fork.txt").write_text("retained fork, drifted in the merge\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "merge: align main with a drifted resolution")
-    result = _judge(repo, {"GITHUB_REPOSITORY": FORK, "GITHUB_REF": "refs/heads/main"})
+    result = _judge(repo, PUSH_MAIN)
     assert result.returncode != 0
     assert "canonical promotion must preserve the complete accepted tree" in result.stdout + result.stderr
 
 
 def test_pull_request_promotion_keeps_its_proof(promotion):
     repo, _official, live, _tip, _previous = promotion
-    result = _judge(repo, {"GITHUB_REPOSITORY": FORK, "GITHUB_BASE_REF": "main"})
+    result = _judge(repo, PULL_REQUEST_MAIN)
     assert result.returncode == 0, result.stderr
     assert _canonical_ref(repo) == live
 
@@ -132,24 +151,30 @@ def test_pull_request_promotion_keeps_its_proof(promotion):
 def test_push_to_the_canonical_branch_keeps_its_ordinary_comparison(promotion):
     repo, _official, _live, _tip, _previous = promotion
     _git(repo, "checkout", "-q", "batumi/live")
-    result = _judge(repo, {"GITHUB_REPOSITORY": FORK, "GITHUB_REF": "refs/heads/batumi/live"})
+    result = _judge(repo, PUSH_LIVE)
     assert result.returncode == 0, result.stderr
+    assert _canonical_ref(repo) == ""
+
+
+def test_dispatched_run_on_main_is_not_a_promotion(promotion):
+    repo, _official, _live, _tip, _previous = promotion
+    result = _judge(repo, DISPATCH_MAIN)
+    assert result.returncode != 0
+    assert "initial import head differs from import_tree" in result.stdout + result.stderr
     assert _canonical_ref(repo) == ""
 
 
 def test_other_forks_never_fetch_the_canonical_tip(promotion):
     repo, _official, _live, _tip, _previous = promotion
-    result = _judge(repo, {"GITHUB_REPOSITORY": "fixture/test", "GITHUB_REF": "refs/heads/main"})
+    result = _judge(repo, PUSH_MAIN, repository="fixture/test")
     assert result.returncode != 0
     assert "initial import head differs from import_tree" in result.stdout + result.stderr
     assert _canonical_ref(repo) == ""
 
 
 @pytest.mark.parametrize("name", CONDITION_WORKFLOWS)
-def test_every_workflow_that_can_pass_the_canonical_tip_covers_the_push(name):
-    text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8-sig")
-    conditions = [block.rsplit("set --", 1)[-1] for block in text.split("set -- --canonical-tip")[:-1]]
-    assert conditions, f"{name}: no canonical-promotion condition"
-    for condition in conditions:
-        assert '"${GITHUB_BASE_REF:-}" = "main"' in condition, name
-        assert '"${GITHUB_REF:-}" = "refs/heads/main"' in condition, name
+def test_every_workflow_that_can_pass_the_canonical_tip_proves_the_push(name):
+    step = _canonical_step(name)
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step["env"]["PROMOTE"], name
+    assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step["env"]["PROMOTE"], name
+    assert "GITHUB_BASE_REF" not in step["run"] and "GITHUB_REF" not in step["run"], name
