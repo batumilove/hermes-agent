@@ -416,7 +416,7 @@ jobs:
   #   the deferred Desktop E2E (e2e-desktop) may skip. When selected,
   #   the OSV scan fails the gate on findings or execution errors.
   #
-  # The batumi/live ruleset requires this aggregate check and Sandchest.
+  # See the base branch ruleset for the checks required to merge.
   #
   # GitHub matches the aggregate by check name and reporting app. If a gate
   # change needs fresh results from every open PR, coordinate a check-name
