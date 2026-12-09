@@ -44,6 +44,7 @@ pull_request / push main
  └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
+workflow_run CI finished → ci-runner-retry.yml (re-runs runner-starved macOS jobs)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) desktop-bundled-release.yml
@@ -321,6 +322,7 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
+| `ci-runner-retry.yml`, **CI runner retry** | `workflow_run` of `CI`, `types: [completed]` | When the completed CI run failed only because macOS-only jobs were never assigned a hosted arm64 runner, re-runs its failed jobs (at most three times per run, script read from the default branch). Leaves real failures and runs a newer push superseded alone. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 
 ---
@@ -538,6 +540,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `case-collision-check.yml` | Case Collision Check | R | ci |
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
+| `ci-runner-retry.yml` | CI runner retry | workflow_run(CI completed) | none |
 | `ci.yaml` | CI | PR, main, dispatch, call | stable |
 | `contributor-check.yml` | Contributor Attribution Check | R | ci |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
