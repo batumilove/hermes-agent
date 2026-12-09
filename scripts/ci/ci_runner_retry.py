@@ -63,7 +63,8 @@ def classify(jobs: list[dict], annotations) -> tuple[str, str]:
 
 
 def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+    done = subprocess.run(["gh", *args], check=True, capture_output=True, timeout=60)
+    return done.stdout.decode("utf-8", errors="replace")
 
 
 def api(path: str):
@@ -92,6 +93,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (KeyError, subprocess.CalledProcessError) as exc:
+    except (KeyError, OSError, subprocess.SubprocessError) as exc:
         print(f"ci runner retry: {exc}", file=sys.stderr)
         sys.exit(1)

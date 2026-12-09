@@ -98,7 +98,7 @@ def test_a_green_run_is_left_alone():
 
 def _workflow():
     yaml = pytest.importorskip("hermes_yaml")
-    return yaml.safe_load((_ROOT / ".github" / "workflows" / "ci-runner-retry.yml").read_text(encoding="utf-8"))
+    return yaml.safe_load((_ROOT / ".github" / "workflows" / "ci-runner-retry.yml").read_text(encoding="utf-8-sig"))
 
 
 def test_workflow_fires_only_after_ci_completes_and_bounds_the_retries():
