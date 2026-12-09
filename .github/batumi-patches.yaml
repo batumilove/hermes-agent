@@ -2888,6 +2888,8 @@ patches:
     source runtime identity, preserving plugin version gates across squashed fork imports.
     Ship the shared verifier in the runtime package and probe its installed-wheel import closure.
     Runtime snapshots and build/contributor tools share the shipped stdlib-only proof implementation.
+    Replay the canonical-promotion proof for the push that lands an alignment on main, where
+    GITHUB_BASE_REF is empty and only GITHUB_REF names the target.
   paths:
   - hermes_cli/version_info.py
   - hermes_cli/version_provenance.py
@@ -2904,6 +2906,7 @@ patches:
   - tests/scripts/test_upgrade_source_checkout.py
   - tests/scripts/test_catalog_upstream_import.py
   - tests/scripts/test_fork_provenance_v2.py
+  - tests/scripts/test_canonical_promotion_push.py
   - tests/scripts/test_image_identity.py
   - tests/scripts/test_supply_chain_import_scan.py
   - tests/ci/test_plugin_catalog_ci_confinement.py
@@ -2912,6 +2915,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_version_import_provenance.py tests/hermes_cli/test_version_info.py
     tests/scripts/test_image_identity.py tests/scripts/test_fork_provenance_v2.py
+    tests/scripts/test_canonical_promotion_push.py
   - scripts/run_tests.sh tests/scripts/test_hosted_image_identity.py tests/scripts/test_upgrade_source_checkout.py
     tests/scripts/test_catalog_upstream_import.py tests/scripts/test_supply_chain_import_scan.py
     tests/ci/test_plugin_catalog_ci_confinement.py
