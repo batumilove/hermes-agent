@@ -5,6 +5,23 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: ci-runner-starvation-retry
+  kind: operations
+  rationale: Re-run a CI run whose only failures are macOS-only jobs that GitHub never assigned a hosted
+    arm64 runner to ("not acquired by Runner even after multiple attempts"). On 2026-12-08/09 that
+    cancellation failed the required aggregate check on every pull request for hours, and each blocked
+    merge waited for a manual "re-run failed jobs". The decision lives in a tested script, always runs
+    from the default branch, matches only the exact starvation signature and is bounded to three re-runs
+    per run; real test, lint or build failures are never retried.
+  paths:
+  - .github/workflows/ci-runner-retry.yml
+  - scripts/ci/ci_runner_retry.py
+  - tests/ci/test_ci_runner_retry.py
+  tests:
+  - scripts/run_tests.sh tests/ci/test_ci_runner_retry.py
+  - python3 scripts/check_fork_delta.py
+  retirement: Remove when GitHub's hosted arm64 macOS runners are reliably available, or when upstream
+    ships an equivalent bounded re-run for runner starvation.
 - id: gateway-scoped-plugin-role
   kind: core
   rationale: Declare gateway capability on each served profile manager before discovery and authority initialization while refusing unserved reloads and preserving passive supervisor guards.
