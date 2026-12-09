@@ -42,7 +42,10 @@ jobs:
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
           set --
-          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] && [ "${GITHUB_BASE_REF:-}" = "main" ]; then
+          # GITHUB_BASE_REF exists only for pull_request events. The push that lands the same
+          # canonical promotion on main carries GITHUB_REF instead and needs the identical proof.
+          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] \
+             && { [ "${GITHUB_BASE_REF:-}" = "main" ] || [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
             git fetch --filter=blob:none --no-tags https://github.com/batumilove/hermes-agent.git \
               refs/heads/batumi/live:refs/remotes/accepted-canonical/live
             set -- --canonical-tip refs/remotes/accepted-canonical/live
