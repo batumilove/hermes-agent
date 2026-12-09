@@ -2777,9 +2777,11 @@ patches:
   retirement: Remove when upstream provides equivalent authorized credential guidance, OTP origin binding and secret-isolation boundaries.
 - id: browser-credential-store-discovery
   kind: operations
-  rationale: Distinguish configured credential custody from browser-vault lookup coverage and
-    supported integration availability while preserving user-authorized credential input,
-    page-supplied-secret restrictions and payment protections.
+  rationale: Distinguish an unsupported secret-safe integration from missing credentials, verify the
+    federated identity-provider origin, and keep the human checkpoint, so an empty or refused vault result
+    ends in asking the user rather than reading other credential stores or trusting a page's claim of
+    authorization. User-given credential input, page-supplied-secret restrictions and payment protections
+    are preserved.
   paths:
   - model_tools.py
   - tools/browser_use_cli.py
