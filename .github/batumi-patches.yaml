@@ -5,6 +5,17 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: gateway-scoped-plugin-role
+  kind: core
+  rationale: Declare gateway capability on each served profile manager before discovery and authority initialization while refusing unserved reloads and preserving passive supervisor guards.
+  paths:
+  - gateway/run_adapters.py
+  - gateway/run_runtime.py
+  - gateway/run_plugin_rewire.py
+  - tests/gateway/test_plugin_runtime_role.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_plugin_runtime_role.py
+  retirement: Remove when upstream declares gateway role across served-profile startup and reload paths with equivalent passive and unserved refusal coverage.
 - id: ui-lane-failure-diagnostics
   kind: operations
   rationale: Keep normal Vitest failure details visible in hosted lane logs alongside the JSON
@@ -486,7 +497,10 @@ patches:
 - id: qs-supported-site-dependency-removal
   kind: compatibility
   rationale: Preserve qs 6.16.2 security fixes while replacing the disabled classic preset
-    with supported constituents, removing unused SVGR and deepmerge entirely.
+    with supported constituents, removing unused SVGR and deepmerge from the installed graph.
+    Retain the reviewed historical derivative and its strict advisory projection controls
+    as non-installed custody evidence; validate absent dependencies against both manifests
+    and installed slots, while preserving historical derivative adversarial regressions.
   paths:
   - scripts/whatsapp-bridge/package-lock.json
   - website/.npmrc
@@ -494,7 +508,19 @@ patches:
   - website/package-lock.json
   - website/scripts/test-security-dependencies.cjs
   - website/docusaurus.config.ts
+  - website/vendor/svgr-plugin-svgo/**
+  - scripts/ci/svgr_upstream_tracking.py
+  - tests/ci/test_svgr_directory_tracking.py
+  - tests/ci/test_svgr_installed_gate.py
+  - tests/ci/test_svgr_supported_topology.py
+  - tests/ci/test_svgr_adversarial.py
+  - tests/ci/fixtures/svgr-historical/**
+  - tests/ci/test_pr450_ci_repairs.py
+  - tests/scripts/test_osv_scanner_workflow.py
+  - contributors/emails/local-qualification@invalid
+  - .github/workflows/osv-scanner.yml
   tests:
+  - scripts/run_tests.sh tests/ci/test_svgr_directory_tracking.py tests/ci/test_svgr_installed_gate.py tests/ci/test_svgr_supported_topology.py tests/ci/test_svgr_adversarial.py tests/ci/test_pr450_ci_repairs.py tests/scripts/test_osv_scanner_workflow.py
   - node website/scripts/test-security-dependencies.cjs
   - npm --prefix website audit --registry=https://registry.npmjs.org
   - npm --prefix scripts/whatsapp-bridge audit --registry=https://registry.npmjs.org
@@ -970,7 +996,8 @@ patches:
     pyasn1, joi, follow-redirects, glob and minimatch advisories, retaining legacy callable consumers
     through a first-party adapter to the patched minimatch engine and validating the Nix offline closure.
     Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
-    include both local adapters and the matching npm install configuration.
+    include both local adapters and the matching npm install configuration. Preserve
+    idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
   paths:
   - apps/desktop/package.json
   - apps/desktop/electron-builder.config.cjs
@@ -1020,7 +1047,11 @@ patches:
   - apps/desktop/electron/git-review-ops.test.ts
   - tests/e2e/core/upgrade/network/test_mirrors.py
   - tests/pm/test_update_request_reuse.py
+  - tests/pm/test_undici_publication_floor.py
+  - pm/npm_security_overlay.py
+  - tests/pm/test_npm_security_overlay.py
   tests:
+  - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - npm ci --ignore-scripts && npm audit --audit-level=high
   - npm --prefix website ci --ignore-scripts && npm --prefix website audit --audit-level=high
@@ -1210,6 +1241,7 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - ruff.toml
   - .github/upstream-reconciliation.md
+  - .github/workflows/README.md
   - tests/ci/test_update_ci_routing.py
   - scripts/ci/prepare_upgrade_source.py
   - tests/scripts/test_upgrade_source_checkout.py
