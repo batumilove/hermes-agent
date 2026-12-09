@@ -36,8 +36,8 @@ def _job(job_id, name, conclusion, steps=None):
     return {"id": job_id, "name": name, "conclusion": conclusion, "steps": steps or []}
 
 
-def _annotations(**by_id):
-    return lambda job_id: by_id.get(job_id, [])
+def _annotations(by_id=None):
+    return lambda job_id: (by_id or {}).get(job_id, [])
 
 
 def test_retries_a_starved_macos_job_behind_a_failed_aggregate():
@@ -48,7 +48,7 @@ def test_retries_a_starved_macos_job_behind_a_failed_aggregate():
         _job(10, "Python tests / Run tests (1/8)", "success", RAN),
         _job(11, "CI timing report", "success", RAN),
     ]
-    decision, reason = classify(jobs, _annotations(**{7: STARVED_NOTES}))
+    decision, reason = classify(jobs, _annotations({7: STARVED_NOTES}))
     assert decision == "retry"
     assert reason == f"runner-starved: {MAC} (1/2)"
 
@@ -63,7 +63,7 @@ def test_a_job_recorded_cancelled_before_it_existed_is_starvation_too():
 def test_both_starved_macos_jobs_are_named():
     jobs = [_job(7, f"{MAC} (1/2)", "cancelled"), _job(8, f"{MAC} (2/2)", "cancelled"),
             _job(9, "All required checks pass", "failure")]
-    decision, reason = classify(jobs, _annotations(**{7: STARVED_NOTES, 8: STARVED_NOTES}))
+    decision, reason = classify(jobs, _annotations({7: STARVED_NOTES, 8: STARVED_NOTES}))
     assert decision == "retry"
     assert "(1/2)" in reason and "(2/2)" in reason
 
@@ -71,7 +71,7 @@ def test_both_starved_macos_jobs_are_named():
 def test_a_real_failure_is_left_alone():
     jobs = [_job(7, f"{MAC} (1/2)", "cancelled"), _job(9, "All required checks pass", "failure"),
             _job(10, "Python lints / ruff enforcement (blocking)", "failure", RAN)]
-    assert classify(jobs, _annotations(**{7: STARVED_NOTES}))[0] == "skip"
+    assert classify(jobs, _annotations({7: STARVED_NOTES}))[0] == "skip"
 
 
 def test_a_macos_job_that_ran_is_left_alone():
