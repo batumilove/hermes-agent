@@ -3637,12 +3637,13 @@ patches:
   rationale: Retry recurring fires that were refused before submission during a drain, and
     notify the owner when a completed cron result cannot reach its delivery target.
   paths:
+  - cron/delivery_outcome.py
   - cron/scheduler.py
   - cron/unreachable_retry.py
   - tests/cron/test_delivery_failure_alert.py
   - tests/cron/test_unreachable_retry.py
   tests:
-  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py
+  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py tests/cron/test_cron_failure_deliver.py
   retirement: Remove when upstream retries drain-refused fires and reports undelivered results
     with equivalent deduplication and regression coverage.
 - id: deploy-full-update-backup-cap
