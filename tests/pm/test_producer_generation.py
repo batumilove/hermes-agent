@@ -20,7 +20,7 @@ home = Path(sys.argv[1])
 set_hermes_home_override(home)
 from pm import environments as runtime
 from hermes_cli.runtime_state import leases_held
-from tools.environments.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env
 
 project = Path.cwd()
 state = runtime.install_state_dir(project)

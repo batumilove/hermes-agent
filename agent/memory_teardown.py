@@ -4,11 +4,26 @@ from __future__ import annotations
 
 import logging
 import threading
+from typing import TYPE_CHECKING, TypedDict
+
+if TYPE_CHECKING:
+    from agent.memory_manager import MemoryManager
 
 logger = logging.getLogger("run_agent")
 
 
+class _MemoryShutdownState(TypedDict):
+    manager: MemoryManager
+    event: threading.Event
+    result: bool | None
+
+
 class MemoryTeardownMixin:
+    _memory_manager: MemoryManager | None
+    _memory_manager_shutdown_state: _MemoryShutdownState | None
+    _memory_manager_release_fallback_lock: threading.RLock
+    _memory_provider_cache_evict_committed: bool
+
     def _memory_manager_release_guard(self):
         """Return the per-agent lock used to claim memory-manager teardown."""
         return getattr(
@@ -33,7 +48,7 @@ class MemoryTeardownMixin:
         """
         guard = self._memory_manager_release_guard()
         with guard:
-            state = getattr(self, "_memory_manager_shutdown_state", None)
+            state: _MemoryShutdownState | None = getattr(self, "_memory_manager_shutdown_state", None)
             if state is not None and state["result"] is False:
                 state = None
             owner = state is None
@@ -49,6 +64,7 @@ class MemoryTeardownMixin:
                 }
                 self._memory_manager_shutdown_state = state
 
+        assert state is not None
         if owner:
 
             def _shutdown_worker() -> None:

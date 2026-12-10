@@ -31,7 +31,7 @@ def _args(**overrides):
 
 def _isolate_restart(monkeypatch, events):
     monkeypatch.setattr(
-        "tools.process_registry._is_supervised_gateway_process", lambda: False
+        "gateway.systemd_scope._is_supervised_gateway_process", lambda: False
     )
     monkeypatch.setattr(
         gateway_cli, "_dispatch_all_via_service_manager_if_s6", lambda action: False
@@ -110,7 +110,7 @@ def test_gateway_restart_common_lease_block_prevents_backend_mutation(
 def test_gateway_restart_self_guard_runs_before_common_lease(monkeypatch):
     events = []
     monkeypatch.setattr(
-        "tools.process_registry._is_supervised_gateway_process", lambda: True
+        "gateway.systemd_scope._is_supervised_gateway_process", lambda: True
     )
     monkeypatch.setattr(
         "hermes_cli.lifecycle_coordination.acquire_cli_lifecycle_transaction",

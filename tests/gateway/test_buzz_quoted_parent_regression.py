@@ -4,7 +4,7 @@ import hashlib
 import pytest
 
 from plugins.platforms.buzz import attachments as buzz_attachments
-from tests.gateway.test_buzz_adapter import _make_adapter, _buzz_mod, _event, CHANNEL, OTHER_PUBKEY, CachedMedia
+from tests.gateway.buzz_adapter.fixtures import _make_adapter, _buzz_mod, _event, CHANNEL, OTHER_PUBKEY, CachedMedia
 
 PAYLOAD = b'parent image'
 DIGEST = hashlib.sha256(PAYLOAD).hexdigest()

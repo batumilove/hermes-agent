@@ -219,20 +219,19 @@ class _ApiAdapter:
         }
 
 
-class _Runner:
+class _Runner(GatewayRunner):
     def __init__(self, pending) -> None:
         self._running_agents = {
             "agent:main:telegram:dm:1": _Agent("session-1"),
             "agent:main:telegram:dm:2": pending,
         }
-        self._running_agents_ts = {
-            "agent:main:telegram:dm:1": 10.5,
-            "agent:main:telegram:dm:2": 11.5,
-        }
-        self._session_run_generation = {
-            "agent:main:telegram:dm:1": 3,
-            "agent:main:telegram:dm:2": 4,
-        }
+        for key, started, generation in (
+            ("agent:main:telegram:dm:1", 10.5, 3),
+            ("agent:main:telegram:dm:2", 11.5, 4),
+        ):
+            state = self._session_state(key)
+            state.turn.started_ts = started
+            state.persistent.run_generation = generation
         self.adapters = {"api_server": _ApiAdapter()}
 
 
@@ -275,7 +274,6 @@ def test_generation_owner_probe_rejects_successor_lifecycle_claim(tmp_path: Path
     monkeypatch.setenv("INVOCATION_ID", "inv-current")
     generation = current_drain_generation()
     assert generation.pid == os.getpid()
-    assert generation.process_start_ticks
     assert generation.invocation_id == "inv-current"
 
     lifecycle = tmp_path / "state" / "gateway.lifecycle.json"
@@ -291,6 +289,12 @@ def test_generation_owner_probe_rejects_successor_lifecycle_claim(tmp_path: Path
         encoding="utf-8",
     )
     assert generation_is_current(generation, home=tmp_path) is False
+
+
+@pytest.mark.platforms("linux")
+def test_generation_includes_native_process_start_ticks():
+    generation = current_drain_generation()
+    assert generation.process_start_ticks
 
 
 def test_generation_owner_probe_rejects_changed_instantiation_epoch(
@@ -314,10 +318,10 @@ def test_watchdog_snapshot_caps_units_and_preserves_aggregate_counts(
     runner._running_agents = {
         f"agent:main:test:{idx}": _Agent(f"session-{idx}") for idx in range(300)
     }
-    runner._running_agents_ts = {
-        key: float(idx) for idx, key in enumerate(runner._running_agents)
-    }
-    runner._session_run_generation = {key: 1 for key in runner._running_agents}
+    for idx, key in enumerate(runner._running_agents):
+        state = runner._session_state(key)
+        state.turn.started_ts = float(idx)
+        state.persistent.run_generation = 1
 
     snapshot = GatewayRunner._shutdown_work_attribution_snapshot(runner)
     recorder = DrainAttributionRecorder(
@@ -345,8 +349,9 @@ async def test_runner_records_pre_timeout_snapshot_outside_session_databases(
     runner._running_agents = {
         "agent:main:telegram:dm:1": _Agent("session-runner-1")
     }
-    runner._running_agents_ts = {"agent:main:telegram:dm:1": 12.5}
-    runner._session_run_generation = {"agent:main:telegram:dm:1": 9}
+    state = runner._session_state("agent:main:telegram:dm:1")
+    state.turn.started_ts = 12.5
+    state.persistent.run_generation = 9
 
     result = await GatewayRunner._record_drain_attribution(
         runner,
@@ -374,8 +379,9 @@ async def test_drain_wait_records_start_and_pre_timeout_exact_occupancy(
     runner._running_agents = {
         "agent:main:telegram:dm:blocked": _Agent("session-blocked")
     }
-    runner._running_agents_ts = {"agent:main:telegram:dm:blocked": 21.5}
-    runner._session_run_generation = {"agent:main:telegram:dm:blocked": 11}
+    state = runner._session_state("agent:main:telegram:dm:blocked")
+    state.turn.started_ts = 21.5
+    state.persistent.run_generation = 11
     runner._DRAIN_ATTRIBUTION_INTERVAL_S = 0.4
 
     _snapshot, timed_out = await GatewayRunner._drain_active_agents(runner, 1.5)

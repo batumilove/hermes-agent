@@ -11,7 +11,7 @@ import pytest
 def test_run_one_job_real_busy_observation_preserves_claim(tmp_path, monkeypatch, outcome):
     from cron import executions, scheduler
     from cron.jobs import create_job, claim_job_for_fire, get_job, use_cron_store
-    from tools.process_registry import GatewayChildDispatch
+    from gateway.systemd_scope import GatewayChildDispatch
     from hermes_cli import sqlite_util
 
     home = tmp_path / "profile"
@@ -50,7 +50,7 @@ assert mark_job_run(data['job']['id'], True, expected_fire_owner=data['job']['fi
     def dispatch(command, **kwargs):
         flags = command[command.index("--external-worker-file"):]
         return GatewayChildDispatch("degraded", [sys.executable, str(worker), *flags])
-    monkeypatch.setattr("tools.process_registry.restart_safe_gateway_child_argv", dispatch)
+    monkeypatch.setattr("gateway.systemd_scope.restart_safe_gateway_child_argv", dispatch)
     original_open = sqlite_util.open_db
     def quick_open(*args, **kwargs):
         kwargs['busy_timeout_ms'] = 30

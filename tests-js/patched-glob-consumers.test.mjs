@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 
-const rootRequire = createRequire(new URL('../package.json', import.meta.url))
-const websiteRequire = createRequire(new URL('../website/package.json', import.meta.url))
+const testRequire = createRequire(import.meta.url)
+const desktopRequire = createRequire(new URL('../apps/desktop/package.json', import.meta.url))
 
 test('glob retains recursive, brace and exclusion matching', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hermes-glob-'))
@@ -15,7 +15,7 @@ test('glob retains recursive, brace and exclusion matching', async () => {
     await mkdir(join(directory, 'nested'))
     await writeFile(join(directory, 'nested', 'keep.txt'), 'kept')
     await writeFile(join(directory, 'nested', 'skip.txt'), 'excluded')
-    const { glob, globSync } = rootRequire('glob')
+    const { glob, globSync } = testRequire('glob')
     const options = { cwd: directory, ignore: '**/skip.txt' }
     expect(globSync('**/{keep,skip}.txt', options)).toEqual(['nested/keep.txt'])
     expect(await glob('**/{keep,skip}.txt', options)).toEqual(['nested/keep.txt'])
@@ -30,7 +30,7 @@ test('the archive packager traverses files with the patched glob', async () => {
     const source = join(directory, 'source')
     await mkdir(source)
     await writeFile(join(source, 'hello.txt'), 'archive payload')
-    const asar = await import(rootRequire.resolve('@electron/asar'))
+    const asar = await import(desktopRequire.resolve('@electron/asar'))
     const archive = join(directory, 'app.asar')
     await asar.createPackage(source, archive)
     expect(asar.extractFile(archive, 'hello.txt').toString()).toBe('archive payload')
@@ -41,7 +41,7 @@ test('the archive packager traverses files with the patched glob', async () => {
 
 test('website serving applies a glob header rule through the callable adapter', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hermes-serve-'))
-  const handler = websiteRequire('serve-handler')
+  const handler = testRequire('serve-handler')
   await writeFile(join(directory, 'page.html'), 'site payload')
   const server = createServer((request, response) => handler(request, response, {
     public: directory,

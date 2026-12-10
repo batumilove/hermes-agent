@@ -1,7 +1,7 @@
-"""P0-C: SessionManager must deterministically close its lazy SessionDB.
+"""P0-C: SessionManager must deterministically close its lazy persistence handle.
 
 Inventory (t_00e4c7d2 §2e #21): ``acp_adapter/session.py`` lazily constructs a
-per-manager ``SessionDB`` (``_db_instance``) and never closes it on session
+per-manager store handle (``_db_instance``) and never closes it on session
 end — the writable handle (and its skipped PASSIVE checkpoint at close) is
 left to GC / process exit on every ACP server teardown.
 
@@ -20,7 +20,7 @@ class TestSessionManagerClose:
     def test_close_closes_lazily_opened_db(self):
         mgr = SessionManager()
         db = MagicMock()
-        with patch("hermes_state_registry.acquire", return_value=db):
+        with patch("persistence_assembly.open_persistence", return_value=db):
             mgr._get_db()
             mgr.close()
 
@@ -29,7 +29,7 @@ class TestSessionManagerClose:
     def test_close_is_idempotent(self):
         mgr = SessionManager()
         db = MagicMock()
-        with patch("hermes_state_registry.acquire", return_value=db):
+        with patch("persistence_assembly.open_persistence", return_value=db):
             mgr._get_db()
             mgr.close()
             mgr.close()
@@ -40,7 +40,7 @@ class TestSessionManagerClose:
         mgr = SessionManager()
         db = MagicMock()
         db.close.side_effect = RuntimeError("already closed")
-        with patch("hermes_state_registry.acquire", return_value=db):
+        with patch("persistence_assembly.open_persistence", return_value=db):
             mgr._get_db()
             mgr.close()  # must not raise
 
@@ -50,12 +50,12 @@ class TestSessionManagerClose:
     def test_get_db_reopens_after_close(self):
         mgr = SessionManager()
         first = MagicMock()
-        with patch("hermes_state_registry.acquire", return_value=first):
+        with patch("persistence_assembly.open_persistence", return_value=first):
             mgr._get_db()
             mgr.close()
 
         second = MagicMock()
-        with patch("hermes_state_registry.acquire", return_value=second):
+        with patch("persistence_assembly.open_persistence", return_value=second):
             assert mgr._get_db() is second
         first.close.assert_called_once()
         second.close.assert_not_called()

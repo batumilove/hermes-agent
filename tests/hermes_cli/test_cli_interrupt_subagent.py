@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tools.interrupt import set_interrupt
+from tools.context import set_interrupt
 from tests.tools.delegate_fixtures import unpooled_mock_child
 
 
@@ -94,7 +94,7 @@ class TestCLISubagentInterrupt(unittest.TestCase):
             }
 
         # Patch AIAgent to use our mock
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
         from agent.iteration_budget import IterationBudget
 
         parent.iteration_budget = IterationBudget(max_total=100)

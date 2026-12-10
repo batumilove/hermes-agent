@@ -18,17 +18,17 @@ from typing import Any, Callable, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from hermes_cli.plugins import PluginRegistration
+    from hermes_cli.plugins_context import PluginContext
 
 logger = logging.getLogger("hermes_cli.plugins")
 
-_CURRENT = contextvars.ContextVar("plugin_turn_boundary", default=None)
+_CURRENT: contextvars.ContextVar[TurnBoundary | None] = contextvars.ContextVar("plugin_turn_boundary", default=None)
 _MAX_RETAINED = 256
 _MAX_PER_TURN = 16
 _MAX_ACTIVITIES = 256
 _RETENTION_SECONDS = 300.0
 _RETAINED: dict[object, tuple] = {}
 _CUSTODY_LOCK = threading.Lock()
-
 
 
 def _after_fork_child():
@@ -234,25 +234,27 @@ def collect_evidence(context, handle, *, timeout=1.0):
 class PluginTurnContextMixin:
     """Context evidence custody and hook-registration generation tracking."""
 
-    def retain_turn_evidence(self, reader: Callable[[], Any]) -> Any:
+    def retain_turn_evidence(self: PluginContext, reader: Callable[[], Any]) -> Any:
         """Retain an original in-process evidence reader until this turn closes; None if unavailable."""
         return retain_evidence(self, reader)
 
-    def collect_turn_evidence(self, handle: Any, *, timeout: float = 1.0) -> Any:
+    def collect_turn_evidence(self: PluginContext, handle: Any, *, timeout: float = 1.0) -> Any:
         """Read retained evidence once after quiescence; this is not backend acceptance."""
         return collect_evidence(self, handle, timeout=timeout)
 
     def _track_callback(
-        self, kind: str, key: str, callback: Callable, mapping: dict[str, list[Callable]],
+        self: PluginContext, kind: str, key: str, callback: Callable, mapping: dict[str, list[Callable]],
         valid: set[str],
     ) -> PluginRegistration:
         """Append ``callback`` under ``key`` (warning on unknown ``key``) and lease its removal."""
+        from hermes_cli import plugins
+
         if key not in valid:
-            logger.warning("Plugin '%s' registered unknown %s '%s' (valid: %s)", self.manifest.name, kind,
-                           key, ", ".join(sorted(valid)))
+            plugins.logger.warning("Plugin '%s' registered unknown %s '%s' (valid: %s)", self.manifest.name, kind,
+                                   key, ", ".join(sorted(valid)))
         if mapping is self._manager._hooks:
             self._manager._hook_evidence_generation += 1
         mapping.setdefault(key, []).append(callback)
         handle = self._track(kind, key, lambda: self._manager._remove_callback(mapping, key, callback))
-        logger.debug("Plugin %s registered %s: %s", self.manifest.name, kind, key)
+        plugins.logger.debug("Plugin %s registered %s: %s", self.manifest.name, kind, key)
         return handle

@@ -8,7 +8,8 @@ import pytest
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 
 from gateway import delivery_recovery as recovery
 from gateway import delivery_recovery_consumer as consumer
@@ -19,7 +20,8 @@ def test_operator_retry_never_uses_another_profiles_bot(tmp_path, monkeypatch, o
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
     home = tmp_path / 'home'
     home.mkdir()
-    db = SessionDB(db_path=home / 'state.db')
+    persistence = open_persistence(profile_scope(home=home))
+    db = raw_holder(persistence)
     try:
         db.create_final_delivery_and_barrier(
             obligation_id='synthetic-obligation', session_key='agent:secondary:route',
@@ -57,4 +59,4 @@ def test_operator_retry_never_uses_another_profiles_bot(tmp_path, monkeypatch, o
         asyncio.run(run())
         assert calls == (['secondary'] if owner_connected else []), calls
     finally:
-        db.close()
+        persistence.close()

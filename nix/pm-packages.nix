@@ -69,10 +69,25 @@ let
     ];
   });
 
+  # pnpm pins the @pnpm/exe executable and the `pnpm` launcher package, and both
+  # archives wrap their tree in package/. Unpacked over one another, the
+  # launcher's own `pnpm` script would replace the executable. Mirror
+  # pm/packages.py Pnpm.unpack instead: the launcher contributes only its dist/
+  # (the bundled node-gyp the executable looks for beside itself).
+  unpackPnpm = ''
+    tar -xzf "$curSrc"
+    if [ -d package/dist ]; then
+      mv package/dist dist
+    else
+      mv package/* .
+    fi
+    rm -r package
+  '';
+
   derive = name: pin: artifacts:
     # npm's extra security archive has its own staged layout and must never
     # be overlaid on the top-level npm archive by generic unpackPhase.
-    if name == "npm" then callPackage ./npm-pinned.nix { nodejs = derive "node" lock.packages.node (artifactsFor lock.packages.node); } else stdenv.mkDerivation {
+    if name == "npm" then callPackage ./npm-pinned.nix { nodejs = derive "node" lock.packages.node (artifactsFor lock.packages.node); } else stdenv.mkDerivation ({
       pname = name;
       version = pin.version;
 
@@ -144,7 +159,7 @@ let
           ln -sf "../$(basename "$exe")" "$out/bin/$(basename "$exe")"
         done
       '';
-    };
+    } // lib.optionalAttrs (name == "pnpm") { unpackCmd = unpackPnpm; });
 in
 lib.filterAttrs (_: v: v != null) (
   lib.mapAttrs (

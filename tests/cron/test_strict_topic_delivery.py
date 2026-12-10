@@ -7,7 +7,7 @@ from gateway.config import Platform
 from cron.scheduler_delivery import _live_route_metadata
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.adapter_thread_retry import retry_missing_thread
-from tools import send_message_senders as senders
+from plugins.platforms.telegram import standalone as senders
 
 
 def test_scheduler_marks_topic_strict(monkeypatch):
@@ -16,7 +16,7 @@ def test_scheduler_marks_topic_strict(monkeypatch):
     monkeypatch.setattr(delivery._origin, 'stamp_origin_discriminators', lambda *a: None)
     t = NS(job={'id': 'synthetic'}, thread_id='333907', platform=Platform.TELEGRAM,
            chat_id='407304892', runtime_adapter=None, loop=None, notify_delivery=True,
-           fresh_telegram_topic_assigned=False)
+           fresh_telegram_topic_assigned=False, run_session_id=None)
     _, text, media = _live_route_metadata(t)
     assert text.get('strict_topic') is True
     assert media.get('strict_topic') is True
@@ -52,7 +52,7 @@ def test_live_strict_topic_cannot_normalize_to_root(topic):
 @pytest.mark.parametrize('topic', [None, '', '1'])
 def test_standalone_strict_topic_cannot_normalize_to_root(monkeypatch, topic):
     send = AsyncMock(return_value=NS(message_id=1))
-    monkeypatch.setattr(senders, '_telegram_bot', lambda token: NS())
+    monkeypatch.setattr(senders, '_telegram_bot', lambda token, extra=None: NS())
     monkeypatch.setattr(senders, '_telegram_format', lambda message: (message, None, False))
     monkeypatch.setattr(senders, '_send_telegram_message_with_retry', send)
     result = asyncio.run(senders._send_telegram(
@@ -62,9 +62,9 @@ def test_standalone_strict_topic_cannot_normalize_to_root(monkeypatch, topic):
 
 
 def test_platform_dispatch_carries_strict_topic(monkeypatch):
-    from tools import send_message_tool as tool
+    from gateway.outbound import send as tool
     sender = AsyncMock(return_value={'error': 'rejected'})
-    monkeypatch.setattr(tool, '_send_telegram', sender)
+    monkeypatch.setattr(tool, '_plugin_standalone_sender', lambda platform: (sender, None))
     asyncio.run(tool._send_to_platform(Platform.TELEGRAM, NS(token='synthetic', extra={}),
         '-100123', 'alert', thread_id='333907', strict_topic=True))
     assert sender.call_args.kwargs['strict_topic'] is True
@@ -95,7 +95,7 @@ def test_standalone_strict_rejection_never_sends_root(monkeypatch, tmp_path, med
         return NS(message_id=1)
     monkeypatch.setattr(senders, '_send_telegram_message_with_retry', reject)
     monkeypatch.setattr(senders, '_telegram_send_media', reject)
-    monkeypatch.setattr(senders, '_telegram_bot', lambda token: NS())
+    monkeypatch.setattr(senders, '_telegram_bot', lambda token, extra=None: NS())
     monkeypatch.setattr(senders, '_telegram_format', lambda message: (message, None, False))
     path = tmp_path / 'test.bin'
     path.write_bytes(b'synthetic')
@@ -116,3 +116,66 @@ def test_standalone_interactive_fallback_unchanged(monkeypatch):
     asyncio.run(senders._telegram_send_text_chunk(NS(), '-100123', 'alert', None, False,
                                                 {'message_thread_id': 333907}))
     assert len(calls) == 2 and 'message_thread_id' not in calls[-1]
+
+
+@pytest.mark.parametrize('thread_id', [None, '333907'])
+def test_scheduler_standalone_carries_topic_strictness(monkeypatch, thread_id):
+    from cron import scheduler_delivery as d
+    from gateway.outbound import send
+
+    sender = AsyncMock(return_value={'success': True})
+    monkeypatch.setattr(send, '_send_to_platform', sender)
+    monkeypatch.setattr(d._sched, '_interpreter_shutting_down', lambda *a: False)
+    monkeypatch.setattr(d, '_get_standalone_send_timeout', lambda: 60)
+    target = NS(job={'id': 'synthetic'}, platform=Platform.TELEGRAM, pconfig=NS(),
+                chat_id='-100123', thread_id=thread_id, notify_delivery=True,
+                force_document=False, where='synthetic', standalone_in_flight=False)
+    result, error = d._standalone_send(target, 'alert', [])
+    assert error is None and result['success'] is True
+    assert sender.await_args.kwargs['thread_id'] == thread_id
+    assert sender.await_args.kwargs['strict_topic'] is (thread_id is not None)
+
+
+def test_ephemeral_topic_is_resolved_once_and_shared_by_text_media_and_seed(monkeypatch):
+    from concurrent.futures import Future
+    from cron import scheduler_delivery as d
+    from gateway import delivery
+
+    resolved = AsyncMock(return_value='900')
+    monkeypatch.setattr(delivery, '_ensure_named_dm_topic', resolved)
+
+    def schedule(coro, loop):
+        future = Future()
+        future.set_result(asyncio.run(coro))
+        return future
+
+    monkeypatch.setattr('agent.async_utils.safe_schedule_threadsafe', schedule)
+    monkeypatch.setattr(d, '_is_channel_dm_topic', lambda *a: False)
+    monkeypatch.setattr(d._origin, 'stamp_origin_discriminators', lambda *a: None)
+    text_routes, media_routes, seeds = [], [], []
+
+    def send_text(t, text, thread_id, metadata, **kwargs):
+        text_routes.append((thread_id, dict(metadata)))
+        return True, False, '123'
+
+    def send_media(t, metadata, files, *args):
+        media_routes.append(dict(metadata))
+
+    monkeypatch.setattr(d, '_live_send_text', send_text)
+    monkeypatch.setattr(d, '_live_send_media', send_media)
+    monkeypatch.setattr(d, '_seed_live_delivery_sessions', lambda t, message_id: seeds.append(t.thread_id))
+    target = NS(job={'id': 'synthetic'}, platform=Platform.TELEGRAM,
+                platform_name='telegram', chat_id='407304892', thread_id='Cron: report',
+                runtime_adapter=NS(), loop=NS(), notify_delivery=True,
+                fresh_telegram_topic_assigned=True, run_session_id=None)
+    assert d._deliver_via_live_adapter(
+        target, 'report', [('report.png', False)], target_errors=[], delivery_errors=[],
+        unverified_targets=[])
+    resolved.assert_awaited_once_with(
+        target.runtime_adapter, '407304892', 'Cron: report', refresh=False, persist=False)
+    assert target.thread_id == '900'
+    assert text_routes[0][0] == '900'
+    assert text_routes[0][1]['thread_id'] == media_routes[0]['thread_id'] == '900'
+    assert text_routes[0][1]['strict_topic'] is media_routes[0]['strict_topic'] is True
+    assert text_routes[0][1]['telegram_dm_topic_created_for_send'] is True
+    assert seeds == ['900']

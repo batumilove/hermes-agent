@@ -289,7 +289,7 @@ def _expected_toolsets(role: str) -> tuple[str, ...]:
 #: Exact expected registry content. validate_registry() compares every
 #: profile field against this spec, so any post-construction tampering
 #: (including via object.__setattr__) is detected as a mismatch.
-_EXPECTED_CAPABILITIES: Final[Mapping[str, Mapping[str, bool]]] = MappingProxyType(
+_CAPABILITY_VALUES: Final[Mapping[str, Mapping[str, bool]]] = MappingProxyType(
     {
         # Nested mappings are individually frozen below via _deep_freeze.
         "orchestrator": {
@@ -336,8 +336,8 @@ _EXPECTED_CAPABILITIES: Final[Mapping[str, Mapping[str, bool]]] = MappingProxyTy
         },
     }
 )
-_EXPECTED_CAPABILITIES = MappingProxyType(
-    {r: MappingProxyType(m) for r, m in _EXPECTED_CAPABILITIES.items()}
+_EXPECTED_CAPABILITIES: Final[Mapping[str, Mapping[str, bool]]] = MappingProxyType(
+    {r: MappingProxyType(m) for r, m in _CAPABILITY_VALUES.items()}
 )
 
 _EXPECTED_NAMES: Final[Mapping[str, str]] = MappingProxyType(
