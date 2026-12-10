@@ -196,6 +196,12 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             return SessionPostResponseMixin.has_post_response_barrier(
                 self._store.holder(), session_key, session_lineage)
 
+    def stranded_telegram_obligation_id(self, session_key: str, session_lineage: str) -> Optional[str]:
+        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
+        with translated():
+            return SessionPostResponseMixin.stranded_telegram_obligation_id(
+                self._store.holder(), session_key, session_lineage)
+
     def post_response_finalization_ready(self, session_key: str, session_lineage: str) -> bool:
         from persistence.sqlite.authority.post_response import SessionPostResponseMixin
         with translated():

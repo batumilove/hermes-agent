@@ -3219,7 +3219,8 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         # await lets them start a new generation.
         current_task = asyncio.current_task()
         lifecycle_tasks = self._collect_live_tasks(
-            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None)], current_task)
+            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
+             getattr(self, "_send_path_recovery_task", None)], current_task)
         for task in lifecycle_tasks:
             task.cancel()
         lifecycle_tasks = [t for t in lifecycle_tasks if asyncio.isfuture(t) or asyncio.iscoroutine(t)]
