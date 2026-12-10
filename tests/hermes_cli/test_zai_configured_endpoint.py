@@ -6,7 +6,7 @@ import pytest
 @pytest.mark.parametrize("provider", ["zai", "glm"])
 def test_explicit_model_endpoint_skips_vendor_probe(tmp_path, monkeypatch, provider):
     from hermes_cli import auth
-    from hermes_cli.auth_zai_kimi import _resolve_zai_base_url
+    from hermes_cli.auth_zai_kimi import detect_cached_zai_base_url
 
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -19,12 +19,12 @@ def test_explicit_model_endpoint_skips_vendor_probe(tmp_path, monkeypatch, provi
         pytest.fail("explicit endpoint must not probe vendor hosts")
 
     monkeypatch.setattr(auth, "detect_zai_endpoint", unexpected_probe)
-    assert _resolve_zai_base_url("test-key", "https://api.z.ai/api/paas/v4", "") == "http://127.0.0.1:8765/custom"
+    assert detect_cached_zai_base_url("test-key", "https://api.z.ai/api/paas/v4") == "http://127.0.0.1:8765/custom"
 
 
 def test_other_provider_endpoint_is_not_used(tmp_path, monkeypatch):
     from hermes_cli import auth
-    from hermes_cli.auth_zai_kimi import _resolve_zai_base_url
+    from hermes_cli.auth_zai_kimi import detect_cached_zai_base_url
 
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -34,5 +34,5 @@ def test_other_provider_endpoint_is_not_used(tmp_path, monkeypatch):
     )
     probes = []
     monkeypatch.setattr(auth, "detect_zai_endpoint", lambda key: probes.append(key))
-    assert _resolve_zai_base_url("other-provider-test-key", "https://api.z.ai/api/paas/v4", "") == "https://api.z.ai/api/paas/v4"
+    assert detect_cached_zai_base_url("other-provider-test-key", "https://api.z.ai/api/paas/v4") == "https://api.z.ai/api/paas/v4"
     assert probes == ["other-provider-test-key"]

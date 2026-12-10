@@ -22,7 +22,7 @@ def _context():
 @pytest.mark.platforms("posix")
 def test_large_review_reports_do_not_prevent_gate_starting():
     context = _context()
-    context["needs"]["lockfile-diff"]["outputs"]["review_status"] = "x" * 1048576
+    context["needs"]["repo-guards"]["outputs"]["review_status"] = "x" * 1048576
     output = workflow_steps.outputs(STEP, context, ROOT)
     assert json.loads(output["needs-json"]) == dict.fromkeys(JOB["needs"], "success")
 

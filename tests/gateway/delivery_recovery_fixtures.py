@@ -1,12 +1,13 @@
 """Temporary SQLite receipts and real gateway-executor test ownership."""
 import asyncio
-import sqlite3
 from types import SimpleNamespace
 
 import pytest
 from gateway import delivery_recovery as recovery
 from gateway.config import Platform
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import async_wait_until
 
 _RUNNERS = []
@@ -14,16 +15,17 @@ _RUNNERS = []
 
 @pytest.fixture
 def case(tmp_path):
-    db = SessionDB(db_path=tmp_path / 'state.db')
+    persistence = open_persistence(profile_scope(home=tmp_path))
+    db = raw_holder(persistence)
     db.create_final_delivery_and_barrier(
         obligation_id='oid', session_key='route', session_lineage='lineage',
         platform='slack', chat_id='chat', thread_id='thread', content='answer', adapter_profile='default',
         actions=[{'action_kind': 'finalize_turn', 'payload': {
             'session_key': 'route', 'active_turn_token': 'old', 'session_id': 'sid'}}])
-    with sqlite3.connect(db.db_path) as c:
-        c.execute("UPDATE delivery_obligations SET state='failed',attempts=3")
+    db._execute_write(lambda conn: conn.execute(
+        "UPDATE delivery_obligations SET state='failed',attempts=3"))
     yield db
-    db.close()
+    persistence.close()
 
 
 def decide(db):
@@ -45,7 +47,7 @@ def runner_for(db, send):
     from gateway.run import GatewayRunner
     runner = GatewayRunner.__new__(GatewayRunner)
     class Store:
-        _db = db
+        persistence = storage_handle(db.db_path.parent)
         token = 'new'
         def clear_turn_active(self, key, token):
             if self.token != token:

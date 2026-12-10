@@ -47,11 +47,12 @@ def verify_node_npm(entry: Path, target: str) -> str:
     return ""
 
 
-def install_selected_npm(archive: Path, staged: Path, node_binary: Path) -> None:
+def install_selected_npm(archive: Path, staged: Path, node_binary: Path, *, target: str) -> None:
     """Bootstrap only from the already hash-verified npm artifact, offline without scripts."""
-    from pm.packages import npm_env
+    from pm.packages import npm_env, npm_global_root
 
     staged.mkdir(parents=True, exist_ok=True)
+    npm_global_root(staged, target).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="hermes-npm-bootstrap-", ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
         extract(archive, root / "source")

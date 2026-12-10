@@ -132,8 +132,8 @@ def test_source_updater_stamp_keeps_receipt_admission_only_for_its_commit(releas
     from pm import paths
 
     repo, receipt = release_repo
-    monkeypatch.setattr(compat, "__file__", str(repo / "hermes_cli/upstream_compatibility.py"))
-    monkeypatch.setattr(version_info, "__file__", str(repo / "hermes_cli/version_info.py"))
+    monkeypatch.setattr(compat, "project_root_str", lambda: str(repo))
+    monkeypatch.setattr(version_info, "project_root_str", lambda: str(repo))
     monkeypatch.setattr(paths, "__file__", str(repo / "pm/paths.py"))
     monkeypatch.setattr(version_info, "_cached_version_info", None)
     git(repo, "tag", "-a", "v0.14.0", "-m", "fork")

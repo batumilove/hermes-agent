@@ -13,36 +13,49 @@ routing projection and the existing close-on-exit behavior.
 """
 
 import json
+from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from gateway.channel_directory import _build_from_sessions_db
 
 
 class TestBuildFromSessionsDbReadOnly:
-    def test_opens_session_db_read_only(self):
+    def test_opens_session_db_read_only(self, tmp_path, monkeypatch):
         """SELECT-only discovery must attach with read_only=True."""
-        db = MagicMock()
-        db.list_gateway_routing_origins.return_value = []
+        from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+
+        monkeypatch.setattr("gateway.channel_directory.get_hermes_home", lambda: tmp_path)
+        with open_persistence(profile_scope(home=tmp_path)) as writer:
+            writer.sessions.list_gateway_routing_origins()
+        observations = []
+
+        @contextmanager
+        def observe_reader(target):
+            with open_persistence_reader(target) as reader:
+                close = MagicMock(wraps=reader.close)
+                monkeypatch.setattr(reader, "close", close)
+                observations.append((reader.read_only, close))
+                yield reader
 
         with patch(
-            "hermes_state.SessionDB", return_value=db
-        ) as session_db_cls:
+            "persistence_assembly.open_persistence_reader", side_effect=observe_reader
+        ) as open_reader:
             _build_from_sessions_db("telegram")
 
-        assert session_db_cls.call_args.kwargs.get("read_only") is True, (
+        open_reader.assert_called_once_with(tmp_path)
+        assert [read_only for read_only, _ in observations] == [True], (
             "channel-directory housekeeping reads only — it must open the "
-            "SessionDB read_only so close() never runs a PASSIVE checkpoint "
+            "storage reader read_only so close() never runs a PASSIVE checkpoint "
             "against the hot state.db 12–24x/hour"
         )
+        observations[0][1].assert_called_once_with()
 
     def test_read_only_open_failure_falls_back_to_empty(self):
         """A read-only attach can fail when state.db does not exist yet (fresh
         install). The housekeeping reader must degrade to an empty directory,
         not raise into the 5-minute tick."""
         with patch(
-            "hermes_state.SessionDB", side_effect=sqlite_error()
+            "persistence_assembly.open_persistence_reader", side_effect=sqlite_error()
         ):
             entries = _build_from_sessions_db("telegram")
 
@@ -55,26 +68,23 @@ class TestBuildFromSessionsDbEndToEnd:
     exact shape the 5-minute housekeeping tick runs.
     """
 
-    def test_read_only_attach_serves_routing_projection(self, tmp_path):
-        import hermes_state
-        from hermes_state import SessionDB
+    def test_read_only_attach_serves_routing_projection(self, tmp_path, monkeypatch):
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
 
-        # The autouse hermetic fixture re-pins hermes_state.DEFAULT_DB_PATH to
-        # its own per-test home; the argless reader open resolves through it,
-        # so seed exactly the file the housekeeping tick will open.
-        db_file = hermes_state.DEFAULT_DB_PATH
+        monkeypatch.setattr("gateway.channel_directory.get_hermes_home", lambda: tmp_path)
 
         # Seed a real database with one gateway routing row.
-        writer = SessionDB(db_path=db_file)
+        writer = open_persistence(profile_scope(home=tmp_path))
         try:
-            writer.create_session(
-                "sess-1",
-                "telegram",
+            writer.sessions.create(NewSession(
+                session_id="sess-1",
+                source="telegram",
                 chat_id="123",
                 display_name="Alice",
                 chat_type="dm",
-            )
-            writer.record_gateway_session_peer(
+            ))
+            writer.routing.record_session_peer(
                 "sess-1",
                 source="telegram",
                 session_key="telegram:123",

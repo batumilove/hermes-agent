@@ -229,7 +229,16 @@ def test_real_fast_forward_distinguishes_source_rehearsal_and_linear_fork_public
     assert git(repo, "rev-parse", "HEAD") == world["review"]
 
 
-def test_git_installer_and_base_share_explicit_release_and_keep_legacy_default(world, monkeypatch):
+@pytest.fixture
+def fresh_upgrade_base():
+    from tests.e2e.core.upgrade import _install_helpers
+
+    _install_helpers.upgrade_base.cache_clear()
+    yield _install_helpers.upgrade_base.cache_clear
+    _install_helpers.upgrade_base.cache_clear()
+
+
+def test_git_installer_and_base_share_explicit_release_and_keep_legacy_default(world, monkeypatch, fresh_upgrade_base):
     from tests.e2e.core.upgrade.git import _git_world as git_world
 
     monkeypatch.setattr(git_world.H, "WORKTREE", world["repo"])
@@ -237,10 +246,16 @@ def test_git_installer_and_base_share_explicit_release_and_keep_legacy_default(w
     monkeypatch.delenv("HERMES_E2E_N1_REF", raising=False)
     assert git_world.n1_tag() == "v2026.4.16"
     monkeypatch.setenv("HERMES_E2E_UPGRADE_BASE", world["baseline"].commit)
+    # Each environment represents a fresh runner; baseline selection is cached per process.
+    fresh_upgrade_base()
     assert git_world.n1_tag() == git_world.n1_base() == world["baseline"].commit
     monkeypatch.setenv("HERMES_E2E_N1_REF", world["old_fork"])
-    assert git_world.n1_base() == world["old_fork"]
-    assert git_world.n1_tag() == world["baseline"].commit
+    fresh_upgrade_base()
+    # Upstream unified N1_REF as an alias; it no longer overrides the checkout independently.
+    assert git_world.n1_tag() == git_world.n1_base() == world["baseline"].commit
+    monkeypatch.delenv("HERMES_E2E_UPGRADE_BASE")
+    fresh_upgrade_base()
+    assert git_world.n1_tag() == git_world.n1_base() == world["old_fork"]
 
 
 def test_canonical_runner_forwards_release_override_and_scrubs_credentials(tmp_path):

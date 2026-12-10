@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import yaml
+
 
 ROOT = Path(__file__).resolve().parents[1]
 NANOID_V3_SAFE_FLOOR = (3, 3, 18)
@@ -23,18 +25,18 @@ def test_nanoid_security_floor_rejects_prerelease_at_fixed_version() -> None:
 
 
 def test_nanoid_v3_resolutions_are_outside_ghsa_2v37_7h3g_55p8() -> None:
-    package = json.loads((ROOT / "package.json").read_text())
-    lock = json.loads((ROOT / "package-lock.json").read_text())
+    workspace = yaml.safe_load((ROOT / "pnpm-workspace.yaml").read_text())
+    lock = yaml.safe_load((ROOT / "pnpm-lock.yaml").read_text())
 
-    override = package["overrides"]["nanoid@^3"]
+    override = workspace["overrides"]["nanoid@^3"]
     assert _is_at_least_stable(override, NANOID_V3_SAFE_FLOOR)
 
     vulnerable = {
-        location: metadata["version"]
-        for location, metadata in lock["packages"].items()
-        if location.endswith("node_modules/nanoid")
-        and _semver_core(metadata["version"])[0] == 3
-        and not _is_at_least_stable(metadata["version"], NANOID_V3_SAFE_FLOOR)
+        location: location.removeprefix("nanoid@")
+        for location in lock["packages"]
+        if location.startswith("nanoid@")
+        and _semver_core(location.removeprefix("nanoid@"))[0] == 3
+        and not _is_at_least_stable(location.removeprefix("nanoid@"), NANOID_V3_SAFE_FLOOR)
     }
     assert vulnerable == {}
 

@@ -121,6 +121,7 @@ def run(out_path: str) -> dict:
     )
     agent.compression_enabled = True
     cc = agent.context_compressor
+    assert cc is not None
     cc.context_length = CONTEXT_LENGTH
     cc.threshold_tokens = THRESHOLD
     compress_calls: list[dict] = []

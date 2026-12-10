@@ -12,7 +12,7 @@ def test_retired_ensure_refuses_until_managed_relaunch(feature):
 
 
 def test_retired_installer_cannot_mutate_an_ordinary_runtime(monkeypatch):
-    monkeypatch.setattr(lazy_deps, "in_historical_update", lambda: False)
-    monkeypatch.setattr(lazy_deps, "stop_for_relaunch", lambda: pytest.fail("ordinary runtime attempted update takeover"))
+    monkeypatch.setattr("hermes_cli._old_updater.in_historical_update", lambda: False)
+    monkeypatch.setattr("hermes_cli._old_updater.stop_for_relaunch", lambda: pytest.fail("ordinary runtime attempted update takeover"))
     with pytest.raises(ImportError, match="retired"):
         lazy_deps.install_specs(["langfuse==4.15.2"])

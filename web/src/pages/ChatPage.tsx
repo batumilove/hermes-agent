@@ -26,7 +26,7 @@ import { Button } from "@nous-research/ui/ui/components/button";
 import { Typography } from "@nous-research/ui/ui/components/typography/index";
 import { cn } from "@/lib/utils";
 import { PanelRight, RotateCcw, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router";
 
@@ -99,6 +99,8 @@ import {
 } from "@/lib/terminal-font-refit";
 import { generateChannelId } from "@/lib/chat-channel-id";
 import { sendCopyLastCommand } from "@/lib/chat-copy-last";
+import { isUserInitiatedTerminalInput } from "@/lib/learn-handoff";
+import { useLearnHandoff } from "@/lib/use-learn-handoff";
 import { CopyLastButton } from "@/lib/chat-copy-last-button";
 import {
   probeWebglSupport,
@@ -321,12 +323,10 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     () => buildTerminalTheme(terminalBg, terminalFg),
     [terminalBg, terminalFg],
   );
-  // The dashboard keeps ChatPage mounted persistently so the PTY survives tab
-  // switches. That is great for ordinary /chat navigation, but it means query
-  // param changes do NOT remount the component. Resume-in-chat from the
-  // Sessions page relies on `/chat?resume=<id>` changing at runtime, so we must
-  // treat the current resume target as part of the PTY identity and rebuild the
-  // terminal session when it changes.
+  const currentTerminalTheme = useEffectEvent(() => terminalTheme);
+  // ChatPage stays mounted across tab switches to preserve the PTY. Include the
+  // Sessions page's resume target in its identity so /chat?resume=<id> reopens
+  // the requested session when only the query changes.
   const resumeParam = searchParams.get("resume");
   // Profile-scoped chat: spawn the PTY under the globally selected
   // management profile. Changing it remounts the terminal (key below /
@@ -357,6 +357,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
     () => generateChannelId(`${resumeParam ?? ""}\0${scopedProfile}`),
     [resumeParam, scopedProfile],
   );
+  const learnHandoff = useLearnHandoff(isActive, channel);
   const titleScope = `${channel}\0${reconnectNonce}`;
   const sessionTitle =
     sessionTitleState.scope === titleScope ? sessionTitleState.title : null;
@@ -540,7 +541,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       // history in xterm.js so the browser wheel can scroll it directly.
       scrollback: 5000,
       screenReaderMode: true, // AT textarea; composer a11y (#36784)
-      theme: terminalTheme,
+      theme: currentTerminalTheme(),
     });
     termRef.current = term;
 
@@ -1282,25 +1283,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       // the bottom so the latest output is in view; released once the user
       // scrolls up (#59591).
       if (resumeParam) stickToBottomRef.current = true;
-      // One-shot: a ?learn=<text> param (set by the Skills page "Learn a
-      // skill" panel) is typed into the composer as a /learn command once the
-      // PTY is up. /learn resolves via command.dispatch → a normal agent turn,
-      // so this reuses the existing composer path — no special PTY protocol.
-      const learnSeed = searchParams.get("learn");
-      if (learnSeed) {
-        const next = new URLSearchParams(searchParams);
-        next.delete("learn");
-        setSearchParams(next, { replace: true });
-        const cmd = `/learn ${learnSeed}`.trim();
-        // Delay so Ink's composer has mounted and grabbed focus before input.
-        setTimeout(() => {
-          try {
-            wsRef.current?.send(cmd + "\r");
-          } catch {
-            /* PTY not ready / closed — user can retype */
-          }
-        }, 800);
-      }
+      learnHandoff.onSocketOpen(ws);
     };
 
     // Session resume: Ink's two-pass virtual scroll floods the PTY with
@@ -1396,6 +1379,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         }
       }
       wsRef.current = null;
+      learnHandoff.onSocketClose(ws);
       connectInFlightRef.current = false;
       clearConnectingTimer();
       if (unmounting) {
@@ -1506,6 +1490,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
           useMobileReplacement && Date.now() <= mobileReplacementInputUntilRef.current,
         );
         ptyInputLineRef.current = normalized.nextLine;
+        if (isUserInitiatedTerminalInput(normalized.data)) learnHandoff.onUserInput();
         if (normalized.normalized) {
           mobileReplacementInputUntilRef.current = 0;
         }
@@ -1583,6 +1568,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       // the ticket fetch resolves and ``wsRef.current`` was never assigned.
       wsRef.current?.close();
       wsRef.current = null;
+      learnHandoff.onTransportTeardown();
       host.removeEventListener("keydown", _imeCompositionGuard, true);
       // Every reconnect rebuilds this terminal; the WebGL addon leaves its GL
       // context alive on dispose, so a reconnect storm hits the browser's
@@ -1601,12 +1587,8 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       }
     };
   }, [
-    hasActivated,
-    channel,
-    clearReconnectTimer,
-    resumeParam,
-    scopedProfile,
-    reconnectNonce,
+    hasActivated, channel, clearReconnectTimer, learnHandoff,
+    resumeParam, scopedProfile, reconnectNonce,
   ]);
 
   // NS-434 follow-up: attach the visualViewport keyboard-inset listeners

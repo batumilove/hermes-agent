@@ -67,8 +67,9 @@ async def test_gateway_stop_records_interrupt_forced_forward_and_incomplete(
     runner = lifecycle_runner
     agent = _ActiveAgent()
     runner._running_agents = {"agent:main:test:blocked": agent}
-    runner._running_agents_ts = {"agent:main:test:blocked": 3.0}
-    runner._session_run_generation = {"agent:main:test:blocked": 2}
+    state = runner._session_state("agent:main:test:blocked")
+    state.turn.started_ts = 3.0
+    state.persistent.run_generation = 2
     monkeypatch.setattr(
         runner,
         "_drain_active_agents",

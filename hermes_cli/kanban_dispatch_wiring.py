@@ -39,6 +39,7 @@ from hermes_cli.kanban_launch_protocol import (
     BoardIdentity,
     DispatcherOwnerLease,
     LaunchProtocolError,
+    LaunchIdentity,
     acquire_dispatcher_owner,
     canonical_board_identity,
     claim_not_spawned,
@@ -106,7 +107,7 @@ class WrappedSpawn:
         task_id = task.id
         run_generation = self._cfg.next_run_generation_fn(task_id)
         claim_token = self._cfg.current_claim_token_fn(task_id)
-        common = dict(
+        common = LaunchIdentity(
             board=self.board,
             task_id=task_id,
             run_generation=run_generation,

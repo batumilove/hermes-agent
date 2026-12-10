@@ -76,6 +76,7 @@ def cookie_origin_is_allowed(request: Request) -> bool:
     if bound_host and not _is_accepted_host(
         request.headers.get("host", ""), bound_host,
         getattr(request.app.state, "trusted_public_hosts", frozenset()),
+        bool(getattr(request.app.state, "loopback_companion", None)),
     ):
         return False
     origins = request.headers.getlist("origin")
@@ -93,12 +94,19 @@ def cookie_origin_is_allowed(request: Request) -> bool:
     return origin == _http_origin(f"{target.scheme}://{target.netloc}")
 
 
+def is_same_origin_path(path: str) -> bool:
+    """Root-relative path a browser cannot resolve off-origin: no ``//`` lead, no backslash, no
+    control character (WHATWG collapses ``\\`` to ``/`` and strips tab/CR/LF before parsing)."""
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    return "\\" not in path and not any(ord(ch) < 0x20 or ch == "\x7f" for ch in path)
+
+
 def is_safe_next_path(path: str) -> bool:
     """Validate a same-origin landing after decoding and resolving URL dot segments."""
     while (decoded := unquote(path)) != path:
         path = decoded
-    if (not path.startswith("/") or path.startswith("//") or "\\" in path
-            or any(ord(char) < 32 or ord(char) == 127 for char in path)):
+    if not is_same_origin_path(path):
         return False
     landing = urlsplit(path).path
     normalized = urljoin("/", landing)

@@ -1,15 +1,30 @@
 """Schedule failed durable finals on the receiving bot's scoped ledger consumer."""
 
+from typing import TYPE_CHECKING
+
 import asyncio
 import logging
 from functools import partial
 
 from gateway.dead_targets import classify_dead_error
 
+if TYPE_CHECKING:
+    from typing import Callable, TypeVar
+    from gateway.config import Platform
+    from gateway.platforms.base import BasePlatformAdapter
+    from pathlib import Path
+    _T = TypeVar("_T")
+
 logger = logging.getLogger("gateway.run")
 
 
 class GatewayDurableDeliveryRecoveryMixin:
+    if TYPE_CHECKING:
+        def _authorization_adapter(self, platform: Platform | None, profile: str | None = None) -> BasePlatformAdapter | None: ...
+        async def _redeliver_failed_obligations_for_platform(self, platform: Platform, *, profile: str | None = None, db_path: Path | None = None) -> int: ...
+        async def _run_in_executor_with_context(self, func: Callable[..., _T], *args: object) -> _T: ...
+        def _schedule_flood_redelivery(self, platform: str | Platform, *, profile: str | None = None, db_path: Path | None = None) -> None: ...
+
     async def _run_delivery_ledger_sync(self, operation, *args, db_path=None, **kwargs):
         from gateway.run_startup_recovery import run_sync_in_detached_daemon_thread
 

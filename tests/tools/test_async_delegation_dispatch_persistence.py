@@ -2,13 +2,13 @@
 
 import sqlite3
 import threading
-from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
 
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from tests.fixtures.storage_holder import raw_holder
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +56,7 @@ def test_presubmission_failure_refuses_work_and_releases_its_slot(monkeypatch, b
     with monkeypatch.context() as scoped:
         if remote:
             scoped.setattr(ad, "worker_ledger", lambda: ledger)
-            scoped.setattr(ad, "_connect", forbidden_connection)
+            scoped.setattr(ad, "_ledger", forbidden_connection)
         if phase == "persist":
             scoped.setattr(ad, "_persist_dispatch", fail_after_commit)
         else:
@@ -72,7 +72,7 @@ def test_presubmission_failure_refuses_work_and_releases_its_slot(monkeypatch, b
     if remote:
         assert remote_rows == {}
     else:
-        with ad._DB_LOCK, closing(ad._connect()) as conn:
+        with ad._ledger() as store, raw_holder(store)._read_ctx() as conn:
             assert conn.execute("SELECT COUNT(*) FROM async_delegations").fetchone()[0] == 0
 
     retry = dispatch(batch, lambda: {"status": "completed", "summary": "done"})

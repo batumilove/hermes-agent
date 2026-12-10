@@ -40,7 +40,7 @@ def open_db(
     ``create=False`` opens an existing database read-write through SQLite's
     ``mode=rw`` and never creates a missing database or parent directory.
     """
-    from hermes_state_wal import apply_wal_with_fallback
+    from sqlite_support import apply_wal_with_fallback
 
     path = Path(path)
     if create:
@@ -48,7 +48,7 @@ def open_db(
     # Resolved at call time: fd-leak tests patch ``sqlite3.connect`` through the caller's module.
     location = path if create else path.absolute().as_uri() + "?mode=rw"
     conn = sqlite3.connect(location, timeout=busy_timeout_ms / 1000, check_same_thread=check_same_thread,
-                           **({"uri": True} if not create else {}))
+                           uri=not create)
     try:
         conn.row_factory = row_factory
         conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")

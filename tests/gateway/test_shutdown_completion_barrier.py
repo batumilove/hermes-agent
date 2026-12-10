@@ -4,7 +4,6 @@ import asyncio
 import sqlite3
 import threading
 import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,7 +12,9 @@ from gateway.post_response import PostResponseWorker
 from gateway.run import GatewayRunner
 from gateway.session_db_recovery import RecoverableHandleCache
 from gateway.run_shutdown import GatewayShutdownMixin
-from hermes_state import SessionDB
+from gateway.config import GatewayConfig
+from gateway.session import SessionStore
+from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.restart_test_helpers import make_restart_runner
 from tests.waiting import async_wait_until
 
@@ -62,7 +63,10 @@ async def test_shutdown_waiter_requires_cleanup_and_terminal_status(monkeypatch)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stalled", [False, True], ids=["settled", "live-writer"])
 async def test_post_response_writer_is_sealed_before_database_close(tmp_path, monkeypatch, stalled):
-    db = SessionDB(tmp_path / "state.db")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store = SessionStore(sessions_dir=tmp_path / "sessions", config=GatewayConfig())
+    handle = store._scoped_persistence()
+    db = raw_holder(handle)
     barrier = db.create_final_delivery_and_barrier(
         obligation_id="shutdown", session_key="session", session_lineage="lineage",
         platform="telegram", chat_id="chat", thread_id=None, content="final",
@@ -71,7 +75,7 @@ async def test_post_response_writer_is_sealed_before_database_close(tmp_path, mo
     assert db.mark_final_delivery_attempting("shutdown")
     assert db.settle_final_delivery("shutdown", delivered=True)
     runner, _ = make_restart_runner()
-    runner.session_store = SimpleNamespace(_db=db)
+    runner.session_store = store
     runner._session_db = None
     runner._session_db_handle_cache = RecoverableHandleCache(handles={}, lock=threading.Lock())
     runner._executor_lock = threading.Lock()
@@ -87,11 +91,14 @@ async def test_post_response_writer_is_sealed_before_database_close(tmp_path, mo
         entered.set()
         assert release.wait(5), "test did not release the owned action"
 
+    original_close = handle.close
+
     def close():
         closes.append(controller.thread.is_alive())
+        original_close()
 
     controller._dispatch = dispatch
-    monkeypatch.setattr(db, "close", close)
+    monkeypatch.setattr(handle, "close", close)
     controller.start()
     try:
         await async_wait_until(entered.is_set, timeout=5, what="durable action claimed")
@@ -131,4 +138,4 @@ async def test_post_response_writer_is_sealed_before_database_close(tmp_path, mo
     finally:
         release.set()
         assert controller.shutdown(2)
-        SessionDB.close(db)
+        original_close()

@@ -14,7 +14,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from tools import browser_session_lifecycle as bt_lifecycle
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from browser import session_lifecycle as bt_lifecycle
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -776,7 +778,7 @@ class TestAgentCacheIdleResume:
     def test_release_clients_does_not_touch_terminal_or_browser(self, monkeypatch):
         """release_clients must not call cleanup_vm or cleanup_browser."""
         from run_agent import AIAgent
-        from tools import terminal_tool_lifecycle as _tt
+        from terminal_backends import lifecycle as _tt
 
         agent = AIAgent(
             model="anthropic/claude-sonnet-4", api_key="test",
@@ -840,7 +842,7 @@ class TestAgentCacheIdleResume:
 
         vm_calls: list = []
         # AIAgent.close() calls the ``cleanup_vm`` name bound into
-        # ``run_agent`` at import time, not ``tools.terminal_tool_lifecycle.cleanup_vm``
+        # ``run_agent`` at import time, not ``terminal_backends.lifecycle.cleanup_vm``
         # directly — so patch the ``run_agent`` reference.
         original_vm = _ra.cleanup_vm
         _ra.cleanup_vm = lambda tid: vm_calls.append(tid)
@@ -876,7 +878,7 @@ class TestCacheEvictionMemoryProviderRelease:
         browser_calls = []
         monkeypatch.setattr(_ra, "cleanup_vm", lambda task_id: vm_calls.append(task_id))
         monkeypatch.setattr(
-            "tools.browser_session_lifecycle.cleanup_browser",
+            "browser.session_lifecycle.cleanup_browser",
             lambda task_id: browser_calls.append(task_id),
         )
 
@@ -894,19 +896,20 @@ class TestCacheEvictionMemoryProviderRelease:
         events = []
 
         class _Agent:
+            _memory_manager = object()
             _session_messages = [{"role": "user", "content": "hello"}]
             _db_flush_scan_prefix = _session_messages[:]
 
-            def release_memory_provider_for_cache_evict(self):
+            def release_memory_provider_for_cache_evict(self, *, commit=False, messages=None):
+                if commit:
+                    assert messages == self._session_messages
+                    events.append("memory_commit")
                 events.append("memory_shutdown")
 
             def release_clients(self):
                 events.append("client_release")
 
         runner = GatewayRunner.__new__(GatewayRunner)
-        runner._commit_memory_before_soft_evict = (
-            lambda agent, key: events.append("memory_commit")
-        )
         runner._commit_then_release_soft(_Agent(), "session-1")
 
         assert events == ["memory_commit", "memory_shutdown", "client_release"]
@@ -1422,7 +1425,7 @@ class TestCachedAgentInactivityReset:
         agent = self._fake_agent(stale_seconds=1800.0)
         old_ts = agent._last_activity_ts
 
-        with patch("gateway.run.time") as mock_time:
+        with patch("gateway.run_agent_cache.time") as mock_time:
             mock_time.time.return_value = _FAKE_NOW
             GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
 
@@ -1441,7 +1444,7 @@ class TestCachedAgentInactivityReset:
         agent = self._fake_agent()
         assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
 
-        with patch("gateway.run.time") as mock_time:
+        with patch("gateway.run_agent_cache.time") as mock_time:
             mock_time.time.return_value = _FAKE_NOW
             GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
 
@@ -1494,7 +1497,7 @@ class TestCachedAgentInactivityReset:
         agent = self._fake_agent()
         agent._last_flushed_db_idx = 42  # stale from previous turn
 
-        with patch("gateway.run.time") as mock_time:
+        with patch("gateway.run_agent_cache.time") as mock_time:
             mock_time.time.return_value = _FAKE_NOW
             GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=0)
 
@@ -1516,15 +1519,27 @@ class TestAgentCacheMessageCountRebaseline:
     ``_refresh_agent_cache_message_count`` re-baselines the stored count to
     the now-current value after each turn, so the guard fires ONLY when a
     different process changed the transcript.  These tests pin both halves of
-    the invariant against the REAL SessionDB + the REAL guard condition.
+    the invariant against the REAL store + the REAL guard condition.
     """
 
-    def _runner_with_db(self, db):
-        from hermes_state import AsyncSessionDB
+    @pytest.fixture
+    def attach_store(self, monkeypatch):
+        from persistence_assembly import open_persistence, profile_scope
 
+        opened = []
+
+        def attach(runner, home):
+            opened.append(open_persistence(profile_scope(home=home)))
+            monkeypatch.setattr(type(runner), "persistence", opened[-1])
+
+        yield attach
+        for store in opened:
+            store.close()
+
+    def _runner_with_db(self, db, attach_store):
         runner = _make_runner()
-        # The gateway holds the async facade; the production refresh awaits it.
-        runner._session_db = AsyncSessionDB(db)
+        # The production refresh awaits the storage interface handle over the same state.db.
+        attach_store(runner, db.scope.profile_dir)
         return runner
 
     @staticmethod
@@ -1535,8 +1550,8 @@ class TestAgentCacheMessageCountRebaseline:
         the cached agent (or either side is None / it's a legacy 2-tuple).
         """
         try:
-            row = runner._session_db._db.get_session(session_id)
-            live = row.get("message_count", 0) if row else None
+            row = runner.persistence.sessions.get(session_id)
+            live = row.message_count if row else None
         except Exception:
             live = None
         with runner._agent_cache_lock:
@@ -1550,38 +1565,36 @@ class TestAgentCacheMessageCountRebaseline:
         return not invalidate
 
     @pytest.mark.asyncio
-    async def test_cross_process_write_still_invalidates(self, tmp_path):
+    async def test_cross_process_write_still_invalidates(self, tmp_path, attach_store):
         """After the re-baseline, a DIFFERENT process appending to the same
         session must still flip the guard to rebuild (the #45966 fix holds).
         """
-        from hermes_state import SessionDB
-
-        db = SessionDB(db_path=tmp_path / "sessions.db")
-        db.create_session("s1", source="telegram")
-        runner = self._runner_with_db(db)
+        db = storage_handle(tmp_path)
+        seed_session(db, "s1", "telegram")
+        runner = self._runner_with_db(db, attach_store)
         agent = object()
 
         with runner._agent_cache_lock:
-            _row = db.get_session("s1")
+            _row = db.sessions.get("s1")
             runner._agent_cache["telegram:s1"] = (
-                agent, "sig", (_row.get("message_count", 0) if _row else 0),
+                agent, "sig", (_row.message_count if _row else 0),
             )
 
         # Our own turn + re-baseline -> reuse next turn.
-        db.append_message("s1", role="user", content="u")
-        db.append_message("s1", role="assistant", content="a")
+        seed_messages(db, "s1", {"role": "user", "content": "u"})
+        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
         await runner._refresh_agent_cache_message_count("telegram:s1", "s1")
         assert self._guard_would_reuse(runner, "telegram:s1", "s1") is True
 
         # ANOTHER process (e.g. the desktop dashboard backend) appends a turn
         # to the SAME session in the shared DB — we have NOT re-baselined for it.
-        db.append_message("s1", role="user", content="external from dashboard")
+        seed_messages(db, "s1", {"role": "user", "content": "external from dashboard"})
 
         # Guard must now reject reuse so the agent rebuilds from fresh disk.
         assert self._guard_would_reuse(runner, "telegram:s1", "s1") is False
 
     @pytest.mark.asyncio
-    async def test_in_band_followup_reuses_cached_agent(self, tmp_path):
+    async def test_in_band_followup_reuses_cached_agent(self, tmp_path, attach_store):
         """Behavioral regression for the in-band queued (/queue) follow-up.
 
         #46237 re-baselines the snapshot only on the EXTERNAL-turn boundary
@@ -1599,22 +1612,20 @@ class TestAgentCacheMessageCountRebaseline:
         cache-hit guard, which reads ``get_session(session_id)`` with the same
         ``session_id`` the recursive ``_run_agent`` call is given.
         """
-        from hermes_state import SessionDB
-
-        db = SessionDB(db_path=tmp_path / "sessions.db")
-        db.create_session("s1", source="telegram")
-        runner = self._runner_with_db(db)
+        db = storage_handle(tmp_path)
+        seed_session(db, "s1", "telegram")
+        runner = self._runner_with_db(db, attach_store)
         agent = object()
 
         # First turn: cache miss -> build. Snapshot is the pre-turn count.
-        _row = db.get_session("s1")
-        build_count = _row.get("message_count", 0) if _row else 0
+        _row = db.sessions.get("s1")
+        build_count = _row.message_count if _row else 0
         with runner._agent_cache_lock:
             runner._agent_cache["telegram:s1"] = (agent, "sig", build_count)
 
         # First turn flushes its own user + assistant rows.
-        db.append_message("s1", role="user", content="u")
-        db.append_message("s1", role="assistant", content="a")
+        seed_messages(db, "s1", {"role": "user", "content": "u"})
+        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
 
         # Bug reproduction: re-entering the guard at the in-band follow-up
         # boundary WITHOUT the re-baseline sees the grown count and rebuilds.

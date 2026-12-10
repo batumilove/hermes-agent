@@ -57,4 +57,5 @@ def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any):
 def install_reserved_test_host_guard() -> None:
     """Install the process-wide guard before pytest imports test modules."""
     if socket.getaddrinfo is not _guarded_getaddrinfo:
-        socket.getaddrinfo = _guarded_getaddrinfo
+        # ty 1.1 rejects even an identical-signature replacement of this stdlib function.
+        socket.getaddrinfo = _guarded_getaddrinfo  # ty: ignore[invalid-assignment]
