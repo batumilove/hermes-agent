@@ -5,16 +5,19 @@ import asyncio
 from collections import OrderedDict
 import hashlib
 import time
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from urllib.parse import urlsplit
 
 from gateway.platforms.base import CachedMedia, cache_media_bytes_async
+
+if TYPE_CHECKING:
+    from plugins.platforms.buzz.adapter import BuzzAdapter
 
 
 class BuzzAttachmentMixin:
     """Keep attachment work in the identity and authorization scope of its adapter."""
 
-    async def _download_attachment(self, metadata: dict) -> Optional[CachedMedia]:
+    async def _download_attachment(self: BuzzAdapter, metadata: dict) -> Optional[CachedMedia]:
         """Download, integrity-check, and cache one authorized Buzz attachment."""
         api = self._attachment_runtime
         url = metadata["url"]
@@ -88,10 +91,10 @@ class BuzzAttachmentMixin:
             api.logger.warning("Buzz: attachment cache write failed: %s", exc)
             return None
 
-    async def _cache_inbound_attachments(self, metadata_items: list[dict]) -> list[CachedMedia]:
+    async def _cache_inbound_attachments(self: BuzzAdapter, metadata_items: list[dict]) -> list[CachedMedia]:
         return [a for m in metadata_items if (a := await self._download_attachment(m)) is not None]
 
-    def _remember_event(self, state: dict, event: dict, *, attachment_authorized: Optional[bool] = None) -> None:
+    def _remember_event(self: BuzzAdapter, state: dict, event: dict, *, attachment_authorized: Optional[bool] = None) -> None:
         """Record author + content snippet for later NIP-10 parent lookup."""
         api = self._attachment_runtime
         event_id = str(event.get("id") or "")
@@ -124,7 +127,7 @@ class BuzzAttachmentMixin:
                 while len(cache) > self._THREAD_ROOT_CACHE:
                     cache.popitem(last=False)
 
-    def _quoted_attachment_metadata(self, state: dict, parent_id: Optional[str], channel: str,
+    def _quoted_attachment_metadata(self: BuzzAdapter, state: dict, parent_id: Optional[str], channel: str,
                                     chat_type: str, child_author: str) -> list[dict]:
         """Return bounded imeta only under original and current parent authorization."""
         cache = state.get("quoted_attachments", {})
@@ -144,7 +147,7 @@ class BuzzAttachmentMixin:
         return [dict(item) for item in items]
 
     async def _collect_inbound_attachments(
-        self, state: dict, event: dict, attachment_metadata: list[dict], parent_id: Optional[str],
+        self: BuzzAdapter, state: dict, event: dict, attachment_metadata: list[dict], parent_id: Optional[str],
         channel: str, chat_type: str, author: str,
     ) -> tuple[list[CachedMedia], int, bool]:
         """Use one metadata budget for current and authorized quoted attachments."""

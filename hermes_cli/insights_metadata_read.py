@@ -77,7 +77,6 @@ def validate_metadata(args):
             raise ValueError('summary provenance/readiness mismatch')
         counts = []
         total_rows = total_bytes = highwater = 0
-        sentinel = object()
         queries = [
             ('SELECT ' + MESSAGE_FIELDS + ' FROM messages ORDER BY id',
              'SELECT * FROM summary_message_metadata ORDER BY id'),
@@ -86,13 +85,13 @@ def validate_metadata(args):
         ]
         for index, (left_sql, right_sql) in enumerate(queries):
             count = 0
-            for left, right in itertools.zip_longest(a.execute(left_sql), b.execute(right_sql), fillvalue=sentinel):
+            for left, right in itertools.zip_longest(a.execute(left_sql), b.execute(right_sql)):
                 if time.monotonic() >= deadline:
                     raise ValueError('validation deadline')
                 total_rows += 1
                 if total_rows > args.max_rows:
                     raise ValueError('validation row budget')
-                if left != right:
+                if left is None or right is None or left != right:
                     raise ValueError('metadata projection incomplete')
                 total_bytes += len(json.dumps(left, ensure_ascii=True, default=str).encode())
                 if total_bytes > args.max_bytes:

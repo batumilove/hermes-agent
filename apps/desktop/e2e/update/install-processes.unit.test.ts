@@ -17,7 +17,7 @@ test.skipIf(process.platform !== 'linux')('finds a renamed main and its child wi
   const main = path.join(release, 'Hermes')
   const helper = path.join(release, 'chrome_crashpad_handler')
   const bystander = path.join(other, 'Hermes')
-  for (const file of [main, helper, bystander]) fs.copyFileSync(process.execPath, file)
+  for (const file of [main, helper, bystander]) {fs.copyFileSync(process.execPath, file)}
   const hold = 'setInterval(() => {}, 1000)'
   const env = { ...process.env }
   delete env.HERMES_HOME
@@ -32,8 +32,8 @@ test.skipIf(process.platform !== 'linux')('finds a renamed main and its child wi
     expect(packagedMainProcesses(main).map(proc => proc.pid)).toEqual([app.pid])
   } finally {
     const exits = [app, crashpad, unrelated].map(proc => once(proc, 'exit'))
-    if (childPid) process.kill(childPid, 'SIGKILL')
-    for (const proc of [app, crashpad, unrelated]) proc.kill('SIGKILL')
+    if (childPid) {process.kill(childPid, 'SIGKILL')}
+    for (const proc of [app, crashpad, unrelated]) {proc.kill('SIGKILL')}
     await Promise.all(exits)
     fs.rmSync(root, { recursive: true, force: true })
   }

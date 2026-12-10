@@ -7,17 +7,25 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
-from typing import Any, Dict, Optional, TYPE_CHECKING
+from typing import Any, Dict, Optional, TYPE_CHECKING, TypedDict
 if TYPE_CHECKING:
     from gateway.platforms.api_server import APIServerAdapter
 from aiohttp import web
 
 logger = logging.getLogger("gateway.platforms.api_server")
-_api_agent_request_reservation = ContextVar("api_agent_request_reservation", default=None)
+class _PendingAPIWork(TypedDict):
+    active: bool
+    detached: bool
+    request_id: str
 
-def _register_pending_api_work(adapter, *, detached: bool = False) -> dict[str, Any]:
+
+_api_agent_request_reservation: ContextVar[Optional[_PendingAPIWork]] = ContextVar(
+    "api_agent_request_reservation", default=None
+)
+
+def _register_pending_api_work(adapter, *, detached: bool = False) -> _PendingAPIWork:
     request_id = uuid.uuid4().hex
-    reservation: dict[str, Any] = {
+    reservation: _PendingAPIWork = {
         "active": True,
         "detached": bool(detached),
         "request_id": request_id,
@@ -80,7 +88,7 @@ class _QueuedTurnAdmission:
 
 
 
-async def _acquire_turn_admission(adapter: APIServerAdapter) -> Optional[object]:
+async def _acquire_turn_admission(adapter: APIServerAdapter) -> Optional[_TurnAdmission | _QueuedTurnAdmission]:
     """Wait for or reject an API turn admission slot."""
     limit = getattr(adapter, "_turn_admission_capacity", 0)
     if limit <= 0:
@@ -156,12 +164,12 @@ def _admit_api_agent_request(handler=None, *, run_permission=None):
 
 
 
-def _release_pending_api_work(adapter, reservation: dict[str, Any]) -> None:
+def _release_pending_api_work(adapter, reservation: _PendingAPIWork) -> None:
     """Release a pending-work reservation exactly once."""
     if reservation["active"]:
         reservation["active"] = False
         adapter._pending_agent_requests = max(0, adapter._pending_agent_requests - 1)
-        adapter._pending_agent_request_ids.discard(reservation.get("request_id"))
+        adapter._pending_agent_request_ids.discard(reservation["request_id"])
 
 
 

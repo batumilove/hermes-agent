@@ -1,3 +1,49 @@
+# Official upstream reconciliation, 2026-12-10
+
+This batch advances the accepted upstream base from `c55af2c93b9d` to
+`a484ba0bd9e78bde069e9218bfb9c39374ccec5f` across 23,579 commits.
+The linear review branch starts from `batumi/live` at `6c8f3be679b5`. Its
+version-2 receipt identifies the immutable source tree and the official
+upstream parent. Keep the source branch reachable after the review lands.
+
+The blocking type and code-health checks share the comparison selected from the
+verified import receipt and independently fetched official history. A sync is
+compared with its official commit. Once the target contains the import, ordinary
+pull requests use the target branch as their baseline.
+
+## Runtime and dependency changes
+
+- Gateway delivery receipts, post-response barriers, and routing use the scoped
+  persistence coordination repository. Recovery opens the owning profile's store.
+  The hot-path lock budget covers writer admission; a cold store still uses the
+  upstream initialization budget.
+- Upstream moved terminal backends, subagents, MCP, outbound delivery, and
+  standalone cron delivery. The fork's guard and recovery paths now use those
+  modules. Telegram strict-topic sends keep the selected topic across retries.
+  Telegram uses the raw session key for ordered topic recovery, and Mattermost
+  checks the profile's persisted session before hydrating thread history.
+  Both use the gateway's session-key builder. WhatsApp setup and the adapter
+  share the credential-file check. The module boundary baseline records these
+  three retained imports individually.
+- Identical tool-call retries now send steering feedback on every surface.
+  Unattended runs previously stopped on that condition. Ordinary restarts
+  wait for idle, and update pauses go through the service owner.
+- Feishu uses the official 2.0.1 plugin at `a2cd37a61a88`. The fork retains
+  its webhook protections as a separately verified installation patch. The
+  plugin source and the fork patch have distinct provenance.
+- The official Langfuse catalog plugin is 2.1.0 at `e4bebe24b33a`. Its
+  refreshed fixture records the exact source bytes and pins SDK 4.15.2. Packaged
+  plugin admission retains the live branch’s installed provenance module and
+  its regression test in an isolated PM workspace.
+- The pnpm workspace carries the fork's patched dependencies. The current
+  documentation site lives in `apps/docs`. Historical SVGR inputs remain
+  available for custody checks. Photon's standalone npm graph retains the
+  fork's css-what 8.1.0 fix.
+- Linux and macOS are the supported build and install targets. Upstream's
+  split release workflows carry the fork's free-runner policy and signed
+  bundle update coverage for Apple Silicon and Intel. The live branch's
+  bounded CI retry workflow is included.
+
 # Official upstream reconciliation, 2026-10-24
 
 The current import reaches `5894e750c3dba980d43b25aa29e3958149ba2c61`,

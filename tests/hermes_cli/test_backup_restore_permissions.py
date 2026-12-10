@@ -15,7 +15,7 @@ pytestmark = pytest.mark.usefixtures("_no_real_gateway_service")
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions only")
 def test_restores_archived_unix_file_modes(tmp_path, monkeypatch):
-    """Non-secret files retain the permission bits stored by Hermes backup."""
+    """Ordinary files retain archive modes while config obeys its access policy."""
     hermes_home = tmp_path / ".hermes"
     script = hermes_home / "scripts" / "worker.sh"
     script.parent.mkdir(parents=True)
@@ -28,6 +28,7 @@ def test_restores_archived_unix_file_modes(tmp_path, monkeypatch):
     with zipfile.ZipFile(zip_path, "w") as zf:
         for name, content, mode in (
             ("config.yaml", "model: test\n", 0o644),
+            ("notes.txt", "retained notes\n", 0o644),
             ("scripts/worker.sh", "#!/bin/sh\nexit 0\n", 0o755),
         ):
             info = zipfile.ZipInfo(name)
@@ -38,8 +39,10 @@ def test_restores_archived_unix_file_modes(tmp_path, monkeypatch):
     from hermes_cli.backup import run_import
     run_import(Namespace(zipfile=str(zip_path), force=True))
 
-    assert (hermes_home / "config.yaml").stat().st_mode & 0o777 == 0o644
+    assert (hermes_home / "notes.txt").stat().st_mode & 0o777 == 0o644
     assert script.stat().st_mode & 0o777 == 0o755
+    # Upstream 740fd2f6ea2 supersedes config's 0644 fidelity with world-access removal.
+    assert (hermes_home / "config.yaml").stat().st_mode & 0o007 == 0
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file permissions only")

@@ -7,13 +7,14 @@ import pytest
 
 
 def test_control_pause_propagates_updater_ownership(tmp_path, monkeypatch):
-    from gateway import control_socket
+    from gateway import control_socket, restart_when_idle
     from gateway.run_bootstrap import _start_gateway_start_control_socket
     captured = {}
 
     class Server:
         def __init__(self, *, verb_handlers):
             captured.update(verb_handlers)
+            self.private_handlers = {}
 
         async def start(self):
             return True
@@ -23,15 +24,20 @@ def test_control_pause_propagates_updater_ownership(tmp_path, monkeypatch):
 
     monkeypatch.setattr(control_socket, "GatewayControlServer", Server)
     runner = Mock()
-    runner.request_restart.return_value = True
+    runner._restart_requested = False
+    runner._pause_for_update = False
+    restart_request = Mock(return_value=True)
+    monkeypatch.setattr(restart_when_idle, "request_restart", restart_request)
 
     async def scenario():
-        await _start_gateway_start_control_socket(runner)
-        return await asyncio.to_thread(captured["pause-for-update"])
+        assert await _start_gateway_start_control_socket(runner) is not None
+        return await asyncio.to_thread(captured["pause-for-update"], {})
 
     ack = asyncio.run(scenario())
     assert ack["pausing"] is True
-    runner.request_restart.assert_called_once_with(detached=False, via_service=True, for_update=True)
+    # Upstream routes pauses through restart-when-idle; the flag still reserves relaunch for the updater.
+    restart_request.assert_called_once_with(runner, detached=False, via_service=True)
+    assert runner._pause_for_update is True
 
 
 @pytest.mark.platforms("linux")
@@ -39,7 +45,7 @@ def test_control_pause_propagates_updater_ownership(tmp_path, monkeypatch):
 def test_pause_suppresses_shortcut_but_ordinary_restart_keeps_it(monkeypatch, for_update):
     from gateway.run_shutdown import GatewayShutdownMixin
     from gateway.run_fork_contracts import GatewayForkContractsMixin
-    from gateway import run
+    from gateway import run, restart_when_idle
     import subprocess
 
     launches = []
@@ -48,13 +54,12 @@ def test_pause_suppresses_shortcut_but_ordinary_restart_keeps_it(monkeypatch, fo
     from hermes_platform import resolver
     monkeypatch.setattr(resolver, "locate_command", lambda name: SimpleNamespace(command=(name,)))
     monkeypatch.setenv("INVOCATION_ID", "fixture")
-    runner = SimpleNamespace(_restart_task_started=False, _mark_api_runs_shutdown_requested=Mock(),
-                             _await_active_work_before_restart=AsyncMock(), stop=AsyncMock())
+    monkeypatch.setattr(restart_when_idle, "await_idle", AsyncMock(return_value=True))
+    monkeypatch.setattr(restart_when_idle, "_try_idle_cutover", AsyncMock(return_value=True))
+    runner = SimpleNamespace(_restart_task_started=False, stop=AsyncMock())
 
     async def scenario():
-        import inspect
-        kwargs = {"for_update": for_update} if "for_update" in inspect.signature(GatewayShutdownMixin.request_restart).parameters else {}
-        assert GatewayShutdownMixin.request_restart(runner, via_service=True, **kwargs)
+        assert GatewayShutdownMixin.request_restart(runner, via_service=True, for_update=for_update)
         await runner._restart_task
         GatewayForkContractsMixin._launch_systemd_restart_shortcut(runner)
 

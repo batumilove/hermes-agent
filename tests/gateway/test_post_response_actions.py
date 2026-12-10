@@ -1,4 +1,4 @@
-"""Durable post-response state lives atomically in SessionDB."""
+"""Durable post-response state lives atomically in the scoped SQLite holder."""
 
 import hashlib
 import logging
@@ -7,17 +7,22 @@ import time
 
 import pytest
 
-from hermes_state import SessionDB
+from tests.fixtures.storage_holder import holder_type, raw_holder
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from gateway import delivery_ledger as dl
+from persistence.authority.coordination import OBLIGATION_RETENTION_SECONDS
+from persistence import PermanentStoreError
+from persistence_assembly import open_persistence, profile_scope
 
 
 @pytest.fixture
 def db(tmp_path):
-    store = SessionDB(db_path=tmp_path / "state.db")
+    handle = storage_handle(tmp_path)
+    store = raw_holder(handle)
     try:
         yield store
     finally:
-        store.close()
+        handle.close()
 
 
 def _delivery_kwargs(**overrides):
@@ -100,7 +105,8 @@ def test_sqlite_trigger_after_parent_or_first_action_rolls_back_everything(
 ):
     """Faults after a real INSERT leave no partial receipt or barrier."""
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db._execute_write(
             lambda conn: conn.execute(
@@ -113,19 +119,21 @@ def test_sqlite_trigger_after_parent_or_first_action_rolls_back_everything(
         with pytest.raises(sqlite3.IntegrityError, match="injected write failure"):
             db.create_final_delivery_and_barrier(**_delivery_kwargs())
     finally:
-        db.close()
+        db_handle.close()
 
-    reopened = SessionDB(db_path=path)
+    reopened_handle = storage_handle(path.parent)
+    reopened = raw_holder(reopened_handle)
     try:
         assert _counts(reopened) == (0, 0)
     finally:
-        reopened.close()
+        reopened_handle.close()
 
 
 def test_sqlite_trigger_after_ordinal_zero_rolls_back_everything(tmp_path):
     """A later action fault also rolls back the parent and ordinal zero."""
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db._execute_write(
             lambda conn: conn.execute(
@@ -138,13 +146,14 @@ def test_sqlite_trigger_after_ordinal_zero_rolls_back_everything(tmp_path):
         with pytest.raises(sqlite3.IntegrityError, match="injected ordinal one failure"):
             db.create_final_delivery_and_barrier(**_delivery_kwargs())
     finally:
-        db.close()
+        db_handle.close()
 
-    reopened = SessionDB(db_path=path)
+    reopened_handle = storage_handle(path.parent)
+    reopened = raw_holder(reopened_handle)
     try:
         assert _counts(reopened) == (0, 0)
     finally:
-        reopened.close()
+        reopened_handle.close()
 
 
 def test_deterministic_retry_is_idempotent_without_resetting_state_or_attempts(db):
@@ -369,18 +378,18 @@ def test_owner_liveness_unknown_fails_closed_and_pid_reuse_is_dead(monkeypatch):
 
     monkeypatch.setattr(status, "get_process_start_time", lambda _pid: None)
     monkeypatch.setattr(status, "_pid_exists", lambda _pid: (_ for _ in ()).throw(OSError()))
-    assert SessionDB._post_response_owner_alive(123, 100)
+    assert holder_type()._post_response_owner_alive(123, 100)
 
     monkeypatch.setattr(status, "_pid_exists", lambda _pid: False)
-    assert not SessionDB._post_response_owner_alive(123, 100)
+    assert not holder_type()._post_response_owner_alive(123, 100)
 
     monkeypatch.setattr(status, "get_process_start_time", lambda _pid: 100)
-    assert not SessionDB._post_response_owner_alive(123, 100)
+    assert not holder_type()._post_response_owner_alive(123, 100)
     monkeypatch.setattr(status, "_pid_exists", lambda _pid: True)
-    assert SessionDB._post_response_owner_alive(123, 100)
+    assert holder_type()._post_response_owner_alive(123, 100)
 
     monkeypatch.setattr(status, "get_process_start_time", lambda _pid: 101)
-    assert not SessionDB._post_response_owner_alive(123, 100)
+    assert not holder_type()._post_response_owner_alive(123, 100)
 
 
 def test_fail_uses_bounded_retry_and_retains_barrier_until_completion(db):
@@ -625,12 +634,12 @@ def test_action_failure_stores_only_stable_error_token_for_unknown_legacy_lineag
 def test_retention_pruning_keeps_parent_with_any_non_done_action(
     db, monkeypatch, action_state
 ):
-    monkeypatch.setattr(dl, "_db_path", lambda: db.db_path)
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=db.db_path.parent))
     db.create_final_delivery_and_barrier(**_delivery_kwargs())
     db.create_final_delivery_and_barrier(
         **_delivery_kwargs(obligation_id="all-done", actions=[{"action_kind": "after_response"}])
     )
-    old = time.time() - dl._RETENTION_SECONDS - 1
+    old = time.time() - OBLIGATION_RETENTION_SECONDS - 1
     db._execute_write(
         lambda conn: conn.execute(
             "UPDATE delivery_obligations SET state='delivered', updated_at=?",
@@ -672,8 +681,8 @@ def test_retention_pruning_keeps_parent_with_any_non_done_action(
 def test_row_cap_pruning_keeps_parent_with_any_non_done_action(
     db, monkeypatch, action_state
 ):
-    monkeypatch.setattr(dl, "_db_path", lambda: db.db_path)
-    monkeypatch.setattr(dl, "_MAX_ROWS", 1)
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=db.db_path.parent))
+    monkeypatch.setattr("persistence.sqlite.gateway._delivery_ledger.OBLIGATION_MAX_ROWS", 1)
     db.create_final_delivery_and_barrier(**_delivery_kwargs())
     db.create_final_delivery_and_barrier(
         **_delivery_kwargs(obligation_id="all-done", actions=[{"action_kind": "after_response"}])
@@ -739,29 +748,32 @@ def test_migrates_prechange_delivery_ledger_database_and_reopens_without_orphans
     finally:
         conn.close()
 
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         assert db._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert db._conn.execute("PRAGMA foreign_key_check").fetchall() == []
         db.create_final_delivery_and_barrier(**_delivery_kwargs())
     finally:
-        db.close()
+        db_handle.close()
 
-    reopened = SessionDB(db_path=path)
+    reopened_handle = storage_handle(path.parent)
+    reopened = raw_holder(reopened_handle)
     try:
         assert reopened._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert reopened._conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
-        reopened.close()
+        reopened_handle.close()
 
 
 def test_reopens_early_action_table_with_terminal_blocked_state(tmp_path):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db.create_final_delivery_and_barrier(**_delivery_kwargs())
     finally:
-        db.close()
+        db_handle.close()
 
     conn = sqlite3.connect(path)
     try:
@@ -804,7 +816,8 @@ def test_reopens_early_action_table_with_terminal_blocked_state(tmp_path):
     finally:
         conn.close()
 
-    reopened = SessionDB(db_path=path)
+    reopened_handle = storage_handle(path.parent)
+    reopened = raw_holder(reopened_handle)
     try:
         columns = {
             row[1]
@@ -832,18 +845,19 @@ def test_reopens_early_action_table_with_terminal_blocked_state(tmp_path):
         )
         assert reopened.get_post_response_barrier_diagnostics("obligation-1")[0]["state"] == "blocked"
     finally:
-        reopened.close()
+        reopened_handle.close()
 
 
 def test_action_state_rebuild_ignores_unrelated_historical_fk_violation(tmp_path):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db.create_final_delivery_and_barrier(
             **_delivery_kwargs(actions=[{"action_kind": "after_response"}])
         )
     finally:
-        db.close()
+        db_handle.close()
 
     conn = sqlite3.connect(path)
     try:
@@ -873,7 +887,8 @@ def test_action_state_rebuild_ignores_unrelated_historical_fk_violation(tmp_path
     finally:
         conn.close()
 
-    reopened = SessionDB(db_path=path)
+    reopened_handle = storage_handle(path.parent)
+    reopened = raw_holder(reopened_handle)
     try:
         assert "'blocked'" in reopened._conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' "
@@ -885,20 +900,21 @@ def test_action_state_rebuild_ignores_unrelated_historical_fk_violation(tmp_path
             "AND name='gateway_post_response_actions_legacy'"
         ).fetchone() is None
     finally:
-        reopened.close()
+        reopened_handle.close()
 
 
 def test_orphan_legacy_actions_fail_closed_preserve_evidence_then_migrate_after_repair(
     tmp_path,
 ):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db.create_final_delivery_and_barrier(
             **_delivery_kwargs(actions=[{"action_kind": "after_response"}])
         )
     finally:
-        db.close()
+        db_handle.close()
 
     conn = sqlite3.connect(path)
     try:
@@ -945,8 +961,10 @@ def test_orphan_legacy_actions_fail_closed_preserve_evidence_then_migrate_after_
     finally:
         conn.close()
 
-    with pytest.raises(sqlite3.IntegrityError, match="orphan obligations"):
-        SessionDB(db_path=path)
+    with pytest.raises(PermanentStoreError, match="orphan obligations") as failure:
+        with open_persistence(profile_scope(home=path.parent), eager=True):
+            pass
+    assert isinstance(failure.value.__cause__, sqlite3.IntegrityError)
 
     conn = sqlite3.connect(path)
     try:
@@ -973,7 +991,8 @@ def test_orphan_legacy_actions_fail_closed_preserve_evidence_then_migrate_after_
     finally:
         conn.close()
 
-    repaired = SessionDB(db_path=path)
+    repaired_handle = storage_handle(path.parent)
+    repaired = raw_holder(repaired_handle)
     try:
         table_sql = repaired._conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' "
@@ -982,18 +1001,19 @@ def test_orphan_legacy_actions_fail_closed_preserve_evidence_then_migrate_after_
         assert "'blocked'" in table_sql
         assert repaired._conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
-        repaired.close()
+        repaired_handle.close()
 
 
 def test_failed_action_table_rebuild_rolls_back_without_legacy_table_artifact(tmp_path):
     path = tmp_path / "state.db"
-    db = SessionDB(db_path=path)
+    db_handle = storage_handle(path.parent)
+    db = raw_holder(db_handle)
     try:
         db.create_final_delivery_and_barrier(
             **_delivery_kwargs(actions=[{"action_kind": "after_response"}])
         )
     finally:
-        db.close()
+        db_handle.close()
 
     conn = sqlite3.connect(path)
     try:
@@ -1025,8 +1045,10 @@ def test_failed_action_table_rebuild_rolls_back_without_legacy_table_artifact(tm
     finally:
         conn.close()
 
-    with pytest.raises(sqlite3.IntegrityError):
-        SessionDB(db_path=path)
+    with pytest.raises(PermanentStoreError) as failure:
+        with open_persistence(profile_scope(home=path.parent), eager=True):
+            pass
+    assert isinstance(failure.value.__cause__, sqlite3.IntegrityError)
 
     conn = sqlite3.connect(path)
     try:
@@ -1046,18 +1068,19 @@ def test_failed_action_table_rebuild_rolls_back_without_legacy_table_artifact(tm
     finally:
         conn.close()
 
-    repaired = SessionDB(db_path=path)
+    repaired_handle = storage_handle(path.parent)
+    repaired = raw_holder(repaired_handle)
     try:
         assert repaired._conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         assert repaired._conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
-        repaired.close()
+        repaired_handle.close()
 
 
 def test_delivery_ledger_can_write_sessiondb_initialized_delivery_table(db, monkeypatch):
     from gateway import delivery_ledger
 
-    monkeypatch.setattr(delivery_ledger, "_db_path", lambda: db.db_path)
+    monkeypatch.setattr(delivery_ledger, "_scope", lambda: profile_scope(home=db.db_path.parent))
     delivery_ledger.record_obligation(
         obligation_id="ledger-write", session_key="ledger-session", platform="slack",
         chat_id="C2", thread_id=None, content="ledger content",

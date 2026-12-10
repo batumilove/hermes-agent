@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from tests.hermes_cli.config_explain.fixtures import config_explain_run, config_explain_source
+from tests.hermes_cli.kanban_db.fixtures import kanban_home
+
 
 @pytest.fixture
 def all_assignees_spawnable(monkeypatch):

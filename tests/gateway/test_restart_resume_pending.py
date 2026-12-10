@@ -31,7 +31,6 @@ import time
 from datetime import datetime, timedelta, timezone, UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import hermes_state
 import pytest
 
 from gateway.config import GatewayConfig, HomeChannel, Platform
@@ -53,6 +52,7 @@ from tests.gateway.restart_test_helpers import (
     make_restart_runner,
     make_restart_source,
 )
+from persistence.core.errors import StoreUnavailable
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +211,7 @@ class TestMarkResumePending:
     def test_batch_marks_all_eligible_entries_with_one_durable_write(
         self, tmp_path, monkeypatch
     ):
-        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
@@ -224,13 +224,13 @@ class TestMarkResumePending:
         class CountingLock:
             def __init__(self, wrapped):
                 self.wrapped = wrapped
-                self.acquisitions = 0
+                self.marker_states = []
 
             def __enter__(self):
-                self.acquisitions += 1
                 return self.wrapped.__enter__()
 
             def __exit__(self, *args):
+                self.marker_states.append((first.resume_pending, second.resume_pending))
                 return self.wrapped.__exit__(*args)
 
         counting_lock = CountingLock(store._lock)
@@ -249,7 +249,8 @@ class TestMarkResumePending:
             )
 
         assert marked == [first.session_key, second.session_key]
-        assert counting_lock.acquisitions == 1
+        # The memory-lock I/O guard requires off-lock persistence, so lock count is no longer asserted.
+        assert set(counting_lock.marker_states) == {(False, False), (True, True)}
         assert persist.call_count == 1
         assert persist.call_args.kwargs["reason"] == "mark_resume_pending_batch"
         assert persist.call_args.kwargs["require_state_db"] is True
@@ -268,8 +269,8 @@ class TestMarkResumePending:
         assert reloaded_second.resume_pending is True
         assert reloaded_first.resume_reason == "shutdown_timeout"
         assert reloaded_second.resume_reason == "shutdown_timeout"
-        store._db.close()
-        reloaded._db.close()
+        store.close_all_db_handles()
+        reloaded.close_all_db_handles()
 
     def test_batch_rolls_back_every_entry_when_persistence_fails(self, tmp_path):
         store = _make_store(tmp_path)
@@ -300,7 +301,7 @@ class TestMarkResumePending:
 
     def test_batch_rejects_legacy_mirror_only_success(self, tmp_path, monkeypatch):
         """A failed authoritative DB batch must not succeed via sessions.json."""
-        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
@@ -311,12 +312,12 @@ class TestMarkResumePending:
         mirror_before = mirror_path.read_text(encoding="utf-8")
 
         def fail_reconciliation(*_args, **_kwargs):
-            raise RuntimeError("state.db unavailable")
+            raise StoreUnavailable("state.db unavailable")
 
-        db = store._routing_db
+        db = store._routing_persistence
         monkeypatch.setattr(
-            db,
-            "replace_gateway_routing_entries",
+            db.routing,
+            "replace_routing_entries",
             fail_reconciliation,
         )
 
@@ -329,8 +330,8 @@ class TestMarkResumePending:
         assert first.resume_pending is False
         assert second.resume_pending is False
         assert mirror_path.read_text(encoding="utf-8") == mirror_before
-        durable = db.load_gateway_routing_entries(
-            scope=store._routing_scope()
+        durable = db.routing.load_routing_entries(
+            routing_scope=store._routing_scope()
         )
         assert json.loads(durable[first.session_key])["resume_pending"] is False
         assert json.loads(durable[second.session_key])["resume_pending"] is False
@@ -338,7 +339,7 @@ class TestMarkResumePending:
 
     def test_batch_rejects_missing_authoritative_db(self, tmp_path, monkeypatch):
         """A required state.db batch must fail when no database handle exists."""
-        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
@@ -346,7 +347,7 @@ class TestMarkResumePending:
         entry = store.get_or_create_session(_make_source(chat_id="missing-db"))
         mirror_path = tmp_path / "sessions" / "sessions.json"
         mirror_before = mirror_path.read_text(encoding="utf-8")
-        db = store._db
+        db = store._routing_persistence
         store._db = None
 
         with pytest.raises(RuntimeError, match="resume-marker batch was not persisted"):
@@ -360,13 +361,13 @@ class TestMarkResumePending:
         self, tmp_path, monkeypatch
     ):
         """A mirror BaseException cannot undo an authoritative state.db commit."""
-        monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
         )
         entry = store.get_or_create_session(_make_source(chat_id="mirror-interrupt"))
-        db = store._routing_db
+        db = store._routing_persistence
 
         class MirrorInterrupted(BaseException):
             pass
@@ -378,8 +379,8 @@ class TestMarkResumePending:
 
         assert store.mark_resume_pending_batch([entry.session_key]) == [entry.session_key]
         assert entry.resume_pending is True
-        durable = db.load_gateway_routing_entries(
-            scope=store._routing_scope()
+        durable = db.routing.load_routing_entries(
+            routing_scope=store._routing_scope()
         )
         assert json.loads(durable[entry.session_key])["resume_pending"] is True
         db.close()
@@ -406,7 +407,7 @@ class TestGetOrCreateResumePending:
         """Interrupted platform mappings must not stay pinned to compressed roots."""
         store = _make_store(tmp_path)
         source = _make_source(
-            platform=Platform.WEIXIN,
+            platform=Platform.DISCORD,
             chat_id="wx-chat",
             user_id="wx-user",
         )
@@ -455,6 +456,55 @@ class TestResumePendingSystemNote:
         # But still guards against re-running already-recorded tool calls.
         assert "already appear in the history" in note
 
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_empty_message_note_continues_task_and_guards_unknown_effects(self, interactive):
+        """Startup auto-resume continues the unanswered task on every platform (a chat user no
+        longer gets "restored — what next?"), and a tool call with no recorded result is treated as
+        an unknown effect to inspect, not something to blindly redo."""
+        note = build_resume_recovery_note("restart_timeout", "", interactive=interactive)
+        assert "CONTINUE the interrupted task" in note
+        assert "ask what they would like to do next" not in note
+        assert "skip any unfinished work" not in note
+        assert "first step that has no recorded result" in note
+        assert "UNKNOWN effect" in note
+        assert "inspect current state before retrying" in note
+
+    def test_real_new_message_comes_first_and_can_resume_the_task(self):
+        """After a restart the user is told "send any message and I'll resume": their "continue"
+        must not arrive wrapped in "skip any unfinished work", while an unrelated message still wins."""
+        note = build_resume_recovery_note("restart_timeout", "continue", interactive=True)
+        assert "NEW message below comes first" in note
+        assert "If it asks to continue" in note
+        assert "follow the new message instead" in note
+        assert "skip any unfinished work" not in note
+        assert "UNKNOWN effect" in note
+        assert note.endswith("\n\ncontinue")
+
+    def test_unanswered_tool_call_survives_sequence_repair_in_the_model_facing_history(self):
+        """Sequence repair drops a tool call with no recorded result before the model sees the
+        history, so the resume note itself must carry the call's name, arguments and id."""
+        from session_rules.turns import repair_message_sequence
+        history = [
+            {"role": "user", "content": "buy one unit of SKU-7"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call_order_1", "type": "function",
+             "function": {"name": "submit_order", "arguments": '{"sku": "SKU-7", "qty": 1}'}}]},
+        ]
+        note, _ = _prepare_resume_pending_message("restart_timeout", "", interactive=True, history=history)
+        model_facing = [*history, {"role": "user", "content": note}]
+        repair_message_sequence(None, model_facing)
+        assert not any(m.get("tool_calls") for m in model_facing)  # the structured call is gone...
+        seen = "\n".join(str(m.get("content")) for m in model_facing)
+        # ...but the model still sees what may have run.
+        assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
+        assert "outcome UNKNOWN" in seen
+
+    def test_webhook_event_never_selects_ask_the_user(self):
+        """A non-interactive adapter's event carries text too; nobody is there to answer."""
+        from gateway.platforms.webhook import WebhookAdapter
+        note = build_resume_recovery_note(
+            "restart_timeout", "event: order.created", interactive=WebhookAdapter.interactive_resume)
+        assert "ask the user" not in note
+        assert "report that step as unverified" in note
 
 
 
@@ -1330,7 +1380,7 @@ async def test_auto_resume_sets_sentinel_before_task_execution():
     # The sentinel must be set immediately — before the task starts executing.
     assert pending_entry.session_key in runner._running_agents
     assert runner._running_agents[pending_entry.session_key] is _AGENT_PENDING_SENTINEL
-    assert pending_entry.session_key in runner._running_agents_ts
+    assert runner._session_state(pending_entry.session_key).turn.started_ts
 
     # Release the task and let it complete.
     gate.set()
@@ -1398,8 +1448,6 @@ async def test_auto_resume_runs_agent_exactly_once_through_full_path():
     runner._is_session_run_current = lambda session_key, generation: True
     runner._invalidate_session_run_generation = lambda *a, **k: 0
     runner._claim_active_session_slot = lambda session_key, source: (object(), None)
-    runner._active_session_leases = {}
-    runner._busy_ack_ts = {}
     runner._post_turn_goal_continuation = AsyncMock()
     runner.session_store.get_or_create_session.return_value = None
 

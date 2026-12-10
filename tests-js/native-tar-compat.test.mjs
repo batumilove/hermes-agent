@@ -7,8 +7,9 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { expect, test } from 'vitest'
 
-const requireRoot = createRequire(new URL('../package.json', import.meta.url))
-const requireNodeGyp = createRequire(requireRoot.resolve('node-gyp/package.json'))
+const requireDesktop = createRequire(new URL('../apps/desktop/package.json', import.meta.url))
+const requireRebuild = createRequire(requireDesktop.resolve('@electron/rebuild'))
+const requireNodeGyp = createRequire(requireRebuild.resolve('node-gyp/package.json'))
 const tar = requireNodeGyp('tar')
 
 test('native installers can stream a header archive through the patched tar engine', async () => {

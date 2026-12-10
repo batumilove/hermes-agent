@@ -1,13 +1,14 @@
 """Hermetic state-backed agents for compression ownership regressions."""
 from __future__ import annotations
 import os
-import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from hermes_state import SessionDB
+import pytest
+
+from tests.fixtures.storage_holder import raw_holder
 
 def _build_agent_with_db(
-    db: SessionDB,
+    db,
     session_id: str,
     *,
     stub_compressor: bool = True,
@@ -21,31 +22,27 @@ def _build_agent_with_db(
             base_url="https://openrouter.ai/api/v1",
             model="test/model",
             quiet_mode=True,
-            session_db=db,
+            persistence=db,
             session_id=session_id,
             skip_context_files=True,
             skip_memory=True,
             enabled_toolsets=["file"],
-            cwd=str(Path(db.db_path).parent),
+            cwd=str(Path(raw_holder(db).db_path).parent),
         )
 
-    # Stub the compressor so it returns deterministic output and DOESN'T make
-    # an LLM call.  Sleep inside compress() so the two threads' rotations
-    # actually overlap — without that the OS could happen to serialize them
-    # and hide the bug.
+    # Stub auxiliary output; concurrency tests coordinate the overlapping work explicitly.
     if not stub_compressor:
         return agent
 
     compressor = MagicMock()
 
-    def _compress_with_overlap(*_a, **_kw):
-        time.sleep(0.15)
+    def _compress(*_a, **_kw):
         return [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
             {"role": "user", "content": "tail"},
         ]
 
-    compressor.compress.side_effect = _compress_with_overlap
+    compressor.compress.side_effect = _compress
     compressor.compression_count = 1
     compressor.last_prompt_tokens = 0
     compressor.last_completion_tokens = 0
@@ -67,8 +64,6 @@ def _build_agent_with_db(
     agent.compression_in_place = False
     return agent
 
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

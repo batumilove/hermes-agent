@@ -230,3 +230,19 @@ def test_overlay_accepts_reviewed_and_already_fixed_undici(stage_setup, bundled_
     assert get_package("npm").verify(entry, "linux-x64") == ""
     metadata = entry / "lib/node_modules/npm/node_modules/undici/package.json"
     assert json.loads(metadata.read_text(encoding="utf-8"))["version"] == UNDICI_FLOOR
+
+
+def test_already_fixed_bundle_publishes_without_overlay_archives(stage_setup):
+    store, lock, _calls, _selection = stage_setup
+    bundle = {name: value for name, value in _bundle_files().items() if "/node_modules/" not in name}
+    for name, files in (("brace-expansion", _overlay_files()), ("undici", _undici_overlay_files())):
+        bundle.update({f"package/node_modules/{name}/{path.removeprefix('package/')}": value
+                       for path, value in files.items()})
+    _pin(store, lock, bundle, include_overlay=False, include_undici=False)
+    entry = _publish(stage_setup, "linux-x64")
+    assert get_package("npm").verify(entry, "linux-x64") == ""
+    from pm.npm_security_overlay import apply_overlay
+
+    before = tree_digest(entry)
+    apply_overlay(entry, _NPM_VERSION, "linux-x64")
+    assert tree_digest(entry) == before

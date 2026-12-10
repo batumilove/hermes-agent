@@ -1,7 +1,7 @@
 """Regression tests for sudo detection and sudo password handling."""
 
 from tools import terminal_tool
-from tools import terminal_tool_sudo
+from terminal_backends import sudo as terminal_tool_sudo
 
 
 def setup_function():
@@ -126,9 +126,9 @@ def test_count_real_sudo_invocations_ignores_mentions(monkeypatch):
 
 def test_live_state_db_guard_cannot_be_bypassed_with_force(monkeypatch):
     monkeypatch.setattr(
-        terminal_tool,
-        "_check_live_state_db_guard",
-        lambda **_kwargs: (True, "test live state.db block"),
+        terminal_tool.live_state_db_guard,
+        "check_live_state_db_command",
+        lambda *_args, **_kwargs: (True, "test live state.db block"),
         raising=False,
     )
 
@@ -142,55 +142,38 @@ def test_live_state_db_guard_cannot_be_bypassed_with_force(monkeypatch):
     assert result["error"] == "Blocked: test live state.db block."
 
 
-def test_live_state_db_guard_bridge_forwards_host_access(monkeypatch):
-    from tools import live_state_db_guard
-
-    seen = {}
-
-    def _check(command, **kwargs):
-        seen["command"] = command
-        seen.update(kwargs)
-        return False, None
-
-    monkeypatch.setattr(live_state_db_guard, "check_live_state_db_command", _check)
-
-    assert terminal_tool._check_live_state_db_guard(
-        command="sqlite3 /host/state.db",
-        env_type="docker",
-        cwd="/work",
-        has_host_access=True,
-        target_aliases=("/db/state.db",),
-    ) == (False, None)
-    assert seen == {
-        "command": "sqlite3 /host/state.db",
-        "env_type": "docker",
-        "cwd": "/work",
-        "has_host_access": True,
-        "target_aliases": ("/db/state.db",),
-    }
+def test_sudo_1_9_counted_wrong_password_clears_cached_password(monkeypatch):
+    """sudo >= 1.9 counts the attempts ("sudo: 1 incorrect password attempt"); the bare-form
+    substring only matched after three tries, so a rejected password stayed cached and the
+    user was never re-prompted (with `sudo -S` the retry reads EOF, so the count is 1)."""
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+    output = "Sorry, try again.\n\nsudo: no password was provided\nsudo: 1 incorrect password attempt\n"
+    assert terminal_tool_sudo._sudo_wrong_password_failure(output)
+    terminal_tool_sudo._set_cached_sudo_password("stale")
+    assert terminal_tool_sudo._invalidate_cached_sudo_on_auth_failure("sudo true", output)
+    assert terminal_tool_sudo._get_cached_sudo_password() == ""
 
 
-def test_docker_live_state_db_aliases_translate_configured_bind_mount(tmp_path):
-    profile_home = tmp_path / "profile"
-    target = profile_home / "state.db"
-    config = {
-        "env_type": "docker",
-        "docker_volumes": [f"{profile_home}:/db:ro"],
-    }
-
-    assert terminal_tool._docker_live_state_db_aliases(
-        config, target=target, task_id="default"
-    ) == ("/db/state.db",)
-
-
-def test_docker_live_state_db_aliases_translate_automatic_workspace_mount(tmp_path):
-    target = tmp_path / ".hermes" / "state.db"
-    config = {
-        "env_type": "docker",
-        "host_cwd": str(tmp_path),
-        "docker_mount_cwd_to_workspace": True,
-    }
-
-    assert terminal_tool._docker_live_state_db_aliases(
-        config, target=target, task_id="default"
-    ) == ("/workspace/.hermes/state.db",)
+def test_sudo_wrong_password_failure_matches_all_rejection_forms():
+    for output in (
+        "sudo: authentication failed",
+        "sudo: incorrect password attempt",
+        "sudo: 1 incorrect password attempt",
+        "sudo: 3 incorrect password attempts",
+        "sudo: maximum 3 incorrect authentication attempts",
+        "Sorry, try again.",
+        "sudo-rs: Authentication failed, try again.",
+        "sudo-rs: Incorrect authentication attempt",
+        "sudo-rs: Maximum 3 incorrect authentication attempts",
+        "[sudo] password for alice: Sorry, try again.",  # sudo's own prompt, no newline after it
+        "[sudo: authenticate] Password: sudo-rs: Authentication failed, try again.",
+    ):
+        assert terminal_tool_sudo._sudo_wrong_password_failure(output), output
+    for output in (
+        "sudo: no password was provided",
+        "sudo: a password is required",
+        "sudo: no tty present",
+        "apt-get install -y ripgrep",
+        "Oct 26 10:00:01 host sudo: alice : 1 incorrect password attempt ; TTY=pts/0",
+    ):
+        assert not terminal_tool_sudo._sudo_wrong_password_failure(output), output

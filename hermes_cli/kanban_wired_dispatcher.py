@@ -29,6 +29,7 @@ from hermes_cli.kanban_admission import (
 from hermes_cli.kanban_launch_protocol import (
     DispatcherOwnerLease,
     LaunchProtocolError,
+    LaunchIdentity,
     claim_not_spawned,
     install_launch_schema,
     record_run_outcome,
@@ -309,7 +310,7 @@ class WiredDispatcher:
         run_generation = row["run_generation"]
         token = _claim_token(task_id, run_generation)
         route_generation = self.route_contract.routing_contract_version
-        common = dict(
+        common = LaunchIdentity(
             board=self.identity,
             task_id=task_id,
             run_generation=run_generation,
