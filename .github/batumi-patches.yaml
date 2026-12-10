@@ -1269,6 +1269,7 @@ patches:
   - tests/scripts/test_code_health_cli.py
   - docs/fork-patch-audit-2026-11-05.md
   - docs/fork-delta-completion-2026-11-06.md
+  - website/docs/developer-guide/prompt-assembly.md
   tests:
   - scripts/run_tests.sh tests/scripts/test_check_fork_delta.py tests/scripts/test_ci_workflow.py tests/scripts/test_install_batumi_components.py
     tests/scripts/test_upstream_sync_workflow.py tests/test_hermes_ops_pull_budget_pin.py tests/scripts/test_ops_pull_budget_manifest.py
@@ -2813,6 +2814,7 @@ patches:
   - tools/browser_use_cli.py
   - tests/fixtures/prompt_surface/tools/browser_exec.json
   - tests/fixtures/prompt_surface/surfaces.json
+  - website/docs/user-guide/features/browser.md
   tests:
   - scripts/run_tests.sh tests/tools/test_browser_use_cli.py tests/tools/test_browser_vault.py tests/tools/test_browser_vault_guidance.py tests/tools/test_browser_vault_origin_guard.py tests/tools/test_model_tools.py tests/ci/test_prompt_surface.py
   - python scripts/check

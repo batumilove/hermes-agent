@@ -85,6 +85,14 @@ The `batumi/live` GitHub ruleset `19142865` requires both GitHub Actions'
 with the base branch and have resolved review threads. The ruleset requires
 linear history and permits squash or rebase merges.
 
+Every path that differs from the accepted upstream tree needs an owner: list it
+under a record in `.github/batumi-patches.yaml` (`id`, `kind`, `rationale`,
+`paths`, `tests`, `retirement`). Fork-only files count, and so does a new test
+file. The hosted shadow `policy` job runs `python3 scripts/check_fork_delta.py`
+against the accepted upstream base and fails on an "Unexplained paths" line.
+`scripts/check` does not run that validator; run the command locally before
+pushing a new path.
+
 Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
 The projected tree removes **only** `.github/upstream-sync-provenance.json`.
@@ -613,11 +621,50 @@ exact initial import and its upstream base must advance.
 
 ### Promoting accepted canonical source to main
 
-The fork's main alignment is not a new upstream import. For pull requests targeting
-`main` in `batumilove/hermes-agent`, catalog and import comparison workflows fetch
-`batumi/live` independently from the fixed fork repository. The optional canonical
-promotion proof requires that commit to be an ancestor and the complete candidate
-tree to equal its tree. Official ancestry, immutable import proof and exact official
-catalog equality remain mandatory. Any extra source change, catalog drift or unrelated
-same-tree commit refuses promotion. Other repositories and target branches retain
-the strict initial-import checks; PR labels and receipt fields cannot select this path.
+The fork's main alignment is not a new upstream import. For a pull request targeting
+`main` in `batumilove/hermes-agent` and for the push that lands it, the blob-size,
+lint and supply-chain workflows fetch `batumi/live` independently from the fixed fork
+repository. The canonical promotion proof requires that commit to be an ancestor and
+the complete candidate tree to equal its tree. Official ancestry, immutable import
+proof and exact official catalog equality remain mandatory. Any extra source change,
+catalog drift or unrelated same-tree commit refuses promotion. Other repositories and
+target branches retain the strict initial-import checks; PR labels and receipt fields
+cannot select this path.
+
+The workflows read the proof decision from a `PROMOTE` step environment value that is
+true only for a push to `main` or a pull request targeting it. `GITHUB_BASE_REF` is
+empty outside pull requests, so a condition keyed on it alone left every alignment's
+push run failing with "initial import head differs from import_tree" (main runs
+`41578794288` and `48117195526`) although the identical tree had passed its pull
+request. A stable release run is a `workflow_dispatch`: it never claims a promotion
+and keeps the ordinary comparison, and the stable-release threading guard requires
+that gate on any read of the triggering ref.
+`tests/scripts/test_canonical_promotion_push.py` replays the blob-size step for each
+of those events.
+
+### Deploying accepted runtime fixes to the Hermes VM
+
+`hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
+That branch is curated: every runtime fix accepted on `batumi/live` is mirrored onto
+it by cherry-pick, it additionally carries VM-only hot-fixes, and `upstream/main` is
+deliberately not merged into it. Documentation, CI and ownership-only commits are not
+mirrored.
+
+1. Find what is missing. For each commit in
+   `origin/deploy/hermes-vm-20261106..origin/batumi/live` that touches runtime code,
+   check that its added lines are present on the deploy tip.
+2. Mirror it. Cut a branch from `origin/deploy/hermes-vm-20261106`, `git cherry-pick -x`
+   the live commit, and keep every file blob-identical to live except
+   `.github/batumi-patches.yaml`, where the ownership record auto-merges. Open a pull
+   request against `deploy/hermes-vm-20261106`, run the touched tests and
+   `python scripts/check`, and merge.
+3. Update the VM. From the runtime checkout run
+   `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
+   refused on this checkout. The updater drains in-flight turns (up to 705 seconds,
+   then a forced restart), auto-stashes and restores local edits, and restarts the
+   gateway, plus the dashboard when the frontend changed.
+4. Verify. The update receipt under `~/.hermes/logs/update_receipts/` is `success`,
+   `hermes lifecycle-lease inspect` reports `status: absent`, `hermes-gateway.service`
+   is active with no unexpected restarts, `.restart_pending.json` is cleared, and
+   `git rev-parse HEAD` equals the deploy tip.
+5. Align `main` with `batumi/live` whenever live moved, as described above.

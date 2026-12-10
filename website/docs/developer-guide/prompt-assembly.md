@@ -343,6 +343,8 @@ scripts/run-in-hermes-env python scripts/ci/prompt_surface.py render
 
 User-side customization (`SOUL.md`, context files, skills you install, `platform_hints`, `agent.*` guidance toggles) never touches the snapshot. The render uses stock defaults and only bundled skills.
 
+The render pins `sys.platform` to Linux for the skills-platform gate, so run it on Linux (CI or a Linux host); on macOS it fails while importing the runtime.
+
 ## Why prompt assembly is split this way
 
 The architecture is intentionally optimized to:
