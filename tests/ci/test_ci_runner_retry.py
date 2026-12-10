@@ -1,8 +1,9 @@
-"""Tests for scripts/ci/ci_runner_retry.py: only runner starvation is retried.
+"""Tests for scripts/ci/ci_runner_retry.py: only infrastructure cancellations are retried.
 
 Each case is a completed CI run as the GitHub API reports it. The re-run must
-happen for a macOS-only job that never got a runner, and never for a real
-failure, a macOS job that ran, or a run with nothing starved.
+happen for a macOS-only job that never got a runner and for a job cancelled at its
+time limit while still checking out, and never for a real failure, a job that ran
+real work, a manual cancellation, or a run with nothing infrastructure-related.
 """
 
 from __future__ import annotations
@@ -30,6 +31,20 @@ STARVED_NOTES = [
     "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
 ]
 RAN = [{"name": "Checkout code", "conclusion": "success"}]
+CHECKOUT = "Run actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2"
+TIME_LIMIT_NOTES = ["The job has exceeded the maximum execution time of 10m0s", "The operation was canceled."]
+MANUAL_CANCEL_NOTES = ["The run was canceled by @batumilove.", "The operation was canceled."]
+
+
+def _stalled(cancelled=CHECKOUT, work="Reject PRs with no common ancestor on main"):
+    """A job cancelled at its time limit while still checking out, as GitHub records it."""
+    return [
+        {"name": "Set up job", "conclusion": "success"},
+        {"name": cancelled, "conclusion": "cancelled"},
+        {"name": work, "conclusion": "skipped"},
+        {"name": f"Post {CHECKOUT}", "conclusion": "success"},
+        {"name": "Complete job", "conclusion": "success"},
+    ]
 
 
 def _job(job_id, name, conclusion, steps=None):
@@ -89,6 +104,78 @@ def test_a_macos_test_failure_is_left_alone():
 def test_an_aggregate_failure_with_nothing_starved_is_left_alone():
     jobs = [_job(9, "All required checks pass", "failure")]
     assert classify(jobs, _annotations())[0] == "skip"
+
+
+def test_retries_a_job_that_stalled_in_checkout():
+    # Run 48367575070 attempt 1: five jobs sat in actions/checkout until the job limit.
+    jobs = [_job(20, "Deny unrelated histories / check-common-ancestor", "cancelled", _stalled()),
+            _job(21, "Check no large binaries / Reject large binaries", "cancelled",
+                 _stalled(cancelled="Checkout code", work="Judge fork additions against the accepted import")),
+            _job(9, "All required checks pass", "failure")]
+    decision, reason = classify(jobs, _annotations({20: TIME_LIMIT_NOTES, 21: TIME_LIMIT_NOTES}))
+    assert decision == "retry"
+    assert reason == ("checkout-stalled: Deny unrelated histories / check-common-ancestor; "
+                      "Check no large binaries / Reject large binaries")
+
+
+def test_an_always_run_status_emitter_does_not_hide_a_stall():
+    # The supply-chain scan emits review_status with if: always(), so that one step
+    # succeeds after the cancelled checkout (run 48367575070, attempt 1).
+    steps = [{"name": "Set up job", "conclusion": "success"},
+             {"name": "Checkout", "conclusion": "cancelled"},
+             {"name": "Scan diff for critical patterns", "conclusion": "skipped"},
+             {"name": "Emit review_status", "conclusion": "success"},
+             {"name": "Fail on critical findings", "conclusion": "skipped"},
+             {"name": "Post Checkout", "conclusion": "success"},
+             {"name": "Complete job", "conclusion": "success"}]
+    jobs = [_job(22, "Supply-chain scan / Scan PR for critical supply chain risks", "cancelled", steps),
+            _job(9, "All required checks pass", "failure")]
+    decision, reason = classify(jobs, _annotations({22: TIME_LIMIT_NOTES}))
+    assert decision == "retry"
+    assert reason == "checkout-stalled: Supply-chain scan / Scan PR for critical supply chain risks"
+
+
+def test_a_real_step_that_succeeded_after_checkout_means_the_job_ran():
+    steps = [{"name": CHECKOUT, "conclusion": "cancelled"}, {"name": "Run tests", "conclusion": "success"}]
+    jobs = [_job(20, "Python tests / Run tests (3/8)", "cancelled", steps), _job(9, "All required checks pass", "failure")]
+    assert classify(jobs, _annotations({20: TIME_LIMIT_NOTES}))[0] == "skip"
+
+
+def test_runner_starvation_and_checkout_stalls_are_retried_together():
+    jobs = [_job(7, f"{MAC} (1/2)", "cancelled"),
+            _job(20, "Python lints / code health ratchet (blocking)", "cancelled", _stalled(work="Ratchet")),
+            _job(9, "All required checks pass", "failure")]
+    decision, reason = classify(jobs, _annotations({7: STARVED_NOTES, 20: TIME_LIMIT_NOTES}))
+    assert decision == "retry"
+    assert reason == f"runner-starved: {MAC} (1/2) — checkout-stalled: Python lints / code health ratchet (blocking)"
+
+
+def test_a_job_cancelled_at_its_limit_after_real_work_started_is_left_alone():
+    steps = [{"name": CHECKOUT, "conclusion": "success"}, {"name": "Run tests", "conclusion": "cancelled"},
+             {"name": "Upload results", "conclusion": "skipped"}]
+    jobs = [_job(20, "Python tests / Run tests (2/8)", "cancelled", steps), _job(9, "All required checks pass", "failure")]
+    decision, reason = classify(jobs, _annotations({20: TIME_LIMIT_NOTES}))
+    assert decision == "skip"
+    assert "ran and was cancelled for another reason" in reason
+
+
+def test_a_manual_cancel_during_checkout_is_left_alone():
+    jobs = [_job(20, "Deny unrelated histories / check-common-ancestor", "cancelled", _stalled()),
+            _job(9, "All required checks pass", "failure")]
+    assert classify(jobs, _annotations({20: MANUAL_CANCEL_NOTES}))[0] == "skip"
+
+
+def test_a_cancelled_job_with_no_later_step_is_not_assumed_to_be_a_stall():
+    steps = [{"name": CHECKOUT, "conclusion": "cancelled"}, {"name": "Complete job", "conclusion": "success"}]
+    jobs = [_job(20, "Only checks out", "cancelled", steps), _job(9, "All required checks pass", "failure")]
+    assert classify(jobs, _annotations({20: TIME_LIMIT_NOTES}))[0] == "skip"
+
+
+def test_a_real_failure_next_to_a_stall_is_left_alone():
+    jobs = [_job(20, "Python tests / Run tests (3/8)", "failure", RAN),
+            _job(21, "Check no large binaries / Reject large binaries", "cancelled", _stalled()),
+            _job(9, "All required checks pass", "failure")]
+    assert classify(jobs, _annotations({21: TIME_LIMIT_NOTES}))[0] == "skip"
 
 
 def test_a_green_run_is_left_alone():

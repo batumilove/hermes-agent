@@ -7,12 +7,13 @@ upstream:
 patches:
 - id: ci-runner-starvation-retry
   kind: operations
-  rationale: Re-run a CI run whose only failures are macOS-only jobs that GitHub never assigned a hosted
-    arm64 runner to ("not acquired by Runner even after multiple attempts"). On 2026-12-08/09 that
-    cancellation failed the required aggregate check on every pull request for hours, and each blocked
-    merge waited for a manual "re-run failed jobs". The decision lives in a tested script, always runs
-    from the default branch, matches only the exact starvation signature and is bounded to three re-runs
-    per run; real test, lint or build failures are never retried.
+  rationale: Re-run a CI run whose only failures are infrastructure cancellations, either macOS-only jobs
+    that GitHub never assigned a hosted arm64 runner to ("not acquired by Runner even after
+    multiple attempts") or jobs cancelled at their time limit while still checking out. On
+    2026-12-08/09 both failed the required aggregate check on pull requests for hours, and each
+    blocked merge waited for a manual "re-run failed jobs". The decision lives in a tested script,
+    always runs from the default branch, matches only those two signatures and is bounded to three
+    re-runs per run; real test, lint or build failures and other cancellations are never retried.
   paths:
   - .github/workflows/ci-runner-retry.yml
   - scripts/ci/ci_runner_retry.py
@@ -20,8 +21,8 @@ patches:
   tests:
   - scripts/run_tests.sh tests/ci/test_ci_runner_retry.py
   - python3 scripts/check_fork_delta.py
-  retirement: Remove when GitHub's hosted arm64 macOS runners are reliably available, or when upstream
-    ships an equivalent bounded re-run for runner starvation.
+  retirement: Remove when GitHub's hosted runners no longer starve arm64 macOS jobs or stall checkouts
+    past a job time limit, or when upstream ships an equivalent bounded re-run for these cancellations.
 - id: gateway-scoped-plugin-role
   kind: core
   rationale: Declare gateway capability on each served profile manager before discovery and authority initialization while refusing unserved reloads and preserving passive supervisor guards.
@@ -1019,6 +1020,9 @@ patches:
     Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
+    December pins css-what 8.1.0 in the website and photon sidecar scopes for the nested-selector
+    parser advisories, with a dated release-age exception for the website and selector-compatibility
+    coverage.
   paths:
   - apps/desktop/package.json
   - apps/desktop/electron-builder.config.cjs
@@ -1062,6 +1066,7 @@ patches:
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
