@@ -2,17 +2,19 @@
 import threading
 from types import SimpleNamespace
 
-from hermes_state import SessionDB
 from agent.turn_usage import record_response_usage
 from tests.agent import compression_fixtures
+from tests.agent.compression_fixtures import _build_agent_with_db
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 _fixed_context_window = compression_fixtures._fixed_context_window
 
 
 def test_constructed_agent_keeps_engine_owned_until_response_accounting_finishes(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("usage-owner", source="cli")
-    agent = compression_fixtures._build_agent_with_db(db, "usage-owner")
+    db = storage_handle(tmp_path)
+    seed_session(db, "usage-owner", "cli")
+    agent = _build_agent_with_db(db, "usage-owner")
     entered = threading.Event()
     release = threading.Event()
     shutdown_done = threading.Event()

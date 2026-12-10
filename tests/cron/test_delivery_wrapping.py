@@ -72,7 +72,7 @@ class TestDeliverResultWrapping:
             patch("gateway.config.load_gateway_config", return_value=config),
             patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}),
             patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro),
-            patch("tools.send_message_tool._send_to_platform", new=standalone_send),
+            patch("gateway.outbound.send._send_to_platform", new=standalone_send),
         ):
             result = _deliver_result(
                 job,
@@ -151,3 +151,31 @@ class TestDeliverResultWrapping:
         adapter.send_voice.assert_called_once()
         voice_call = adapter.send_voice.call_args
         assert voice_call[1]["audio_path"] == str(media_path)
+
+
+    def test_no_agent_stdout_is_verbatim_with_global_wrapping_enabled(self, monkeypatch):
+        from concurrent.futures import Future
+        import asyncio
+        from gateway.config import GatewayConfig, Platform, PlatformConfig
+        from gateway.platforms.base import SendResult
+
+        adapter = MagicMock()
+        adapter.send = AsyncMock(return_value=SendResult(success=True, message_id='1'))
+        config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True)})
+        loop = MagicMock()
+        loop.is_running.return_value = True
+
+        def schedule(coro, _loop):
+            future = Future()
+            future.set_result(asyncio.run(coro))
+            return future
+
+        monkeypatch.setattr('gateway.config.load_gateway_config', lambda: config)
+        monkeypatch.setattr('cron.scheduler.load_config', lambda: {'cron': {'wrap_response': True}})
+        monkeypatch.setattr('agent.async_utils.safe_schedule_threadsafe', schedule)
+        monkeypatch.setattr('cron.scheduler_delivery._record_delivery_verification', lambda *a: None)
+        stdout = '  collector output\n'
+        job = {'id': 'script', 'no_agent': True, 'deliver': 'origin',
+               'origin': {'platform': 'discord', 'chat_id': '123'}}
+        assert _deliver_result(job, stdout, adapters={Platform.DISCORD: adapter}, loop=loop) is None
+        assert adapter.send.await_args.args[1] == stdout

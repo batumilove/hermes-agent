@@ -4,13 +4,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools.process_registry import ProcessRegistry
+from terminal_backends.process_registry import ProcessRegistry
 
 
 @pytest.fixture
 def registry(monkeypatch):
     """Use a fresh registry without probing the host's systemd user manager."""
-    monkeypatch.setattr("tools.process_registry._SYSTEMD_SCOPE_AVAILABLE", False)
+    monkeypatch.setattr("terminal_backends.process_registry._systemd_run_user_scope_available", lambda: False)
     return ProcessRegistry()
 
 
@@ -36,7 +36,7 @@ class TestSpawnRewriteCompoundBackground:
 
         # Capture only this registry launch: an owner-death supervisor may also
         # call Popen, depending on process state. Ownership is tested separately.
-        with patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+        with patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
              patch.object(registry, "_spawn_job", side_effect=fake_spawn_job), \
              patch.object(registry, "_track_started"), \
              patch.object(registry, "_write_checkpoint"):
@@ -56,7 +56,7 @@ class TestSpawnRewriteCompoundBackground:
         mock_pty_module = MagicMock()
         mock_pty_module.PtyProcess.spawn = MagicMock(return_value=mock_pty_proc)
 
-        with patch("tools.process_registry._find_shell", return_value="/bin/bash"), \
+        with patch("terminal_backends.process_registry._find_shell", return_value="/bin/bash"), \
              patch.dict("sys.modules", {"ptyprocess": mock_pty_module}), \
              patch.object(registry, "_own_pty_job"), \
              patch.object(registry, "_track_started"), \

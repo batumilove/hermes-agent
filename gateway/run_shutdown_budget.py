@@ -10,6 +10,8 @@ import time
 from contextlib import suppress
 from typing import Any, Optional
 
+from gateway.run_runtime import managed_turn_count
+
 logger = logging.getLogger("gateway.run")
 
 
@@ -59,7 +61,7 @@ class GatewayShutdownBudgetMixin:
         return stopped
 
 
-    def _stop_quiesce_and_close_session_dbs(self, timeout: float, ctx: Any) -> None:
+    def _stop_quiesce_and_close_session_dbs(self, timeout: float, ctx: Any) -> bool:
         """Quiesce the executor, then close SessionDB handles only if no worker is still live."""
         from gateway.run import GatewayRunner, _EXECUTOR_QUIESCE_TIMEOUT
         from gateway.run_shutdown import GatewayShutdownMixin, resolve_shutdown_watchdog_delay
@@ -79,9 +81,11 @@ class GatewayShutdownBudgetMixin:
         # #101064. The wait is bounded and clamped to what is left of the shutdown watchdog leash (minus a
         # second for the close itself), so a stuck worker can never cost us the post-close cleanup window
         # (#82161).
-        _exec_quiesce_budget = max(
-            0.0, min(_EXECUTOR_QUIESCE_TIMEOUT, resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0),
-        )
+        remaining = (ctx.teardown_deadline - time.monotonic()
+                     if ctx.teardown_deadline is not None else float("inf"))
+        _exec_quiesce_budget = max(0.0, min(
+            _EXECUTOR_QUIESCE_TIMEOUT, resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0, remaining,
+        ))
         _exec_live = GatewayRunner._shutdown_executor(self, drain_timeout=_exec_quiesce_budget)
         if _exec_live:
             # A live worker may be mid-write (the #101093 corruption sequence): skip the close and let
@@ -91,36 +95,41 @@ class GatewayShutdownBudgetMixin:
                 "SessionDB close/checkpoint to avoid racing a live write (#101093); handles are left "
                 "open for SQLite to recover on next open", _exec_live, _exec_quiesce_budget,
             )
-            return
+            ctx.budget_exhausted = True
+            return False
         logger.info("Shutdown phase: executor quiesced at +%.2fs", ctx.elapsed())
-        if not post_response_stopped:
-            logger.warning("Post-response writer is still live; skipping SessionDB close/checkpoint")
-            return
-        # Cron jobs (scheduler pool), API-server runs and deferred hygiene workers (both on the loop's
-        # default executor) never touch self._executor, so the join above cannot see them. A writer that
-        # outlived the drain is mid-write for the same #101093 reasons; the drain already spent its
-        # budget, so no second wait — leave the handles open (#102198). The API count is the snapshot
+        # Cron jobs (scheduler pool), API-server runs (their own unbounded executor, never joined at disconnect)
+        # and deferred hygiene workers (the loop's default executor) never touch self._executor, so the join above
+        # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; the drain
+        # spent its budget, so no second wait — leave the handles open (#102198). The API count is the snapshot
         # taken before the adapters were released; a run whose handler task was cancelled at disconnect
         # has already left it, so that term under-counts — the live worker-scoped count below covers
         # the cancelled-handler case (#116535).
         _cron_live = self._active_cron_job_count()
         _api_live = ctx.api_live
         _api_worker_live = self._active_api_worker_count()
-        from gateway.run_runtime import managed_turn_count
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self)
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self)  # + authority turns/mutations
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "
-                "%d deferred worker(s) still running after the executor quiesce — skipping the SessionDB "
+                "%d deferred/authority worker(s) still running after the executor quiesce — skipping the SessionDB "
                 "close/checkpoint, leaving state.db open for the live writer (#102198, #116535)",
                 _cron_live, _api_live, _api_worker_live, _deferred_live,
             )
-            return
+            ctx.budget_exhausted = True
+            return False
+        registry, registry_lock = self._failed_evicted_agent_cleanup_state()
+        with registry_lock:
+            evicted_cleanup_pending = bool(registry)
+        if (not post_response_stopped or ctx.budget_exhausted or evicted_cleanup_pending
+                or getattr(self, "_shutdown_phase_incomplete", False)):
+            logger.warning("Shutdown cleanup is incomplete; leaving shared stores open for retained writers")
+            ctx.budget_exhausted = True
+            return False
         _step = GatewayShutdownMixin._quiet_step
         # Close SQLite session DBs so --replace's new gateway does not hit 'database is locked'.
-        # ``_session_db`` is an AsyncSessionDB facade — unwrap; ``session_store`` holds ``_db``.
+        # Both owners now hold storage interface handles; close those references directly.
         _self_db = getattr(self, "_session_db", None)
-        _self_db = getattr(_self_db, "_db", _self_db)
         store = getattr(self, "session_store", None)
         for _db in (_self_db, getattr(store, "_db", None)):
             if _db is not None and hasattr(_db, "close"):
@@ -133,16 +142,15 @@ class GatewayShutdownBudgetMixin:
         _step("Runner SessionDB handle sweep error", lambda: GatewayRunner.close_all_session_db_handles(self))
 
         def _close_shared() -> None:
-            # Shared SessionDB instances still held by the process-wide registry (tools, cron, mirror).
-            # This is the safety net that guarantees no WAL write lock survives past gateway shutdown
-            # (#90837).
-            from hermes_state_registry import close_all
-            closed = close_all()
-            if closed:
-                logger.debug("Closed %d shared SessionDB instance(s) at shutdown", closed)
+            # Shared stores still held in the process-wide registry (tools, cron, mirror, the storage interface).
+            # This is the safety net that guarantees no WAL write lock survives past gateway shutdown (#90837).
+            from persistence_assembly import close_all_stores
+            if closed := close_all_stores():
+                logger.debug("Closed %d shared store(s) at shutdown", closed)
 
         _step("Shared SessionDB close error", _close_shared)
         logger.info("Shutdown phase: SessionDB close done at +%.2fs", ctx.elapsed())
+        return True
 
     async def _finalize_shutdown_agents(self, active_agents: dict[str, Any]) -> bool:
         deadline = getattr(self, "_shutdown_cleanup_deadline", None)
@@ -180,10 +188,14 @@ class GatewayShutdownBudgetMixin:
         return True
 
 
-    async def _await_shutdown_phase(self, work, *, deadline: float, context: str):
+    async def _await_shutdown_phase(
+        self, work, *, deadline: float, context: str, critical: bool = True,
+    ):
         """Bound asynchronous teardown without waiting on cancellation-resistant work."""
         remaining = self._shutdown_remaining(deadline)
         if remaining <= 0:
+            if critical:
+                self._shutdown_phase_incomplete = True
             work.close()
             logger.warning("Skipping shutdown %s: aggregate deadline exhausted", context)
             return None
@@ -191,6 +203,8 @@ class GatewayShutdownBudgetMixin:
         done, _ = await asyncio.wait({task}, timeout=remaining)
         if done:
             return task.result()
+        if critical:
+            self._shutdown_phase_incomplete = True
         task.cancel()
         def settled(future):
             if not future.cancelled() and (error := future.exception()) is not None:
@@ -198,7 +212,6 @@ class GatewayShutdownBudgetMixin:
         task.add_done_callback(settled)
         logger.warning("Shutdown %s exceeded aggregate deadline; forcing forward progress", context)
         return None
-
 
     async def _stop_impl(self) -> None:
         """Run every ``_stop_*`` phase under the thread-based shutdown watchdog."""
@@ -423,26 +436,63 @@ class GatewayShutdownBudgetMixin:
         return cleanup_success
 
     def _shutdown_watchdog_snapshot(self, ctx: Any) -> dict:
-        """State dumped by the thread-based shutdown watchdog when teardown hangs."""
-        from gateway.restart import effective_stop_drain_timeout
-        from gateway.run_shutdown import _effective_watchdog_leash
-        snapshot = getattr(self, "_shutdown_work_attribution", {})
+        """Use published counts without work identifiers or probes on a potentially wedged loop."""
+        work = getattr(self, "_shutdown_work_attribution", {})
+        counts = dict(work.get("counts", {}))
         return {
             "work_attribution": {
-                "counts": dict(snapshot.get("counts", {})),
-                "attribution_complete": bool(snapshot.get("attribution_complete", False)),
-                "omissions": list(snapshot.get("omissions", [])),
+                "counts": counts,
+                "attribution_complete": bool(work.get("attribution_complete", False)),
+                "omissions": list(work.get("omissions", [])),
             },
             "restart_requested": bool(self._restart_requested),
             "draining": bool(self._draining),
             "running": bool(self._running),
-            "active_agents": self._running_agent_count(),
-            "active_cron_jobs": self._active_cron_job_count(),
-            "active_api_runs": self._active_api_run_count(),
-            "active_deferred_agent_workers": ctx.deferred_count(),
+            "active_agents": counts.get("agent", 0),
+            "active_cron_jobs": counts.get("cron", 0),
+            "active_api_runs": counts.get("api", 0),
             "restart_drain_timeout": self._restart_drain_timeout,
-            "effective_drain_timeout": effective_stop_drain_timeout(self),
             "launchd_exit_timeout_s": getattr(self, "_launchd_exit_timeout_s", None),
-            "watchdog_delay_s": _effective_watchdog_leash(self),
-            "phase_elapsed_s": ctx.elapsed() if ctx.started_at is not None else None,
+            "active_deferred_agent_workers": counts.get("deferred", 0),
+            "phase_elapsed_s": ctx.elapsed(),
         }
+
+    @staticmethod
+    def _stop_pool(executor) -> list:
+        """Shut ``executor`` down without waiting; return its threads to join (`_threads` absent on test doubles)."""
+        if executor is None:
+            return []
+        try:
+            executor.shutdown(wait=False, cancel_futures=True)
+        except TypeError:
+            executor.shutdown(wait=False)
+        return list(getattr(executor, "_threads", None) or ())
+
+
+    def _shutdown_executor(self, drain_timeout: float = 0.0) -> int:
+        """Stop the gateway-owned pools; returns the number of worker threads still running.
+        ``drain_timeout=0`` is fire-and-forget; shutdown passes a bounded budget so blocking DB work
+        cannot outlive ``SessionDB.close()``. ``cancel_futures`` only drops unstarted work and cancelling
+        a ``run_in_executor`` awaitable does not stop its thread, so running workers are joined — on
+        the turn pool AND the housekeeping pool, both of which write to SessionDB."""
+        lock = getattr(self, "_executor_lock", None)
+        if lock is None:
+            return 0
+        with lock:
+            self._executor_closing = True
+            executor = getattr(self, "_executor", None)
+            self._executor = None
+            housekeeping = getattr(self, "_housekeeping_executor", None)
+            self._housekeeping_executor = None
+        # Housekeeping workers run SessionDB writes too (session finalize, agent cleanup), so a wedged
+        # one is exactly the mid-write worker the #101093 skip-close heuristic exists for. Both pools
+        # are therefore joined under the SAME drain deadline and both contribute to the live count.
+        # Class-qualified: run_shutdown and tests invoke these unbound on a duck-typed `self`.
+        workers = GatewayShutdownBudgetMixin._stop_pool(executor) + GatewayShutdownBudgetMixin._stop_pool(housekeeping)
+        deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
+        for worker in workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            worker.join(remaining)
+        return sum(1 for worker in workers if worker.is_alive())

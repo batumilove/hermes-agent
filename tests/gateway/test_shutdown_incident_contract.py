@@ -48,7 +48,7 @@ def test_active_work_count_includes_detached_delegations(monkeypatch):
     """The maintenance-drain count must own detached/background agent work."""
 
     runner, _adapter = make_restart_runner()
-    monkeypatch.setattr("tools.async_delegation.active_count", lambda: 2)
+    monkeypatch.setattr("agent.subagents.background.active_count", lambda: 2)
 
     assert runner._active_work_count() == 2
 
@@ -63,7 +63,7 @@ async def test_drain_waits_for_detached_delegation_to_settle(monkeypatch):
     def delegation_count():
         observed.set()
         return live["count"]
-    monkeypatch.setattr("tools.async_delegation.active_count", delegation_count)
+    monkeypatch.setattr("agent.subagents.background.active_count", delegation_count)
 
     drain_task = asyncio.create_task(runner._drain_active_agents(0.5))
     await asyncio.wait_for(observed.wait(), timeout=1)
@@ -80,7 +80,7 @@ async def test_drain_times_out_when_only_detached_delegation_remains(monkeypatch
     """Detached work alone keeps the aggregate drain non-quiescent."""
 
     runner, _adapter = make_restart_runner()
-    monkeypatch.setattr("tools.async_delegation.active_count", lambda: 1)
+    monkeypatch.setattr("agent.subagents.background.active_count", lambda: 1)
 
     _snapshot, timed_out = await runner._drain_active_agents(0.02)
 

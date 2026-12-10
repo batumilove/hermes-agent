@@ -59,7 +59,7 @@ class PluginRoleContextMixin:
         ``tools.terminal_tool._create_environment``. Built-in backend names
         and names already claimed by another plugin are rejected.
         """
-        from tools.environments.registry import register_environment_backend
+        from terminal_backends.registry import register_environment_backend
 
         if self._load_abandoned:
             return
@@ -68,7 +68,7 @@ class PluginRoleContextMixin:
             factory,
             containerized=containerized,
         )
-        from tools.environments.registry import unregister_environment_backend
+        from terminal_backends.registry import unregister_environment_backend
         self._track("environment_backend", name, lambda: unregister_environment_backend(name, factory=factory))
         logger.debug(
             "Plugin %s registered environment backend: %s",

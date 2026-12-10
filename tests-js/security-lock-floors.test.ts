@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
+import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 
 interface Lockfile {
@@ -17,8 +18,8 @@ const floors: Record<string, Record<number, string>> = {
 }
 
 const locks = [
-  'package-lock.json',
-  'website/package-lock.json',
+  'pnpm-lock.yaml',
+  'apps/docs/package-lock.json',
   'scripts/whatsapp-bridge/package-lock.json',
   'plugins/platforms/photon/sidecar/package-lock.json',
 ]
@@ -38,15 +39,18 @@ function atLeast(version: string, floor: string): boolean {
 describe('reviewed dependency advisory boundaries', () => {
   for (const path of locks) {
     it(`keeps every ${path} resolution above its fixed boundary`, () => {
-      const lock = JSON.parse(readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')) as Lockfile
+      const contents = readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), 'utf8')
+      const lock = (path.endsWith('.yaml') ? load(contents) : JSON.parse(contents)) as Lockfile
       const vulnerable: string[] = []
 
       for (const [location, metadata] of Object.entries(lock.packages)) {
-        if (!metadata.version) {continue}
-        const name = location.split('node_modules/').at(-1) ?? ''
-        const floor = floors[name]?.[Number(metadata.version.split('.')[0])]
+        const separator = location.lastIndexOf('@')
+        const name = path.endsWith('.yaml') ? location.slice(0, separator) : location.split('node_modules/').at(-1) ?? ''
+        const version = path.endsWith('.yaml') ? location.slice(separator + 1) : metadata.version
+        if (!version) {continue}
+        const floor = floors[name]?.[Number(version.split('.')[0])]
 
-        if (floor && !atLeast(metadata.version, floor)) {vulnerable.push(`${location}@${metadata.version}`)}
+        if (floor && !atLeast(version, floor)) {vulnerable.push(`${location}@${version}`)}
       }
 
       expect(vulnerable).toEqual([])

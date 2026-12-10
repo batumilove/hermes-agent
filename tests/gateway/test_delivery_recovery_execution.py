@@ -10,6 +10,7 @@ from gateway import delivery_recovery_consumer as consumer
 from gateway import delivery_ledger as ledger
 from gateway.config import Platform
 from gateway.post_response import PostResponseWorker
+from persistence_assembly import open_persistence, profile_scope
 
 from tests.gateway.delivery_recovery_fixtures import decide, runner_for, state, until
 
@@ -181,8 +182,8 @@ def test_startup_sweep_and_prune_preserve_crash_fence(case, monkeypatch):
     token = set_hermes_home_override(str(case.db_path.parent))
     try:
         assert ledger.sweep_recoverable(now=10**12) == []
-        with ledger._transaction(db_path=case.db_path) as conn:
-            ledger._prune_unlocked(conn, 10**12)
+        with open_persistence(profile_scope(home=case.db_path.parent)) as store:
+            store.coordination.prune_delivery_obligations(now=10**12)
         assert state(case) == 'abandoned'
         assert case.has_post_response_barrier('route', 'lineage')
         assert recovery.claim_retry(case.db_path, request['request_id']) is None

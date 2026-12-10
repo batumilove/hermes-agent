@@ -189,12 +189,12 @@ def test_release_output_names_the_ci_run_and_the_publish_step():
     assert "Autopublish is on" in automatic
     assert "publish --version" not in automatic
 
-    # --only windows,docker: no tests, no macOS, and a partial desktop set never moves the channel.
-    windows = next_steps({**result, "lanes": lane_set.select(only=["windows", "docker"])})
-    assert "Not built: windows-store, macos-arm64, macos-intel, termux." in windows
-    assert "Not tested: ci, nix, docker-tests, pm-bundle, install-e2e, bootstrap-version, smoke, upgrade" in windows
-    assert "partial desktop release" in windows
-    assert "\033[" not in windows
+    # A supported partial desktop set with no tests never moves the channel.
+    partial = next_steps({**result, "lanes": lane_set.select(only=["macos-arm64", "docker"])})
+    assert "Not built: windows, windows-store, macos-intel, termux." in partial
+    assert "Not tested: ci, nix, docker-tests, pm-bundle, install-e2e, bootstrap-version, smoke, upgrade" in partial
+    assert "partial desktop release" in partial
+    assert "\033[" not in partial
     assert "\033[1mNot tested" in next_steps({**result, "lanes": lane_set.select(without=["ci"])}, bold=True)
     assert "partial desktop release" not in text
 

@@ -13,9 +13,11 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import coalesce_tool_call_id, normalize_provider_tool_call_ids
+from agent.message_sanitization import normalize_provider_tool_call_ids
+from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import validate_tool_calls
+from agent.tool_call_batches import expand_local_tool_batches, prune_native_tool_blocks
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -46,6 +48,36 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _prepare_tool_call_batch(agent: Any, assistant_message: Any) -> None:
+    """Expand local bridge calls and filter native replay sidecars before persistence."""
+    # Normalize only this unpersisted turn. Each local bridge entry must pass
+    # through the same scope, approvals, state and scheduling as a singleton.
+    provider_data = getattr(assistant_message, "provider_data", None)
+    assistant_message.tool_calls = expand_local_tool_batches(assistant_message.tool_calls, provider_data=provider_data)
+
+    # Post-call guardrails. A dropped call gets no result, so it must leave the native
+    # replay sidecars too (before id normalization, while their ids still match).
+    emitted = assistant_message.tool_calls
+    assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
+    if provider_data and len(assistant_message.tool_calls) < len(emitted):
+        prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
+    # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
+    # before it is staged (idempotent for already-normalized ids).
+    normalize_provider_tool_call_ids(assistant_message.tool_calls)
+
+
+def _log_tool_calls(agent: Any, assistant_message: Any) -> None:
+    """Display pending calls before validation, retaining the verbose argument preview."""
+    if not agent.quiet_mode:
+        agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
+
+    if agent.verbose_logging:
+        for tc in assistant_message.tool_calls:
+            raw_args = tc.function.arguments
+            args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
+            logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -68,14 +100,7 @@ def run_tool_round(
             current_turn_user_idx=current_turn_user_idx, result=result,
         )
 
-    if not agent.quiet_mode:
-        agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
-
-    if agent.verbose_logging:
-        for tc in assistant_message.tool_calls:
-            raw_args = tc.function.arguments
-            args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
-            logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
+    _log_tool_calls(agent, assistant_message)
 
     _tvv = validate_tool_calls(
         agent, assistant_message, finish_reason, messages=messages,
@@ -87,19 +112,13 @@ def run_tool_round(
     if _tvv.action == "continue":
         return _verdict("continue")
 
-    # Normalize only this unpersisted turn. Each local bridge entry must pass
-    # through the same scope, approvals, state and scheduling as a singleton.
-    from agent.tool_call_batches import expand_local_tool_batches
-    assistant_message.tool_calls = expand_local_tool_batches(
-        assistant_message.tool_calls, provider_data=getattr(assistant_message, "provider_data", None))
-
-    # Post-call guardrails.
-    assistant_message.tool_calls = agent._deduplicate_tool_calls(
-        agent._cap_delegate_task_calls(assistant_message.tool_calls)
-    )
-    # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
-    # before it is staged (idempotent for already-normalized ids).
-    normalize_provider_tool_call_ids(assistant_message.tool_calls)
+    _prepare_tool_call_batch(agent, assistant_message)
+    taken = {
+        coalesce_tool_call_id(tc)
+        for msg in messages if msg.get("role") == "assistant"
+        for tc in msg.get("tool_calls") or ()
+    }
+    agent._uniquify_tool_call_ids(assistant_message.tool_calls, taken=taken)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
@@ -133,7 +152,7 @@ def run_tool_round(
         _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history)
     except Exception as exc:
         _tool_turn_persisted = False
-        from hermes_state import classify_persistence_error
+        from storage_errors import classify_persistence_error
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning(
             "Incremental tool-call persistence failed before execution "
@@ -297,13 +316,13 @@ def stage_tool_call_message(
                 agent._vprint(f"  ┊ 💬 {clean}")
 
     # Pop thinking-only prefill message(s) before appending (same rationale as the
-    # final-response path). Tool calls after a prefill recovery reset the prefill
-    # counter, so each tool-call success is a fresh start, not a cumulative burn.
+    # final-response path). A landed tool call resets the thinking retry budget even
+    # when recovery used a request-local reminder instead of a legacy prefill row.
     _had_prefill = False
     while messages and isinstance(messages[-1], dict) and messages[-1].get("_thinking_prefill"):
         messages.pop()
         _had_prefill = True
-    if _had_prefill:
+    if _had_prefill or getattr(agent, "_thinking_prefill_retries", 0):
         agent._thinking_prefill_retries = 0
         agent._empty_content_retries = 0
     # Re-arm the post-tool nudge so it can fire on a LATER tool round; a landed tool call

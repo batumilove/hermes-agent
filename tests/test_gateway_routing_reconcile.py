@@ -3,104 +3,108 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 
-from hermes_state import SessionDB
+from persistence_assembly import Persistence, open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 
 
-def _row(db: SessionDB, scope: str, key: str):
-    with db._lock:
-        return db._conn.execute(
+def _row(store: Persistence, scope: str, key: str):
+    with raw_holder(store)._read_ctx() as conn:
+        return conn.execute(
             "SELECT entry_json, updated_at FROM gateway_routing "
             "WHERE scope = ? AND session_key = ?",
             (scope, key),
         ).fetchone()
 
 
+@contextmanager
+def _routing_changes(store):
+    """Observe rows actually mutated by either per-key SQL or a batched UPSERT."""
+    holder = raw_holder(store)
+    changes = []
+    with holder._lock:
+        conn = holder._conn
+        conn.create_function("record_routing_change", 2, lambda action, key: changes.append((action, key)))
+        for action in ("INSERT", "UPDATE", "DELETE"):
+            row = "OLD" if action == "DELETE" else "NEW"
+            conn.execute(
+                f"CREATE TEMP TRIGGER routing_change_{action} AFTER {action} ON main.gateway_routing "
+                f"BEGIN SELECT record_routing_change('{action}', {row}.session_key); END"
+            )
+    try:
+        yield changes
+    finally:
+        with holder._lock:
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                conn.execute(f"DROP TRIGGER routing_change_{action}")
+            conn.create_function("record_routing_change", 2, None)
+
+
 def test_identical_snapshot_performs_no_routing_dml(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    store = open_persistence(profile_scope(home=tmp_path))
     try:
         entries = {
             "route-a": json.dumps({"session_id": "a"}),
             "route-b": json.dumps({"session_id": "b"}),
         }
-        db.replace_gateway_routing_entries(entries, scope="gateway", reason="seed")
+        store.routing.replace_routing_entries(entries, routing_scope="gateway", reason="seed")
 
-        statements = []
-        db._conn.set_trace_callback(statements.append)
-        try:
-            db.replace_gateway_routing_entries(
-                entries, scope="gateway", reason="identical"
+        with _routing_changes(store) as routing_dml:
+            store.routing.replace_routing_entries(
+                entries, routing_scope="gateway", reason="identical"
             )
-        finally:
-            db._conn.set_trace_callback(None)
-
-        routing_dml = [
-            statement
-            for statement in statements
-            if "GATEWAY_ROUTING" in statement.upper()
-            and statement.lstrip().upper().startswith(("DELETE", "INSERT", "UPDATE"))
-        ]
         assert routing_dml == []
     finally:
-        db.close()
+        store.close()
 
 
 def test_snapshot_reconcile_writes_only_changed_keys(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    store = open_persistence(profile_scope(home=tmp_path))
     try:
         before = {
             "unchanged": json.dumps({"session_id": "keep"}),
             "changed": json.dumps({"session_id": "old"}),
             "stale": json.dumps({"session_id": "remove"}),
         }
-        db.replace_gateway_routing_entries(before, scope="gateway", reason="seed")
-        unchanged_timestamp = _row(db, "gateway", "unchanged")["updated_at"]
+        store.routing.replace_routing_entries(before, routing_scope="gateway", reason="seed")
+        unchanged_timestamp = _row(store, "gateway", "unchanged")["updated_at"]
 
-        statements = []
-        db._conn.set_trace_callback(statements.append)
-        try:
+        with _routing_changes(store) as routing_dml:
             after = {
                 "unchanged": before["unchanged"],
                 "changed": json.dumps({"session_id": "new"}),
                 "added": json.dumps({"session_id": "add"}),
             }
-            db.replace_gateway_routing_entries(
-                after, scope="gateway", reason="structural_change"
+            store.routing.replace_routing_entries(
+                after, routing_scope="gateway", reason="structural_change"
             )
-        finally:
-            db._conn.set_trace_callback(None)
 
-        assert db.load_gateway_routing_entries(scope="gateway") == after
-        assert _row(db, "gateway", "unchanged")["updated_at"] == unchanged_timestamp
+        assert store.routing.load_routing_entries(routing_scope="gateway") == after
+        assert _row(store, "gateway", "unchanged")["updated_at"] == unchanged_timestamp
 
-        routing_dml = [
-            statement
-            for statement in statements
-            if "GATEWAY_ROUTING" in statement.upper()
-            and statement.lstrip().upper().startswith(("DELETE", "INSERT", "UPDATE"))
-        ]
-        assert len([s for s in routing_dml if s.lstrip().upper().startswith("DELETE")]) == 1
-        assert len([s for s in routing_dml if s.lstrip().upper().startswith("INSERT")]) == 2
-        assert all("unchanged" not in statement for statement in routing_dml)
+        assert [key for action, key in routing_dml if action == "DELETE"] == ["stale"]
+        assert sorted(key for action, key in routing_dml if action in ("INSERT", "UPDATE")) == ["added", "changed"]
+        assert all(key != "unchanged" for _, key in routing_dml)
     finally:
-        db.close()
+        store.close()
 
 
 def test_empty_snapshot_removes_only_requested_scope(tmp_path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    store = open_persistence(profile_scope(home=tmp_path))
     try:
-        db.replace_gateway_routing_entries(
-            {"route-a": json.dumps({"session_id": "a"})}, scope="gateway-a"
+        store.routing.replace_routing_entries(
+            {"route-a": json.dumps({"session_id": "a"})}, routing_scope="gateway-a"
         )
-        db.replace_gateway_routing_entries(
-            {"route-b": json.dumps({"session_id": "b"})}, scope="gateway-b"
+        store.routing.replace_routing_entries(
+            {"route-b": json.dumps({"session_id": "b"})}, routing_scope="gateway-b"
         )
 
-        db.replace_gateway_routing_entries({}, scope="gateway-a", reason="reset")
+        store.routing.replace_routing_entries({}, routing_scope="gateway-a", reason="reset")
 
-        assert db.load_gateway_routing_entries(scope="gateway-a") == {}
-        assert db.load_gateway_routing_entries(scope="gateway-b") == {
+        assert store.routing.load_routing_entries(routing_scope="gateway-a") == {}
+        assert store.routing.load_routing_entries(routing_scope="gateway-b") == {
             "route-b": json.dumps({"session_id": "b"})
         }
     finally:
-        db.close()
+        store.close()

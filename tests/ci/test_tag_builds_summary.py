@@ -1,49 +1,29 @@
-"""Run the tagged-build summary step against a disposable R2 transport."""
+"""Run the standalone tag diagnostics renderer against a disposable R2 transport."""
 import json
 import shlex
 import sys
 
 import pytest
 
-from scripts.releases import r2
+from scripts.releases import lanes, r2, stable
 from tests.ci.desktop_release_roles import (
-    CANARY_TAG, DOWNLOADABLE_DISPATCHES, admitted, gate, needs_of, selection_gates, tag_summary, termux_builder,
-    updater_publishers,
+    CANARY_TAG, ROOT, gate, load, needs_of, selection_gates, termux_builder,
 )
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_release_tag_admission import _workflow
-from tests.scripts.test_release_r2 import r2_server
+
+pytest_plugins = ("tests.scripts.test_release_r2",)
 
 
 @pytest.mark.parametrize("gh_available", [False, True])
 def test_admitted_failure_publishes_tag_info_without_promoting_channel(tmp_path, r2_server, gh_available):
     jobs = _workflow()["jobs"]
-    table = tag_summary(jobs)
-    job = jobs[table]
     gates = selection_gates(jobs)
-    windows_publisher = updater_publishers(jobs)["win32"]
+    # Archived workflow results still carry the retired publisher's name.
+    windows_publisher = "publish-win32-updater"
     termux = termux_builder(jobs)
-    # This signing-context observer must survive failed needs without admitting
-    # rejected tags, commit builds, dry runs, or stable release phases.
-    tag = DOWNLOADABLE_DISPATCHES["tag"]
-
-    def observes(inputs, **validate):
-        needs = admitted(needs_of(job))
-        needs["validate"]["outputs"]["all-jobs"] = "true"
-        needs["validate"].update(validate)
-        for name in needs:
-            if name != "validate":
-                needs[name]["result"] = "failure"
-        return gate(job["if"], inputs, needs)
-
-    assert observes(tag)
-    assert not observes(tag, result="failure")
-    assert not observes(tag, outputs={"all-jobs": "true", "sha": ""})
-    for rejected in ({"build_commit": "a" * 40}, {"upload_release": False}, {"release-phase": "candidate"},
-                     {"release-phase": "publish"}, {"channel": "preview"}):
-        assert not observes({**tag, **rejected}), rejected
-    render = next(step for step in job["steps"] if step.get("name") == "Render")
-    assert render["env"]["RELEASE_NEEDS"] == "${{ toJSON(needs) }}"
+    # 1011994146 retired direct-tag dispatch admission and the summary job's env wiring;
+    # claim admission and candidate gates now own publication, while this CLI still renders diagnostics.
 
     tag = CANARY_TAG
     run_url = "https://github.example/o/r/actions/runs/12345"
@@ -71,17 +51,18 @@ def test_admitted_failure_publishes_tag_info_without_promoting_channel(tmp_path,
     gh.rename(driver)
     gh.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(driver))} "$@"\n')
     gh.chmod(0o755)
-    needs = {name: {"result": "success"} for name in job["needs"]}
+    needs = {name: {"result": "success"} for name in ["validate", *gates.values(), termux, windows_publisher]}
     for name in [*gates.values(), termux]:
         needs[name]["result"] = "failure"
     needs[windows_publisher]["result"] = "skipped"
-    result = shell_step(tmp_path, r2_server, table, "Render", {
+    result = shell_step(tmp_path, r2_server, None, None, {
         "HERMES_PAYLOAD_TAG": tag, "GITHUB_REPOSITORY": "o/r",
         "RUN_URL": run_url,
         "RELEASE_NEEDS": json.dumps(needs), "CLOUDFLARE_R2_PUBLIC_URL": base,
         "CLOUDFLARE_R2_ACCOUNT_ID": "loopback", "CLOUDFLARE_R2_ACCESS_KEY_ID": "test-inert",
         "CLOUDFLARE_R2_SECRET_ACCESS_KEY": "test-inert", "CLOUDFLARE_R2_BUCKET": "hermes-releases",
-    })
+    }, script='python3 scripts/render-builds-table.py '
+              '--tag "$HERMES_PAYLOAD_TAG" --repo "$GITHUB_REPOSITORY" --run-url "$RUN_URL"')
     assert (result.returncode == 0) is gh_available, result.stdout + result.stderr
     key = f"releases/tag/{tag}/index.html"
     assert key in r2_server.store, result.stdout + result.stderr
@@ -95,17 +76,30 @@ def test_admitted_failure_publishes_tag_info_without_promoting_channel(tmp_path,
         if info["result"] != "success" and not any(marker in name for marker in ("win32", "termux")):
             assert f'<td>{name} ({info["result"]})</td><td><a href="{run_url}">View build run</a>' in page
     assert base not in page
-    assert render["env"]["RUN_URL"] == "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
     assert r2.public_url_for(base, key) in result.stdout
     assert r2_server.store[channel_key][0] == previous
     assert set(r2_server.store) == {channel_key, key}
 
-    # publish-canary depends on this job's success; rendering diagnostics must
-    # not turn a failed macOS prerequisite into permission to publish a draft.
-    needs = {name: {"result": "success"} for name in job["needs"]}
+    # The current candidate gate must still refuse a failed or skipped macOS prerequisite,
+    # regardless of whether diagnostics rendered successfully.
+    stable_jobs = load(ROOT / ".github/workflows/stable-release.yml")["jobs"]
+    candidate = stable_jobs["candidate-manifest"]
+    assert candidate["env"]["RELEASE_NEEDS"] == "${{ toJSON(needs) }}"
+    required = needs_of(candidate)
+    needs = {name: {"result": result} for name, result in stable.gate_expectations(required, lanes.DEFAULT).items()}
+    publisher = stable_jobs["publish-canary"]
+    publication_needs = {name: {"result": "success", "outputs": {}} for name in needs_of(publisher)}
+    publication_needs["admit"]["outputs"] = {
+        "jobs": json.dumps({"publish-canary": True}), "require-green": "false",
+    }
     for state in ("failure", "skipped", "success"):
-        needs[gates["darwin-arm64"]]["result"] = state
-        checked = shell_step(tmp_path, r2_server, table, "Preserve release success gate", {
-            "RELEASE_NEEDS": json.dumps(needs),
-        })
-        assert (checked.returncode == 0) is (state == "success"), checked.stdout + checked.stderr
+        needs["candidates-darwin-arm64"]["result"] = state
+        if state == "success":
+            stable.require_gate(needs, required, lanes=lanes.DEFAULT)
+        else:
+            with pytest.raises(ValueError, match=f"candidates-darwin-arm64={state}"):
+                stable.require_gate(needs, required, lanes=lanes.DEFAULT)
+        publication_needs["candidate-manifest"]["result"] = state
+        assert gate(publisher["if"], {}, publication_needs) is (state == "success")
+    publication_needs["admit"]["outputs"]["jobs"] = json.dumps({"publish-canary": False})
+    assert not gate(publisher["if"], {}, publication_needs)

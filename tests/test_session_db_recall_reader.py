@@ -2,12 +2,17 @@
 
 import threading
 
-from hermes_state import SessionDB
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence.conversation.usage import TokenCounts, UsageDelta
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 
 
 def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
     """A paused FTS read must not hold the writer connection's Python lock."""
-    db = SessionDB(tmp_path / "state.db")
+    store = open_persistence(profile_scope(home=tmp_path))
+    holder = raw_holder(store)
     release_search = threading.Event()
     search_started = threading.Event()
     writer_done = threading.Event()
@@ -16,21 +21,20 @@ def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
     writer_errors = []
 
     try:
-        db.create_session("recall-session", source="cli", model="test")
+        store.sessions.create(NewSession(session_id="recall-session", source="cli", model="test"))
         for index in range(200):
-            db.append_message(
+            store.messages.append(
                 "recall-session",
-                role="user",
-                content=f"dedicated recall reader marker {index}",
+                NewMessage(role="user", content=f"dedicated recall reader marker {index}"),
             )
 
         # The production runtime uses the split reader when WAL is available.
         # Force that capability here because the test runner may deliberately
         # downgrade vulnerable system SQLite builds to DELETE journaling.
-        with db._lock:
-            assert db._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
-            db._wal_active = True
-        assert db.search_messages('"dedicated recall reader"', limit=5)
+        with holder._lock:
+            assert holder._conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+            holder._wal_active = True
+        assert store.search.search_messages('"dedicated recall reader"', limit=5)
 
         def pause_search() -> int:
             search_started.set()
@@ -42,7 +46,7 @@ def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
                 # Borrow through the bounded pool contract.  Calling
                 # _get_read_conn() directly no longer reserves that connection
                 # for the current thread; _read_ctx() owns checkout and return.
-                with db._read_ctx() as conn:
+                with holder._read_ctx() as conn:
                     assert conn is not None
                     conn.set_progress_handler(pause_search, 1)
                     try:
@@ -60,9 +64,10 @@ def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
 
         def run_writer() -> None:
             try:
-                db.update_token_counts(
-                    "recall-session", input_tokens=1, output_tokens=1
+                store.usage.queue_usage(
+                    "recall-session", UsageDelta(tokens=TokenCounts(input_tokens=1, output_tokens=1))
                 )
+                assert store.usage.flush_usage(timeout=2)
             except BaseException as exc:  # surfaced in the main test thread
                 writer_errors.append(exc)
             finally:
@@ -78,6 +83,8 @@ def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
             "writer was convoyed behind the paused recall query"
         )
         assert writer_errors == []
+        session = store.sessions.get("recall-session")
+        assert (session.input_tokens, session.output_tokens) == (1, 1)
 
         release_search.set()
         search_thread.join(timeout=5)
@@ -88,4 +95,4 @@ def test_session_search_dedicated_reader_does_not_convoy_writer(tmp_path):
         assert search_rows
     finally:
         release_search.set()
-        db.close()
+        store.close()

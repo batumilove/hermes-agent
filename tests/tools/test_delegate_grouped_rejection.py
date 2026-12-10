@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from tools import delegate_tool_dispatch as dd
-from tools import delegation_live_log as live
+from agent.subagents import batch as dd
+from agent.subagents import live_log as live
 from hermes_cli.observability import shared_metrics_loop as metrics
 
 
