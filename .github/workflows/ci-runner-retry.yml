@@ -1,19 +1,22 @@
 name: CI runner retry
 
-# Re-run a CI run whose only failures are macOS jobs that GitHub never gave a
-# hosted arm64 runner ("The job was not acquired by Runner of type hosted even
-# after multiple attempts"). On 2026-12-08/09 that cancellation failed the
-# required "All required checks pass" check on every pull request for hours,
-# and each blocked merge waited for a person to press "re-run failed jobs".
+# Re-run a CI run whose only failures are infrastructure cancellations. On
+# 2026-12-08/09 GitHub's hosted runners were degraded in two ways: macOS-only jobs
+# were never assigned a hosted arm64 runner ("The job was not acquired by Runner of
+# type hosted even after multiple attempts"), and jobs on ordinary runners sat in
+# their checkout step until the job time limit cancelled them ("The job has
+# exceeded the maximum execution time"). Either cancellation failed the required
+# "All required checks pass" check, and each blocked merge waited for a person to
+# press "re-run failed jobs".
 #
 # ``workflow_run`` fires here once the CI run has completed, so ``gh run rerun``
 # is accepted. It always reads the script from the default branch, never from
 # the pull request head. It makes a write token safe here.
 #
-# The decision is scripts/ci/ci_runner_retry.py: only the exact starvation
-# signature is retried, a run a newer CI run has superseded is left alone, and
-# ``run_attempt < 4`` bounds the retries. A real test, lint or build failure
-# is never retried.
+# The decision is scripts/ci/ci_runner_retry.py: only those two signatures are
+# retried, a run a newer CI run has superseded is left alone, and
+# ``run_attempt < 4`` bounds the retries. A real test, lint or build failure, and
+# a cancellation for any other reason, are never retried.
 
 on:
   workflow_run:
@@ -32,7 +35,7 @@ concurrency:
 
 jobs:
   retry:
-    name: Re-run runner-starved macOS jobs
+    name: Re-run infrastructure-cancelled jobs
     # ``cancelled`` means a newer push superseded the run; that run retries itself.
     if: >-
       github.event.workflow_run.conclusion == 'failure' &&
@@ -46,7 +49,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Re-run failed jobs when only runner-starved macOS jobs failed
+      - name: Re-run failed jobs when only infrastructure cancellations failed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The CI run to inspect — not this run (GITHUB_RUN_ID is this run).
