@@ -2,9 +2,14 @@
 
 import json
 import os
+from types import SimpleNamespace
+
+import pytest
 from pathlib import Path
 
-from tools.live_state_db_guard import check_live_state_db_command, gateway_is_live
+from tools.live_state_db_guard import (
+    _docker_live_state_db_aliases, check_live_state_db_command, gateway_is_live,
+)
 
 
 def _check(command: str, tmp_path: Path, *, live: bool = True):
@@ -331,24 +336,25 @@ def test_gateway_liveness_probe_error_fails_closed(tmp_path, monkeypatch):
 
 
 def test_gateway_process_fails_closed_when_state_file_is_unreadable(tmp_path, monkeypatch):
-    from tools import process_registry
+    from gateway import systemd_scope
 
     home = tmp_path / ".hermes"
     home.mkdir()
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
 
     assert gateway_is_live(home) is True
 
 
 def test_terminal_tool_blocks_actual_live_target_even_with_force(tmp_path, monkeypatch):
     from tools import terminal_tool
-    from tools import process_registry
+    from gateway import systemd_scope
 
     home = tmp_path / ".hermes"
     home.mkdir()
     (home / "state.db").touch()
-    stat_text = Path(f"/proc/{os.getpid()}/stat").read_text(encoding="utf-8")
-    start_ticks = int(stat_text[stat_text.rfind(")") + 2 :].split()[19])
+    from gateway.status import get_process_start_time
+
+    start_ticks = get_process_start_time(os.getpid())
     (home / "gateway_state.json").write_text(
         json.dumps(
             {
@@ -362,7 +368,7 @@ def test_terminal_tool_blocks_actual_live_target_even_with_force(tmp_path, monke
         encoding="utf-8",
     )
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
 
     result = json.loads(
         terminal_tool.terminal_tool(
@@ -374,3 +380,57 @@ def test_terminal_tool_blocks_actual_live_target_even_with_force(tmp_path, monke
     assert result["status"] == "blocked"
     assert result["exit_code"] == 1
     assert "hermes state-db query" in result["error"]
+
+
+def test_docker_live_state_db_aliases_translate_configured_bind_mount(tmp_path):
+    profile_home = tmp_path / "profile"
+    target = profile_home / "state.db"
+    config = {
+        "env_type": "docker",
+        "docker_volumes": [f"{profile_home}:/db:ro"],
+    }
+
+    assert _docker_live_state_db_aliases(
+        config, target=target, host_cwd=None
+    ) == ("/db/state.db",)
+
+
+def test_docker_live_state_db_aliases_translate_automatic_workspace_mount(tmp_path):
+    target = tmp_path / ".hermes" / "state.db"
+    config = {
+        "env_type": "docker",
+        "host_cwd": str(tmp_path),
+        "docker_mount_cwd_to_workspace": True,
+    }
+
+    assert _docker_live_state_db_aliases(
+        config, target=target, host_cwd=str(tmp_path)
+    ) == ("/workspace/.hermes/state.db",)
+
+
+def test_terminal_pre_exec_forwards_docker_host_mount_to_live_db_guard(tmp_path, monkeypatch):
+    from tools import live_state_db_guard, terminal_tool
+
+    home = tmp_path / "profile"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(terminal_tool, "gateway_lifecycle_block", lambda **_kwargs: None)
+    monkeypatch.setattr(terminal_tool, "_get_env_config", lambda: {
+        "env_type": "docker", "docker_volumes": [f"{home}:/db:ro"],
+    })
+    seen = {}
+
+    def check(command, **kwargs):
+        seen.update(command=command, **kwargs)
+        return True, "live state.db block"
+
+    monkeypatch.setattr(live_state_db_guard, "check_live_state_db_command", check)
+    with pytest.raises(terminal_tool._Rejected) as refused:
+        terminal_tool._pre_exec_block(
+            "sqlite3 /db/state.db", env=SimpleNamespace(), env_type="docker",
+            cwd="/workspace", workdir=None, session_key="guard-test",
+        )
+    assert seen == {
+        "command": "sqlite3 /db/state.db", "env_type": "docker", "cwd": "/workspace",
+        "has_host_access": True, "target_aliases": ("/db/state.db",),
+    }
+    assert json.loads(refused.value.result_json)["status"] == "blocked"

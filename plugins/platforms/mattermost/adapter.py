@@ -16,6 +16,8 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from time import monotonic
+from urllib.parse import quote as _quote
 from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -79,9 +81,12 @@ def _route_mentions(text: str, username: str, user_id: str) -> tuple[bool, bool,
     return own, fleet, text
 
 
-
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
+_USER_BOT_CACHE_TTL = 60.0  # Mattermost admins can convert accounts in place.
+_USER_BOT_LOOKUP_TIMEOUT = 1.0  # The WebSocket processes inbound events serially.
+_USER_BOT_FAILURE_TTL = 10.0
+_USER_BOT_CACHE_SIZE = 4096
 _POST_WITH_FILE_ERROR = "Failed to post with file"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
@@ -160,17 +165,33 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
         # Reply mode: "thread" to nest replies, "off" for flat messages.
         self._reply_mode: str = (
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
+        self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
-        """Whether an inbound Mattermost sender is an explicitly configured peer bot.
-
-        Mattermost's posted WebSocket event contains only a sender ID, not a bot flag.  Keep the
-        classification opt-in: an unknown account stays a human rather than silently changing its
-        authorization or delivery behavior. ``bot_users`` in config.yaml is read by the base
-        ``build_source``; ``MATTERMOST_BOT_USERS`` is its env spelling.
-        """
+        """Whether the operator marked this sender as a bot via MATTERMOST_BOT_USERS."""
         return str(user_id) in _channel_id_set(_get_scoped_secret("MATTERMOST_BOT_USERS", ""))
+
+    async def _sender_is_bot(self, user_id: str) -> bool:
+        """Use Mattermost account identity, not properties of individual posts."""
+        if not isinstance(user_id, str) or not user_id or self._session is None:
+            return False
+        cached = self._user_is_bot_cache.get(user_id)
+        if cached is not None and monotonic() < cached[0]:
+            return cached[1]
+        try:
+            async with asyncio.timeout(_USER_BOT_LOOKUP_TIMEOUT):
+                user = await self._api_get(f"users/{_quote(user_id, safe='')}")
+        except (TimeoutError, ValueError):
+            # The REST helper already handles HTTP and aiohttp client errors.
+            user = None
+        is_bot = user.get("is_bot", False) if isinstance(user, dict) and user.get("id") == user_id else None
+        # Remember failures briefly so a bad account response does not delay every subsequent post.
+        ttl = _USER_BOT_CACHE_TTL if isinstance(is_bot, bool) else _USER_BOT_FAILURE_TTL
+        if user_id not in self._user_is_bot_cache and len(self._user_is_bot_cache) >= _USER_BOT_CACHE_SIZE:
+            self._user_is_bot_cache.pop(next(iter(self._user_is_bot_cache)))
+        self._user_is_bot_cache[user_id] = (monotonic() + ttl, is_bot is True)
+        return is_bot is True
 
     # --- HTTP helpers ---
 
@@ -207,7 +228,7 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                     return result if isinstance(result, dict) else {}
                 if resp.status >= 400:
                     body = await resp.text()
-                    logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])
+                    logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                     return ApiFailure(resp.status, body, resp.headers.get("Retry-After"))
                 return await resp.json()
         except (aiohttp.ClientError, TimeoutError) as exc:
@@ -267,7 +288,7 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                                       timeout=aiohttp.ClientTimeout(total=60)) as resp:
             if resp.status >= 400:
                 body = await resp.text()
-                logger.error("MM file upload → %s: %s", resp.status, body[:200])
+                logger.error("MM file upload → %s: %s", resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                 return None
             infos = (await resp.json()).get("file_infos", [])
             return infos[0]["id"] if infos else None
@@ -389,10 +410,14 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
     async def _send_url_as_file(self, chat_id: str, url: str, caption: Optional[str], reply_to: Optional[str],
                                 kind: str = "file", metadata: _Metadata = None) -> SendResult:
         """Download a URL and upload it as a file attachment (text fallback with the URL on failure)."""
-        from tools.url_safety import is_safe_url
+        from gateway.platforms.base import read_httpx_body_with_limit
+        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
+        from utils.url_safety import is_safe_url
 
-        async def fallback() -> SendResult:
-            return await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+        async def fallback() -> SendResult:  # the URL as text is not the media (#160210)
+            sent = await self.send(chat_id, f"{caption or ''}\n{url}".strip(), reply_to, metadata=metadata)
+            sent.link_fallback = True
+            return sent
 
         if not is_safe_url(url):
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
@@ -400,20 +425,28 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
         import aiohttp
         for attempt in range(3):  # retry 5xx/429 and network errors twice with linear backoff
             try:
-                async with self._session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                async with ssrf_checked_aiohttp_get(self._session, url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                     if (resp.status >= 500 or resp.status == 429) and attempt < 2:
                         logger.debug("Mattermost download retry %d/2 for %s (status %d)",
                                      attempt + 1, url[:80], resp.status)
                     elif resp.status >= 400:
-                        return await fallback()
-                    else:
-                        file_data, ct = await resp.read(), resp.content_type or "application/octet-stream"
+                        file_data = None  # fall back outside the download's timeout scope
                         break
+                    else:
+                        file_data = await read_httpx_body_with_limit(
+                            resp, media_type="image", body=resp.content.iter_chunked(65536))
+                        ct = resp.content_type or "application/octet-stream"
+                        break
+            except ValueError as exc:  # over the media cap or an SSRF-blocked redirect hop; a retry would repeat it
+                logger.warning("Mattermost: refusing %s: %s", url[:80], exc)
+                return await fallback()
             except (TimeoutError, aiohttp.ClientError) as exc:
                 if attempt == 2:
                     logger.warning("Mattermost: failed to download %s after %d attempts: %s", url, attempt + 1, exc)
                     return await fallback()
             await asyncio.sleep(1.5 * (attempt + 1))
+        if file_data is None:
+            return await fallback()
         file_id = await self._upload_file(chat_id, file_data, _url_filename(url, f"{kind}.png"), ct)
         return await self._post_with_file(chat_id, file_id, caption, reply_to, metadata) if file_id else await fallback()
 
@@ -442,16 +475,20 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                 logger.warning("Mattermost: skipping missing image %s", local_path)
                 return None
             return p.read_bytes(), p.name, mimetypes.guess_type(p.name)[0] or "image/png"
-        from tools.url_safety import is_safe_url
+        from gateway.platforms.base import read_httpx_body_with_limit
+        from gateway.platforms.helpers import ssrf_checked_aiohttp_get
+        from utils.url_safety import is_safe_url
         if not is_safe_url(image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:
-            async with self._session.get(image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            async with ssrf_checked_aiohttp_get(self._session, image_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
                 if resp.status >= 400:
                     logger.warning("Mattermost: failed to download image (HTTP %d): %s", resp.status, image_url[:80])
                     return None
-                file_data, ct = await resp.read(), resp.content_type or "image/png"
+                file_data = await read_httpx_body_with_limit(
+                    resp, media_type="image", body=resp.content.iter_chunked(65536))
+                ct = resp.content_type or "image/png"
         except Exception as dl_err:
             logger.warning("Mattermost: download failed for %s: %s", image_url[:80], dl_err)
             return None
@@ -468,12 +505,18 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
-            file_ids, caption_parts = [], []
+            file_ids, caption_parts, retry = [], [], list(chunk)  # retry: refused links already went out
             try:
                 for image_url, alt_text in chunk:
+                    loaded = await self._load_batch_image(image_url, len(file_ids))
+                    if loaded is None and not image_url.startswith("file://"):
+                        # Refused/failed remote image already left the reply text: keep the link.
+                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                        metadata=metadata)
+                        retry.remove((image_url, alt_text))
+                        continue
                     if alt_text:
                         caption_parts.append(alt_text)
-                    loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is not None and (fid := await self._upload_file(chat_id, *loaded)):
                         file_ids.append(fid)
                 if not file_ids:
@@ -485,12 +528,12 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                     delivered = True
                 else:
                     logger.warning("Mattermost: multi-image post failed, falling back")
-                    fallback = await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
+                    fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                     delivered = delivered or fallback.success
             except Exception as e:
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
                                chunk_idx + 1, len(chunks), e, exc_info=True)
-                fallback = await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
+                fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                 delivered = delivered or fallback.success
         return SendResult(success=delivered, error=None if delivered else "all images failed to send")
 
@@ -584,6 +627,7 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
             cache_audio_from_bytes_async,
             cache_document_from_bytes_async,
             cache_image_from_bytes_async,
+            read_httpx_body_with_limit,
         )
         media_urls, media_types = [], []
         cache_fns = {"image/": cache_image_from_bytes_async, "audio/": cache_audio_from_bytes_async}
@@ -598,7 +642,8 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                     if resp.status >= 400:
                         logger.warning("Mattermost: failed to download file %s: HTTP %s", fid, resp.status)
                         continue
-                    file_data = await resp.read()
+                    file_data = await read_httpx_body_with_limit(
+                        resp, media_type="attachment", body=resp.content.iter_chunked(65536))
                     prefix = next((p for p in cache_fns if mime.startswith(p)), None)
                     if prefix:
                         media_urls.append(
@@ -634,7 +679,29 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
             thread_id = post_id
         if message_text[:1].isspace() and message_text.lstrip().startswith("/"):
             message_text = message_text.lstrip()
-        media_urls, media_types = await self._download_attachments(post.get("file_ids") or [])
+        chat_type = _CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel")
+        source = self.build_source(
+            chat_id=channel_id, chat_type=chat_type,
+            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
+            thread_id=thread_id, message_id=post_id,
+            is_bot=self._is_configured_bot_user(sender_id))
+        mode = _extra_or_secret(self.config.extra, "allow_bots", "MATTERMOST_ALLOW_BOTS", "none")
+        # A post hint may request verification; it never establishes account identity.
+        props = post.get("props")
+        bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
+        bot_admission = str(mode).strip().lower() in {"all", "mentions"}
+        if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
+            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            if (admitted and bot_hint) or (not admitted and bot_admission):
+                source.is_bot = await self._sender_is_bot(sender_id)
+        # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit
+        # True permits it. The post still dispatches so the runner applies denial/pairing.
+        file_ids = post.get("file_ids") or []
+        if file_ids and self._is_sender_authorized(sender_id, chat_type, channel_id, is_bot=source.is_bot,
+                                                   thread_id=thread_id) is True:
+            media_urls, media_types = await self._download_attachments(file_ids)
+        else:
+            media_urls, media_types = [], []
         if message_text.startswith("/"):
             msg_type = MessageType.COMMAND
         elif media_types:
@@ -642,13 +709,6 @@ class MattermostAdapter(MattermostReplyContextMixin, BasePlatformAdapter):
                             MessageType.DOCUMENT)
         else:
             msg_type = MessageType.TEXT
-        source = self.build_source(
-            chat_id=channel_id, chat_type=_CHANNEL_TYPE_MAP.get(data.get("channel_type", "O"), "channel"),
-            user_id=sender_id, user_name=data.get("sender_name", "").lstrip("@") or sender_id,
-            thread_id=thread_id, message_id=post_id,
-            # A bot account's post carries props.from_bot (a string "true" on the wire).
-            is_bot=str((post.get("props") or {}).get("from_bot", "")).lower() == "true"
-            or self._is_configured_bot_user(sender_id))
         from gateway.platforms.base import resolve_channel_prompt
         message_event = MessageEvent(
             text=message_text, message_type=msg_type, source=source, raw_message=post, message_id=post_id,
@@ -678,10 +738,10 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
         return send_error("Mattermost standalone send: MATTERMOST_URL and MATTERMOST_TOKEN must both be set")
     upload_headers = {"Authorization": f"Bearer {token}"}
     headers = {**upload_headers, "Content-Type": "application/json"}
-    try:
-        # One ClientSession (with proxy) covers the optional uploads + final post.
-        from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
-        _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(resolve_proxy_url(platform_env_var="MATTERMOST_PROXY"))
+    from gateway.platforms.base import describe_proxy_error, resolve_proxy_url, proxy_kwargs_for_aiohttp
+    proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
+    try:  # one ClientSession (with proxy) covers the optional uploads + final post
+        _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), **_sess_kw) as session:
             file_ids: list[str] = []
             for media in media_files or []:
@@ -710,10 +770,10 @@ async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Op
                     return send_error(f"Mattermost API error ({resp.status}): {body[:400]}")
                 data = await resp.json()
             return {"success": True, "platform": "mattermost", "chat_id": chat_id, "message_id": data.get("id")}
-    except aiohttp.ClientError as exc:
-        return send_error(f"Mattermost send failed (network): {exc}")
+    except aiohttp.ClientError as exc:  # the text may echo the proxy URL: it reaches the model
+        return send_error(f"Mattermost send failed (network): {describe_proxy_error(exc, proxy) or exc}")
     except Exception as exc:
-        return send_error(f"Mattermost send failed: {exc}")
+        return send_error(f"Mattermost send failed: {describe_proxy_error(exc, proxy) or exc}")
 
 
 # --- Interactive setup wizard ---
@@ -759,8 +819,8 @@ def interactive_setup() -> None:
     print()
     info("📬 Home Channel: where Hermes delivers cron job results and notifications.",
          "   To get a channel ID: click channel name → View Info → copy the ID",
-         "   You can also set this later by typing /set-home in a Mattermost channel.")
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+         "   You can also set this later by typing /sethome in a Mattermost channel.")
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("MATTERMOST_HOME_CHANNEL", home_channel)
     elif remove_env_value("MATTERMOST_HOME_CHANNEL"):

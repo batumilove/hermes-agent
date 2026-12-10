@@ -1,18 +1,24 @@
 """Telegram ordered recovery lanes and teardown-owned inbound flushes."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+
 import logging
 logger = logging.getLogger("gateway.run")
 import asyncio
 from gateway.platforms.base import MessageEvent
 
 class TelegramTextRecoveryMixin:
-    def _text_batch_key(self, event: MessageEvent) -> str:
+    def _text_batch_key(self: TelegramAdapter, event: MessageEvent) -> str:
         """Session-scoped key for an event whose topic was recovered off-loop."""
         return super()._text_batch_key(event)
 
 
-    def _text_recovery_lane_key(self, event: MessageEvent) -> str:
+    def _text_recovery_lane_key(self: TelegramAdapter, event: MessageEvent) -> str:
         """Return the stable pre-recovery session lane for a text event."""
         from gateway.session import build_session_key
 
@@ -28,7 +34,7 @@ class TelegramTextRecoveryMixin:
         )
 
 
-    async def _acquire_text_recovery_lane(self, lane_key: str) -> asyncio.Lock:
+    async def _acquire_text_recovery_lane(self: TelegramAdapter, lane_key: str) -> asyncio.Lock:
         """Acquire a raw-lane lock and account for cancellable waiters."""
         registry = self._text_recovery_lane_locks
         entry = registry.get(lane_key)
@@ -54,7 +60,7 @@ class TelegramTextRecoveryMixin:
 
 
     def _release_text_recovery_lane(
-        self, lane_key: str, lock: asyncio.Lock
+        self: TelegramAdapter, lane_key: str, lock: asyncio.Lock
     ) -> None:
         """Release a lane and remove its registry entry when it becomes idle."""
         lock.release()
@@ -68,7 +74,7 @@ class TelegramTextRecoveryMixin:
             self._text_recovery_lane_locks.pop(lane_key, None)
 
 
-    async def _recover_and_enqueue_text_event(self, event: MessageEvent) -> None:
+    async def _recover_and_enqueue_text_event(self: TelegramAdapter, event: MessageEvent) -> None:
         """Recover and enqueue fairly while owning off-loop work to completion."""
         if self._should_drop_delayed_delivery():
             return
@@ -121,7 +127,7 @@ class TelegramTextRecoveryMixin:
                 self._text_recovery_tasks.discard(owner)
 
 
-    def _enqueue_text_event(self, event: MessageEvent) -> None:
+    def _enqueue_text_event(self: TelegramAdapter, event: MessageEvent) -> None:
         """Buffer a text chunk, or hold it while delayed delivery must be dropped."""
         if self._should_drop_delayed_delivery():
             self._hold_inbound_event(event, where="text-enqueue")
@@ -130,7 +136,7 @@ class TelegramTextRecoveryMixin:
         self._accept_update()
 
 
-    async def _flush_buffered(self, pending: dict, tasks: dict, key: str, delay: float, where: str, log_fn=None) -> None:
+    async def _flush_buffered(self: TelegramAdapter, pending: dict, tasks: dict, key: str, delay: float, where: str, log_fn=None) -> None:
         """Shared delayed-flush body: sleep, pop, hold if teardown started, else dispatch. A cancel after
         the pop but before durable dispatch re-holds the event (never lose it)."""
         current_task = asyncio.current_task()
@@ -162,11 +168,11 @@ class TelegramTextRecoveryMixin:
                 tasks.pop(key, None)
 
 
-    async def _build_triggered_event(self, msg, update, msg_type) -> MessageEvent:
+    async def _build_triggered_event(self: TelegramAdapter, msg, update, msg_type) -> MessageEvent:
         """Event for an addressed text/command: trigger text cleaned (sole addressee only), replied-to
         media cached, attribution applied."""
         from plugins.platforms.telegram.telegram_context import group_trigger_text
         event = self._build_message_event(msg, msg_type, update_id=update.update_id)
-        event.text = group_trigger_text(self, msg, event.text)
+        event.text = group_trigger_text(self, msg, event.text) or ""
         await self._cache_replied_media(msg, event)
         return self._apply_telegram_group_observe_attribution(event)

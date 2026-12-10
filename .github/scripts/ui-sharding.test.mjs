@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 test('locked Vitest executes each selected prefix sibling exactly once', async () => {
   const { exactUiFilters, parseUiInventory, validatePartitions } = await load()
-  const vitest = fileURLToPath(new URL('../../node_modules/vitest/vitest.mjs', import.meta.url))
+  const vitest = fileURLToPath(new URL('../../apps/desktop/node_modules/vitest/vitest.mjs', import.meta.url))
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-sharding-'))
   try {
     fs.writeFileSync(path.join(cwd, 'vitest.config.mjs'), 'export default {server:{host:"127.0.0.1"},test:{projects:[{server:{host:"127.0.0.1"},test:{name:"ui",include:["**/*.test.{ts,tsx}"]}}]}}')

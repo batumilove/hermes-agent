@@ -3,7 +3,7 @@
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -62,11 +62,14 @@ async def test_shutdown_counts_detached_cache_before_cleanup_and_ignores_observe
         _lifecycle_counters=counters, _finalize_shutdown_agents=AsyncMock(return_value=True),
         _await_shutdown_phase=await_phase, _cleanup_agent_resources_off_loop=cleanup,
         _shutdown_remaining=lambda deadline: max(0, deadline - time.monotonic()),
+        _running_agent_ids=lambda: set(),
+        _retain_failed_evicted_agent_cleanup=Mock(),
+        _complete_evicted_agent_cleanup=Mock(),
         adapters={}, _profile_adapters={},
     )
     ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0)
     ctx.started_at = time.monotonic()
-    ctx.active_agents = []
+    ctx.active_agents = {}
     ctx.cleanup_deadline = time.monotonic() + 10
     ctx.teardown_deadline = ctx.cleanup_deadline
     await GatewayShutdownMixin._stop_finalize_agents_and_adapters(runner, ctx)

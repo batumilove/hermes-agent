@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from plugins.platforms.buzz.adapter import BuzzAdapter
 
 logger = logging.getLogger("plugins.platforms.buzz.adapter")
 
@@ -16,7 +19,7 @@ logger = logging.getLogger("plugins.platforms.buzz.adapter")
 class BuzzConversationMixin:
     """Use relay metadata without weakening private sender authorization."""
 
-    async def list_channels(self) -> Optional[list[dict[str, str]]]:
+    async def list_channels(self: BuzzAdapter) -> Optional[list[dict[str, str]]]:
         """Expose relay-discovered conversations to Hermes' channel directory."""
         if not self._channel_names:
             return None
@@ -29,14 +32,14 @@ class BuzzConversationMixin:
             for channel_id, name in self._channel_names.items()
         ]
 
-    def _may_reclassify_as_dm(self, channel_id: str) -> bool:
+    def _may_reclassify_as_dm(self: BuzzAdapter, channel_id: str) -> bool:
         """True when metadata does not rule out a DM (name "DM", empty description); missing metadata fails closed."""
         meta = self._channel_meta.get(channel_id)
         if meta is None:
             return False
         return str(meta.get("name") or "").strip() == "DM" and not str(meta.get("description") or "").strip()
 
-    def _is_direct_message_event(self, channel_id: str, event: dict) -> bool:
+    def _is_direct_message_event(self: BuzzAdapter, channel_id: str, event: dict) -> bool:
         """True when ``event`` is safely attributable to a DM conversation.
 
         Prefer the structural p-tag used by most hosted relays. Some relays
@@ -73,7 +76,7 @@ class BuzzConversationMixin:
             for tag in tags
         )
 
-    def _maybe_latch_dm(self, channel_id: str, state: dict, event: dict) -> None:
+    def _maybe_latch_dm(self: BuzzAdapter, channel_id: str, state: dict, event: dict) -> None:
         """Latch a group conversation to "dm" once a direct message is seen; it sticks."""
         if state["chat_type"] == "dm" or not self._is_direct_message_event(channel_id, event):
             return
@@ -81,7 +84,7 @@ class BuzzConversationMixin:
         self._channel_names.setdefault(channel_id, "DM")
         logger.info("Buzz: conversation %s reclassified as DM", channel_id)
 
-    def _is_mentioned(self, content: str) -> bool:
+    def _is_mentioned(self: BuzzAdapter, content: str) -> bool:
         """True when text explicitly addresses this agent (npub, hex, or @name)."""
         lowered = content.lower()
         patterns = []
@@ -93,12 +96,12 @@ class BuzzConversationMixin:
             patterns.append(rf"(?<![\w@])@{re.escape(self._display_name.lower())}" + r"(?=$|[\s,;.!?:)\]}])")
         return any(re.search(p, lowered) for p in patterns)
 
-    def _is_addressed(self, event: dict) -> bool:
+    def _is_addressed(self: BuzzAdapter, event: dict) -> bool:
         """True when a group event carries an explicit text or p-tag address."""
         content = event.get("content")
         return isinstance(content, str) and (self._is_mentioned(content) or self._p_tagged_to_self(event))
 
-    def _strip_mention(self, content: str) -> str:
+    def _strip_mention(self: BuzzAdapter, content: str) -> str:
         """Strip a LEADING @mention of this agent so ``is_command()`` sees "/whoami"; mid-sentence mentions stay."""
         text = content.strip()
         # Display names require '@'; npub/hex identities are unambiguous without it.

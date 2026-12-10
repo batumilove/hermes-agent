@@ -15,13 +15,14 @@ from scripts.fork_check_base import verify_canonical_promotion
 def verify_import(repo: Path, head: str, comparison: str, official_tip: str, *,
                   canonical_tip: str | None = None) -> str:
     """Require an exact initial import and catalog bytes already accepted upstream."""
-    official_tip = provenance.freeze_official_tip(repo, official_tip)
+    frozen_official_tip = provenance.freeze_official_tip(repo, official_tip)
+    assert frozen_official_tip is not None
     head = provenance.git(repo, "rev-parse", "--verify", f"{head}^{{commit}}")
     base = provenance.git(repo, "show", f"{head}:{provenance.BASE_PATH}")
     proof = provenance.validate_v2(json.loads(
         provenance.git(repo, "show", f"{head}:{provenance.PROVENANCE_PATH}")
     ))
-    if not provenance.is_ancestor(repo, base, official_tip):
+    if not provenance.is_ancestor(repo, base, frozen_official_tip):
         raise provenance.ProvenanceError("catalog base is outside trusted official upstream history")
     previous_base = provenance.git(repo, "show", f"{comparison}:{provenance.BASE_PATH}")
     if previous_base == base:

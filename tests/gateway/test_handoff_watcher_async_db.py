@@ -2,81 +2,77 @@
 
 The Discord gateway heartbeat was stalling because the handoff watcher
 (``GatewayRunner._handoff_watcher``) polled the synchronous, blocking
-SQLite-backed ``SessionDB`` directly on the asyncio event loop every 2s
+SQLite-backed store directly on the asyncio event loop every 2s
 ('Shard ID None heartbeat blocked for more than N seconds').
 
-The fix routes every blocking ``SessionDB`` call in the watcher through the
-``AsyncSessionDB`` facade, which offloads each call via ``asyncio.to_thread`` so
-the SQLite I/O runs on a worker thread and never blocks the event loop / Discord
-heartbeat.
-
-These tests assert that behaviour contract. They are mutation-survivable:
-reverting any ``await self._session_db.<call>(...)`` back to a direct synchronous
-call on the loop makes the relevant assertion fail.
+The watcher runs the storage interface's synchronous coordination verbs in
+detached daemon threads. This keeps the loop responsive and lets shutdown
+abandon a stuck database operation without pinning interpreter exit (#333).
 """
 
 import asyncio
+import os
+import subprocess
+import sys
+import textwrap
+import threading
 import types
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from gateway import run
+from persistence.authority.coordination import PendingHandoff
+from persistence.core.aio import AwaitableStore
 
 
-class _RecordingSessionDB:
-    """SessionDB stand-in that records the thread each method runs on.
+class _RecordingCoordination:
+    """Coordination stand-in that records the thread each verb runs on.
 
-    If the watcher calls these methods directly on the event loop (the bug),
-    they run on the loop thread. If they are wrapped in ``asyncio.to_thread``
-    (the fix), they run on a *different* worker thread.
+    The name and daemon flag distinguish abandonable workers from the loop and store pool.
     """
 
-    def __init__(self, loop_thread_ident):
-        self._loop_thread_ident = loop_thread_ident
+    def __init__(self):
         self.threads = {}
-        self.calls = []
 
     def _record(self, name):
-        import threading
+        thread = threading.current_thread()
+        self.threads.setdefault(name, []).append((thread.name, thread.daemon))
 
-        self.threads.setdefault(name, []).append(threading.get_ident())
-        self.calls.append(name)
-
-    def ran_off_loop(self, name):
-        """True iff every call to ``name`` ran on a non-loop thread."""
-        idents = self.threads.get(name, [])
-        return bool(idents) and all(i != self._loop_thread_ident for i in idents)
+    def ran_on(self, name, prefix):
+        """True iff every call to ``name`` ran on a thread whose name starts with ``prefix``."""
+        names = self.threads.get(name, [])
+        return bool(names) and all(n.startswith(prefix) and daemon for n, daemon in names)
 
     def list_pending_handoffs(self):
         self._record("list_pending_handoffs")
-        return [{"id": "sess-1"}]
+        return (PendingHandoff(session_id="sess-1", platform=None, title=None, started_at=0.0),)
 
-    def claim_handoff(self, session_id):
+    def claim_handoff(self, *, session_id):
         self._record("claim_handoff")
         return True
 
-    def complete_handoff(self, session_id):
+    def complete_handoff(self, *, session_id):
         self._record("complete_handoff")
 
-    def fail_handoff(self, session_id, error):
+    def fail_handoff(self, *, session_id, error, only_states=None):
         self._record("fail_handoff")
+        return True
 
 
-def _make_fake_runner(session_db, *, fail_process=False):
-    """Build a minimal object that exposes exactly what the loop body touches.
+class _Store:
+    """A storage handle stand-in: ``coordination`` plus the default awaitable view on ``executor``."""
 
-    The watcher now talks to the SessionDB through the AsyncSessionDB facade,
-    so wrap the recording stand-in the same way the gateway does.
-    """
-    from hermes_state import AsyncSessionDB
+    def __init__(self, coordination, executor):
+        self.coordination = coordination
+        self.executor = executor
+        self.aio = AwaitableStore(self)
 
+
+def _make_fake_runner(store, *, fail_process=False):
+    """Build a minimal object that exposes exactly what the loop body touches."""
     fake = types.SimpleNamespace()
-    fake._session_db = AsyncSessionDB(session_db)
-
-    async def _async_session_db_for_active_scope():
-        return fake._session_db
-
-    fake._async_session_db_for_active_scope = _async_session_db_for_active_scope
+    fake.persistence = store
     # _running yields True for the first loop check, then False so the loop
     # exits after a single tick.
     states = iter([True, False])
@@ -111,33 +107,101 @@ async def _run_one_tick(fake, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_watcher_wraps_calls_via_detached_offload(monkeypatch):
-    """Explicitly assert the offload goes through the detached worker path.
+async def test_failed_handoff_records_failure_off_loop(monkeypatch):
+    """A failed dispatch records failure on a daemon without completing the handoff."""
+    coordination = _RecordingCoordination()
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="store-executor") as executor:
+        fake = _make_fake_runner(_Store(coordination, executor), fail_process=True)
+        await _run_one_tick(fake, monkeypatch)
 
-    The AsyncSessionDB facade no longer uses ``asyncio.to_thread`` (lifecycle
-    control I/O must be abandonable via detached daemon workers), so spy the
-    detached offload it imports and record which SessionDB callables were
-    handed to it. Mutation-survivable: dropping any await removes its
-    callable from the set.
-    """
-    from agent import async_utils
+    for verb in ("list_pending_handoffs", "claim_handoff", "fail_handoff"):
+        assert coordination.ran_on(verb, "hermes-detached-sync")
+    assert "complete_handoff" not in coordination.threads
 
-    db = _RecordingSessionDB(loop_thread_ident=-1)
-    fake = _make_fake_runner(db, fail_process=False)
 
-    wrapped = []
-    real_detached = async_utils.run_sync_in_detached_daemon_thread
+@pytest.mark.asyncio
+async def test_successful_handoff_uses_detached_workers(monkeypatch):
+    """Every successful lifecycle verb runs off-loop on an abandonable daemon."""
+    coordination = _RecordingCoordination()
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="store-executor") as executor:
+        fake = _make_fake_runner(_Store(coordination, executor), fail_process=False)
+        await _run_one_tick(fake, monkeypatch)
 
-    async def _spy_detached(func, *args, **kwargs):
-        wrapped.append(getattr(func, "__name__", repr(func)))
-        return await real_detached(func, *args, **kwargs)
-
-    monkeypatch.setattr(
-        async_utils, "run_sync_in_detached_daemon_thread", _spy_detached
-    )
-
-    await _run_one_tick(fake, monkeypatch)
+    wrapped = {name for name in coordination.threads if coordination.ran_on(name, "hermes-detached-sync")}
 
     assert "list_pending_handoffs" in wrapped
     assert "claim_handoff" in wrapped
     assert "complete_handoff" in wrapped
+
+
+@pytest.mark.parametrize("blocked_verb", [
+    "open", "reclaim_stale_running_handoffs", "list_pending_handoffs",
+    "claim_handoff", "complete_handoff", "fail_handoff",
+])
+def test_blocked_handoff_io_can_be_cancelled_and_does_not_pin_process(tmp_path, blocked_verb):
+    """A real store with a wedged lifecycle verb must permit normal interpreter exit."""
+    script = textwrap.dedent('''
+        import asyncio
+        import os
+        import sys
+        import threading
+        from pathlib import Path
+        import gateway.run as run
+        from gateway.config import GatewayConfig
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_seed import seed_session
+
+        blocked_verb = sys.argv[1]
+        store = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])))
+        seed_session(store, "pending", "cli")
+        store.coordination.request_handoff(session_id="pending", platform="telegram")
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            entered = asyncio.Event()
+
+            def blocked(*args, **kwargs):
+                loop.call_soon_threadsafe(entered.set)
+                threading.Event().wait()
+
+            if blocked_verb != "open":
+                setattr(store.coordination, blocked_verb, blocked)
+
+            class Runner:
+                config = GatewayConfig()
+                _running = True
+
+                @property
+                def persistence(self):
+                    return blocked() if blocked_verb == "open" else store
+
+                async def _process_handoff(self, row):
+                    if blocked_verb == "fail_handoff":
+                        raise RuntimeError("dispatch failed")
+
+            async def no_sleep(_seconds):
+                return None
+
+            run.asyncio.sleep = no_sleep
+            watcher = asyncio.create_task(run.GatewayRunner._handoff_watcher(Runner(), drain_timeout=0))
+            await asyncio.wait_for(entered.wait(), 5)
+            watcher.cancel()
+            try:
+                await asyncio.wait_for(watcher, 5)
+            except asyncio.CancelledError:
+                pass
+            else:
+                raise AssertionError("watcher did not propagate cancellation")
+
+        asyncio.run(scenario())
+        print("cancelled and loop closed", flush=True)
+    ''')
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {**os.environ, "HERMES_HOME": str(home)}
+    result = subprocess.run(
+        [sys.executable, "-c", script, blocked_verb], env=env,
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "cancelled and loop closed" in result.stdout

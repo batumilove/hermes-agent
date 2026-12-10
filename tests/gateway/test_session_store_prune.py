@@ -25,37 +25,24 @@ from gateway.session import SessionEntry, SessionStore
 def test_session_store_default_db_uses_runtime_hermes_home(tmp_path, monkeypatch):
     """SessionStore must honor runtime HERMES_HOME when opening the default DB.
 
-    Regression for the import-time DEFAULT_DB_PATH freeze: importing
-    hermes_state before a fixture redirected HERMES_HOME used to pin every
-    default SessionDB() at the developer's real ~/.hermes/state.db.
+    Regression for an import-time default-path freeze: a store path resolved
+    before a fixture redirected HERMES_HOME pinned every default store at the
+    developer's real ~/.hermes/state.db.
     """
+    from persistence_assembly import store_location
+
     config = GatewayConfig()
     fake_home = tmp_path / "alt_hermes_home"
     fake_home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(fake_home))
 
-    # The global isolation fixture deliberately re-points DEFAULT_DB_PATH when
-    # hermes_state was imported during collection. Restore the module's import
-    # snapshot here so this test exercises the runtime HERMES_HOME branch
-    # regardless of collection order.
-    import hermes_state
-
-    with (
-        patch.object(
-            hermes_state,
-            "DEFAULT_DB_PATH",
-            hermes_state._IMPORT_DEFAULT_DB_PATH,
-        ),
-        patch("gateway.session.SessionStore._ensure_loaded"),
-    ):
-        store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
+    store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
 
     try:
-        assert store._db is not None
-        assert store._db.db_path == fake_home / "state.db"
+        assert store.persistence is not None
+        assert store_location(store.persistence.scope) == fake_home / "state.db"
     finally:
-        if store._db is not None:
-            store._db.close()
+        store.close_all_db_handles()
 
 def _make_store(tmp_path, max_age_days: int = 90, has_active_processes_fn=None):
     """Build a SessionStore bypassing SQLite/disk-load side effects."""
@@ -222,10 +209,8 @@ class TestPrunePersistsToDisk:
             session_store_max_age_days=90,
             write_sessions_json=False,
         )
-        # Resolve hermes_state only at test execution time. Importing it during
-        # collection freezes DEFAULT_DB_PATH before the HERMES_HOME fixture.
-        with patch("hermes_state.DEFAULT_DB_PATH", tmp_path / "state.db"):
-            store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
         store._entries["stale-a"] = _entry("stale-a", age_days=500)
         store._entries["stale-b"] = _entry("stale-b", age_days=500)
         store._entries["fresh"] = _entry("fresh", age_days=1)
@@ -234,16 +219,17 @@ class TestPrunePersistsToDisk:
 
         deletes = []
         reconciles = []
-        real_delete = store._db.delete_gateway_routing_entries
+        routing = store._routing_persistence.routing
+        real_delete = routing.delete_routing_entries
 
-        def recording_delete(keys, *, scope="", reason="unspecified"):
-            deletes.append((list(keys), scope, reason))
-            return real_delete(keys, scope=scope, reason=reason)
+        def recording_delete(keys, *, routing_scope="", reason="unspecified"):
+            deletes.append((list(keys), routing_scope, reason))
+            return real_delete(keys, routing_scope=routing_scope, reason=reason)
 
-        monkeypatch.setattr(store._db, "delete_gateway_routing_entries", recording_delete)
+        monkeypatch.setattr(routing, "delete_routing_entries", recording_delete)
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            routing,
+            "replace_routing_entries",
             lambda *a, **k: reconciles.append((a, k)),
         )
 
@@ -253,10 +239,10 @@ class TestPrunePersistsToDisk:
             (["stale-a", "stale-b"], store._routing_scope(), "prune_old_entries")
         ]
         assert reconciles == []
-        assert set(store._db.load_gateway_routing_entries(
-            scope=store._routing_scope()
+        assert set(routing.load_routing_entries(
+            routing_scope=store._routing_scope()
         )) == {"fresh"}
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_prune_delete_failure_falls_back_to_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -266,35 +252,36 @@ class TestPrunePersistsToDisk:
             session_store_max_age_days=90,
             write_sessions_json=False,
         )
-        with patch("hermes_state.DEFAULT_DB_PATH", tmp_path / "state.db"):
-            store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        store = SessionStore(sessions_dir=tmp_path / "sessions", config=config)
         store._entries["stale"] = _entry("stale", age_days=500)
         store._entries["fresh"] = _entry("fresh", age_days=1)
         store._loaded = True
         store._save()
 
         reconciles = []
-        real_replace = store._db.replace_gateway_routing_entries
+        routing = store._routing_persistence.routing
+        real_replace = routing.replace_routing_entries
 
         def failing_delete(*_args, **_kwargs):
-            raise RuntimeError("injected exact-delete failure")
+            raise OSError("injected exact-delete failure")
 
-        def recording_replace(entries, *, scope="", reason="unspecified"):
-            reconciles.append((set(entries), scope, reason))
-            return real_replace(entries, scope=scope, reason=reason)
+        def recording_replace(entries, *, routing_scope="", reason="unspecified"):
+            reconciles.append((set(entries), routing_scope, reason))
+            return real_replace(entries, routing_scope=routing_scope, reason=reason)
 
-        monkeypatch.setattr(store._db, "delete_gateway_routing_entries", failing_delete)
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", recording_replace)
+        monkeypatch.setattr(routing, "delete_routing_entries", failing_delete)
+        monkeypatch.setattr(routing, "replace_routing_entries", recording_replace)
 
         assert store.prune_old_entries(max_age_days=90) == 1
 
         assert reconciles == [
             ({"fresh"}, store._routing_scope(), "prune_old_entries_fallback")
         ]
-        assert set(store._db.load_gateway_routing_entries(
-            scope=store._routing_scope()
+        assert set(routing.load_routing_entries(
+            routing_scope=store._routing_scope()
         )) == {"fresh"}
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestGatewayConfigSerialization:

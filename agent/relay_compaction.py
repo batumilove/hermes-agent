@@ -31,9 +31,11 @@ _Target = tuple[relay_runtime.RelayRuntime, relay_runtime.RelaySession, Any, Any
 def _turn_target(session_id: str) -> _Target | None:
     turn = relay_runtime.active_turn(session_id)
     host = turn.lease.live_runtime() if turn is not None else None
-    if host is None:
+    if host is None or turn is None:
         return None
     session = turn.lease.session
+    if session is None:
+        return None
     with turn.logical_llm_lock:
         context = turn.idle_logical_llm_contexts.get("primary")
         if context is None:
@@ -100,9 +102,10 @@ def _publish_target(target: _Target, name: str, data: dict[str, Any]) -> bool:
     with turn.finalize_lock if turn is not None else nullcontext():
         with turn.logical_llm_lock if turn is not None else nullcontext():
             if turn is not None:
-                target = _turn_target(turn.lease.session_id)
-                if turn.closed or target is None:
+                live_target = _turn_target(turn.lease.session_id)
+                if turn.closed or live_target is None:
                     return False
+                target = live_target
             host, session, handle, context, _turn = target
             host.run_in_session(
                 session, host.relay.scope.event, name, handle=handle, data=data,

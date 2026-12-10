@@ -4,6 +4,7 @@ update was what the cell claims."""
 
 import importlib
 import inspect
+import json
 import os
 import shlex
 import subprocess
@@ -19,6 +20,7 @@ from _pytest.mark.expression import Expression
 import tests.e2e.core.windows_update.test_crash_cells as crash
 from hermes_cli import update_lock
 from tests.ci import _gha_expr as gha
+from tests.ci import workflow_steps
 
 _REPO = Path(__file__).resolve().parents[2]
 _SUITE = "tests/e2e/core/windows_update"
@@ -29,11 +31,16 @@ def _workflow_selection(path: str) -> str:
     yaml = pytest.importorskip("hermes_yaml")
     wf = yaml.safe_load((_REPO / ".github/workflows/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
     job = wf["jobs"]["install-update"]
-    rows = [row for row in job["strategy"]["matrix"]["include"] if row.get("journey") == Path(path).stem]
-    assert len(rows) == 1, f"{path}: missing or duplicate native journey row"
+    plan = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "plan")
+    outputs = workflow_steps.outputs(plan, {"inputs": {}}, _REPO)
+    shards = gha.render(job["strategy"]["matrix"]["shard"], {"needs": {"plan": {"outputs": outputs}}})
+    assert shards.count(path) == 1, f"{path}: missing or duplicate native journey row"
     step = next(s for s in job["steps"] if s.get("name") == "Run Windows install + update E2E")
-    argv = shlex.split(gha.render(step["run"], {"matrix": rows[0]}).replace("\\\n", " "))
-    assert f"{_SUITE}/{path}" in argv, f"the workflow no longer runs {path}: {argv}"
+    argv = shlex.split(step["run"].replace("\\\n", " "))
+    # One job per journey file: the suite directory plus the planned file of the matrix cell.
+    assert f"{_SUITE}/$SHARD" in argv, f"the workflow no longer runs a {_SUITE}/ journey per job: {argv}"
+    selected = workflow_steps.selected_files(step, {"inputs": {}, "matrix": {"shard": path}}, _REPO)
+    assert selected == {f"{_SUITE}/{path}"}, f"the workflow no longer runs {path}: {selected}"
     assert (_REPO / _SUITE / path).is_file(), f"invalid native journey: {path}"
     return argv[argv.index("-m") + 1]
 
@@ -233,15 +240,18 @@ def test_orphan_marker_guard_fires_once_the_fix_lands(monkeypatch):
 # Review 5411223855 (F52): a runtime proof the crash file ran, beside the static selection check
 # above: a lost opt-in env or any other zero-execution path also exits 0 per file.
 def test_workflow_requires_the_crash_journey_manifest(tmp_path, monkeypatch):
-    from tests.ci import workflow_steps
-
     yaml = pytest.importorskip("hermes_yaml")
     wf = yaml.safe_load((_REPO / ".github/workflows/windows-install-update-e2e.yml").read_text(encoding="utf-8-sig"))
     steps = wf["jobs"]["install-update"]["steps"]
     names = [s.get("name") for s in steps]
     run, check = steps[names.index("Run Windows install + update E2E")], steps[names.index("Every crash cell ran")]
     assert names.index("Every crash cell ran") > names.index("Run Windows install + update E2E")
-    workflow_steps.required(check, {"inputs": {}, "matrix": {"journey": "test_crash_cells"}})
+    # Each journey file runs in its own matrix job: the plan must give the crash file a job, and
+    # the check is required in that job.
+    plan = next(s for s in wf["jobs"]["plan"]["steps"] if s.get("id") == "plan")
+    shards = json.loads(workflow_steps.outputs(plan, {"inputs": {}}, _REPO)["shards"])
+    assert Path(crash.__file__).name in shards, f"no job runs the crash journey: {shards}"
+    workflow_steps.required(check, {"inputs": {}, "matrix": {"shard": Path(crash.__file__).name}})
     assert check["env"]["HERMES_E2E_ARTIFACTS"] == run["env"]["HERMES_E2E_ARTIFACTS"]
     assert f"'{crash.CELLS_RAN_MANIFEST}'" in check["run"] and "throw" in check["run"]
 

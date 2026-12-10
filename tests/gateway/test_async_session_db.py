@@ -2,8 +2,8 @@
 
 The gateway runs one asyncio loop for every session; SessionDB is synchronous,
 so a raw call on the loop freezes every conversation until it returns.
-AsyncSessionDB offloads each call via asyncio.to_thread. These tests pin the
-facade's contract.
+AsyncSessionDB offloads each call to a detached daemon worker. These tests pin
+the fork's retained facade contract beside upstream's store.aio coverage.
 """
 
 import asyncio
@@ -13,8 +13,9 @@ from pathlib import Path
 
 import pytest
 
-import hermes_state
 from hermes_state import AsyncSessionDB
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import open_persistence, profile_scope
 
 
 class _SpyDB:
@@ -324,13 +325,14 @@ def test_sync_db_escape_confined_to_off_loop_sites():
 
 @pytest.mark.asyncio
 async def test_concurrent_claim_handoff_single_winner(tmp_path):
-    db = AsyncSessionDB(hermes_state.SessionDB(db_path=tmp_path / "state.db"))
-    sid = "s-handoff"
-    await db.create_session(sid, "test")
-    await db.request_handoff(sid, "telegram")
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        db = AsyncSessionDB(store.coordination)
+        sid = "s-handoff"
+        await AsyncSessionDB(store.sessions).create(NewSession(session_id=sid, source="test"))
+        await db.request_handoff(session_id=sid, platform="telegram")
 
-    results = await asyncio.gather(*(db.claim_handoff(sid) for _ in range(20)))
+        results = await asyncio.gather(*(db.claim_handoff(session_id=sid) for _ in range(20)))
 
-    assert sum(results) == 1, f"exactly one claim must win, got {sum(results)}"
+        assert sum(results) == 1, f"exactly one claim must win, got {sum(results)}"
 
 

@@ -27,8 +27,8 @@ Reproduction in a history-bearing review checkout:
 `git show 862586795a9a49c798698687bdfe1f96d4dd92d9:website/<file>`.
 This extraction is provenance documentation, not a test-time prerequisite.
 These manifests are non-installed test data, not scanner input or an npm install
-root. Run `python -m pytest tests/ci/test_svgr_directory_tracking.py
- tests/ci/test_svgr_adversarial.py` with repository pytest dependencies and Git
+root. Run `scripts/run_tests.sh tests/ci/test_svgr_directory_tracking.py
+ tests/ci/test_svgr_adversarial.py` with repository test dependencies and Git
 for canonical repository guards; historical Git objects are not required.
 Retire with the historical derivative controls, not by updating them to the
 supported graph and thereby removing the historical negative controls.

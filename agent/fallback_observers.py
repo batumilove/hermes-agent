@@ -30,8 +30,5 @@ def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
             chain_length=len(agent._fallback_chain), session_id=getattr(agent, "session_id", None) or "",
             platform=getattr(agent, "platform", None) or "",
         )
-    from agent.fallback_cooldown import _RATE_LIMIT_FAILOVER_REASONS
-    if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
-        agent._rate_limited_until = max(
-            getattr(agent, "_rate_limited_until", 0) or 0, _source.time.monotonic() + _source._FALLBACK_EXHAUSTED_COOLDOWN_S)
-    return False
+    from agent.fallback_cooldown import _fallback_chain_exhausted as arm_cooldown
+    return arm_cooldown(agent, reason)

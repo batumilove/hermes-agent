@@ -2,23 +2,26 @@
 import json
 import threading
 import time
+from importlib import import_module
 from typing import Any
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from tools import async_delegation as ad
-from tools import delegate_tool as dt
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from agent.subagents import spawn as dt
+from terminal_backends.process_registry import process_registry
 
 
 @pytest.fixture
 def isolated(monkeypatch):
+    # A real parent has discovered its tools before delegating; plugin startup is outside admission timing.
+    import_module("tools.schemas")
     ad._reset_for_tests()
     monkeypatch.setattr(ad, "_ensure_stale_monitor", lambda: None)
     monkeypatch.setattr("gateway.session_context.async_delivery_supported", lambda: True)
-    monkeypatch.setattr(dt, "_get_max_async_children", lambda: 3)
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *a, **k: dict(
+    monkeypatch.setattr("agent.subagents.batch._get_max_async_children", lambda: 3)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: dict(
         model="m", provider=None, base_url=None, api_key=None, api_mode=None))
     parent = MagicMock()
     parent._delegate_depth = 0
@@ -104,9 +107,9 @@ def test_schedule_failure_retires_children_without_inline_retry(isolated, monkey
 
 
 def test_partial_admission_retires_only_rejected_units(isolated, monkeypatch):
-    from tools import delegate_tool_dispatch as dd
+    from agent.subagents import batch as dd
     parent, built, calls = isolated
-    monkeypatch.setattr("tools.delegate_tool_config._get_independent_completions", lambda: True)
+    monkeypatch.setattr("agent.subagents.config._get_independent_completions", lambda: True)
     original = dd._dispatch_unit
     gate = threading.Event()
     entered = threading.Event()

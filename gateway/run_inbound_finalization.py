@@ -1,6 +1,5 @@
 """Admission of new turns behind exact durable response finalization."""
 from agent.async_utils import run_sync_in_detached_daemon_thread
-from hermes_state import SessionDB
 import asyncio
 import logging
 logger = logging.getLogger("gateway.run")
@@ -28,13 +27,16 @@ async def _post_response_gate(self, event, source, is_internal):
         return None
     try:
         entry = await self.async_session_store.get_or_create_session(source)
-        db = await self._async_session_db_for_active_scope()
-        if isinstance(db, SessionDB) and await run_sync_in_detached_daemon_thread(
-                db.has_post_response_barrier, entry.session_key, entry.session_id):
+        def _scoped_coordination():
+            store = self.persistence
+            return store.coordination if store is not None else None
+        coordination = await run_sync_in_detached_daemon_thread(_scoped_coordination)
+        if coordination is not None and await run_sync_in_detached_daemon_thread(
+                coordination.has_post_response_barrier, entry.session_key, entry.session_id):
             # A queued next message may arrive just before the worker finishes
             # a delivered/definitively abandoned receipt. Wait for the actual
             # barrier removal; never admit based on delivery state alone.
-            if not await _wait_for_ready_finalization(self, db, entry):
+            if not await _wait_for_ready_finalization(self, coordination, entry):
                 return "⏳ This session is finishing its previous response. Please resend shortly."
     except Exception as exc:  # health: allow BLE001 -- Arbitrary scoped store failures must fail closed before model work; suppress sensitive session details.
         logger.warning("Session finalization admission failed (%s)", type(exc).__name__)
@@ -49,11 +51,9 @@ def _turn_marker_handed_off(self, event):
     return bool(getattr(event, "_turn_marker_handoff", False)
                 or getattr(event, "_gateway_post_response_handoff", None))
 
-async def _claimed_turn_gate(self, event, source, is_internal, session_key):
+async def _claimed_turn_gate(self, event, source, is_internal, session_key, run_generation):
     reply = await self._post_response_gate(event, source, is_internal)
     if reply:
         return True, reply
     await self._persist_active_agents_async()
-    if not is_internal:
-        return await self._hm_post_admission_consume(event, source, session_key)
-    return False, None
+    return await self._hm_before_turn(event, source, session_key, is_internal, run_generation)

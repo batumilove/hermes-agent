@@ -26,6 +26,10 @@ from gateway.platforms.base import (
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, SessionStore, build_session_key
 from gateway.post_response import FinalResponseHandoff, PostResponseWorker
+from persistence_assembly import profile_scope
+from persistence.conversation.sessions import NewSession
+from tests.fixtures.storage_holder import raw_holder
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 class CaptureSlackAdapter(BasePlatformAdapter):
@@ -110,6 +114,10 @@ async def _deliver(adapter, source, *, message_id="phase2-message", text="hello"
 
 def _entry(runner, source):
     return runner.session_store.get_or_create_session(source)
+
+
+def _receipt_holder(store):
+    return raw_holder(storage_handle(store._routing_home))
 
 
 def _db_counts(db):
@@ -319,7 +327,7 @@ async def test_final_delivery_is_precommitted_while_runner_worker_is_blocked_in_
             "BasePlatformAdapter sent before the runner-owned worker entered "
             "the durable rebind action"
         )
-        db = runner.session_store._db
+        db = _receipt_holder(runner.session_store)
         entry = _entry(runner, source)
         observed["counts_at_send"] = _db_counts(db)
         observed["barrier_at_send"] = db.has_post_response_barrier(
@@ -357,7 +365,7 @@ async def test_final_delivery_is_precommitted_while_runner_worker_is_blocked_in_
         release_rebind.set()
         entry = _entry(runner, source)
         assert _wait_until(
-            lambda: not runner.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(runner.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             )
         ), "worker did not drain the rebind/transcript/update barrier after release"
@@ -391,14 +399,14 @@ async def test_receipt_commit_failure_never_sends_or_clears_the_real_active_turn
             raise OSError("injected atomic receipt failure")
 
         monkeypatch.setattr(
-            runner.session_store._db, "create_final_delivery_and_barrier", fail_receipt
+            runner.session_store.persistence.coordination, "create_final_delivery_and_barrier", fail_receipt
         )
         await _deliver(adapter, source)
 
         active_entry = _entry(runner, source)
         assert observed["active_turn_token"] == active_entry.active_turn_token
         assert adapter.sent == []
-        assert _db_counts(runner.session_store._db) == (0, 0)
+        assert _db_counts(_receipt_holder(runner.session_store)) == (0, 0)
     finally:
         _close_runner(runner)
 
@@ -416,14 +424,16 @@ def test_startup_worker_replays_delivered_receipt_without_rerunning_model_and_re
     restarted = None
     try:
         entry = store.get_or_create_session(source)
-        store._db.create_session("phase2-child", "gateway")
+        store._scoped_persistence().sessions.create(
+            NewSession(session_id="phase2-child", source="gateway")
+        )
         assert store.rewrite_transcript(
             "phase2-child", [{"role": "user", "content": "hello"}]
         )
         token = store.mark_turn_active(entry.session_key)
         assert token
         obligation_id = _seed_barrier(
-            store._db,
+            _receipt_holder(store),
             entry,
             actions=[
                 {
@@ -451,7 +461,7 @@ def test_startup_worker_replays_delivered_receipt_without_rerunning_model_and_re
                 },
             ],
         )
-        store._db._execute_write(
+        _receipt_holder(store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -467,7 +477,7 @@ def test_startup_worker_replays_delivered_receipt_without_rerunning_model_and_re
         restarted._run_agent.reset_mock()
 
         assert _wait_until(
-            lambda: not restarted.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(restarted.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             )
         ), "startup worker did not replay the delivered receipt"
@@ -497,7 +507,7 @@ def test_startup_pending_receipt_keeps_active_token_and_barrier_until_redelivery
         token = store.mark_turn_active(entry.session_key)
         assert token
         obligation_id = _seed_barrier(
-            store._db,
+            _receipt_holder(store),
             entry,
             obligation_id="startup-pending",
             actions=[
@@ -524,9 +534,9 @@ def test_startup_pending_receipt_keeps_active_token_and_barrier_until_redelivery
         restored = restarted.session_store.get_or_create_session(source)
         assert _wait_until(
             lambda: (
-                _obligation_state(restarted.session_store._db, obligation_id) == "pending"
+                _obligation_state(_receipt_holder(restarted.session_store), obligation_id) == "pending"
                 and (
-                    diagnostics := restarted.session_store._db.get_post_response_barrier_diagnostics(
+                    diagnostics := _receipt_holder(restarted.session_store).get_post_response_barrier_diagnostics(
                         obligation_id
                     )
                 )
@@ -537,16 +547,16 @@ def test_startup_pending_receipt_keeps_active_token_and_barrier_until_redelivery
             timeout=PostResponseWorker._ACTION_POLL_SECONDS * 4,
         ), "startup worker finalized before the pending receipt was settled"
         assert restored.active_turn_token == token
-        assert restarted.session_store._db.has_post_response_barrier(
+        assert _receipt_holder(restarted.session_store).has_post_response_barrier(
             entry.session_key, entry.session_id
         )
         assert restarted._run_agent.await_count == 0
 
-        assert restarted.session_store._db.mark_final_delivery_attempting(obligation_id)
-        assert restarted.session_store._db.settle_final_delivery(obligation_id, delivered=True)
+        assert _receipt_holder(restarted.session_store).mark_final_delivery_attempting(obligation_id)
+        assert _receipt_holder(restarted.session_store).settle_final_delivery(obligation_id, delivered=True)
         restarted._post_response_controller.wake()
         assert _wait_until(
-            lambda: not restarted.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(restarted.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             )
         )
@@ -572,7 +582,7 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
         token = store.mark_turn_active(entry.session_key)
         assert token
         obligation_id = _seed_barrier(
-            store._db,
+            _receipt_holder(store),
             entry,
             obligation_id="startup-failed",
             actions=[
@@ -590,12 +600,12 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
                 },
             ],
         )
-        assert store._db.mark_final_delivery_attempting(obligation_id)
-        assert store._db.settle_final_delivery(
+        assert _receipt_holder(store).mark_final_delivery_attempting(obligation_id)
+        assert _receipt_holder(store).settle_final_delivery(
             obligation_id, delivered=False, error="injected rejection",
         )
         # A restart only recovers receipts whose former owner is dead.
-        store._db._execute_write(
+        _receipt_holder(store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET owner_pid=999999999, "
                 "owner_started_at=1 WHERE obligation_id=?",
@@ -610,7 +620,7 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
 
         def before_redelivery_send(*_args):
             states_at_redelivery_send.append(
-                _obligation_state(restarted.session_store._db, obligation_id)
+                _obligation_state(_receipt_holder(restarted.session_store), obligation_id)
             )
 
         adapter = CaptureSlackAdapter(before_send=before_redelivery_send)
@@ -621,7 +631,8 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
         # The suite redirects SessionStore into its isolated test profile;
         # exercise recovery against the exact receipt DB the worker owns.
         monkeypatch.setattr(
-            delivery_ledger, "_db_path", lambda: restarted.session_store._db.db_path
+            delivery_ledger, "_scope",
+            lambda: profile_scope(home=_receipt_holder(restarted.session_store).db_path.parent),
         )
         wake_called = threading.Event()
         original_wake = restarted._post_response_controller.wake
@@ -633,8 +644,8 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
         monkeypatch.setattr(restarted._post_response_controller, "wake", capture_wake)
         assert _wait_until(
             lambda: (
-                _obligation_state(restarted.session_store._db, obligation_id) == "failed"
-                and restarted.session_store._db.has_post_response_barrier(
+                _obligation_state(_receipt_holder(restarted.session_store), obligation_id) == "failed"
+                and _receipt_holder(restarted.session_store).has_post_response_barrier(
                     entry.session_key, entry.session_id
                 )
                 and restarted.session_store.get_or_create_session(source).active_turn_token == token
@@ -644,13 +655,13 @@ async def test_restart_redelivers_failed_receipt_then_wakes_finalizer_without_re
 
         assert await restarted._redeliver_pending_obligations() == 1
         assert wake_called.is_set(), "redelivery did not wake the finalization worker"
-        assert _obligation_state(restarted.session_store._db, obligation_id) == "delivered"
+        assert _obligation_state(_receipt_holder(restarted.session_store), obligation_id) == "delivered"
         assert states_at_redelivery_send == ["attempting"]
         assert [sent[1] for sent in adapter.sent] == [
             delivery_ledger.RECOVERED_MARKER + "phase-2 final"
         ]
         assert _wait_until(
-            lambda: not restarted.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(restarted.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             ),
             timeout=PostResponseWorker._ACTION_POLL_SECONDS * 2,
@@ -677,7 +688,7 @@ async def test_terminal_barrier_blocks_real_runner_admission_only_for_its_sessio
     try:
         same_entry = old_store.get_or_create_session(same_source)
         obligation_id = _seed_barrier(
-            old_store._db,
+            _receipt_holder(old_store),
             same_entry,
             actions=[
                 {
@@ -688,7 +699,7 @@ async def test_terminal_barrier_blocks_real_runner_admission_only_for_its_sessio
         )
         # Make the manual seed terminal before the fresh runner can start, so
         # an eager worker cannot consume the test's admission barrier.
-        old_store._db._execute_write(
+        _receipt_holder(old_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE gateway_post_response_actions SET state='blocked' "
                 "WHERE obligation_id=?", (obligation_id,)
@@ -756,7 +767,7 @@ def test_runner_uses_one_bounded_worker_and_shutdown_leaves_unstarted_rows_repla
         monkeypatch.setattr(SessionStore, "update_session", blocking_update)
         first_entry = _entry(runner, _source("C-worker-0", "T-worker-0"))
         _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             first_entry,
             obligation_id="worker-0",
             actions=[
@@ -774,7 +785,7 @@ def test_runner_uses_one_bounded_worker_and_shutdown_leaves_unstarted_rows_repla
         for ordinal in range(1, 9):
             entry = _entry(runner, _source(f"C-worker-{ordinal}", f"T-worker-{ordinal}"))
             _seed_barrier(
-                runner.session_store._db,
+                _receipt_holder(runner.session_store),
                 entry,
                 obligation_id=f"worker-{ordinal}",
                 actions=[
@@ -798,7 +809,7 @@ def test_runner_uses_one_bounded_worker_and_shutdown_leaves_unstarted_rows_repla
 
         release_action.set()
         assert shutdown(timeout=1.0) is True, "worker did not stop after the action was released"
-        with runner.session_store._db._read_ctx() as conn:
+        with _receipt_holder(runner.session_store)._read_ctx() as conn:
             remaining = conn.execute(
                 "SELECT obligation_id, state FROM gateway_post_response_actions "
                 "WHERE obligation_id != 'worker-0' ORDER BY obligation_id"
@@ -807,7 +818,7 @@ def test_runner_uses_one_bounded_worker_and_shutdown_leaves_unstarted_rows_repla
         assert {row["state"] for row in remaining} <= {"pending", "failed"}, (
             "shutdown must leave unstarted actions durably replayable, not owned or dropped"
         )
-        assert runner.session_store._db.has_post_response_barrier(first_entry.session_key)
+        assert _receipt_holder(runner.session_store).has_post_response_barrier(first_entry.session_key)
     finally:
         release_action.set()
         _close_runner(runner)
@@ -826,7 +837,7 @@ def test_action_exception_records_privacy_safe_token_and_keeps_delivery_and_barr
         source = _source()
         entry = _entry(runner, source)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             actions=[
                 {
@@ -839,7 +850,7 @@ def test_action_exception_records_privacy_safe_token_and_keeps_delivery_and_barr
                 }
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -852,18 +863,18 @@ def test_action_exception_records_privacy_safe_token_and_keeps_delivery_and_barr
         monkeypatch.setattr(runner.session_store, "rebind_session_id", raise_private_error)
 
         assert _wait_until(
-            lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+            lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
                 obligation_id
             )[0]["state"] in {"failed", "blocked"}
         ), "worker did not durably record the action exception"
-        diagnostic = runner.session_store._db.get_post_response_barrier_diagnostics(obligation_id)[0]
+        diagnostic = _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(obligation_id)[0]
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", diagnostic["last_error"] or ""), (
             "post-response diagnostics must retain a privacy-safe error token/hash"
         )
         assert raw_exception not in diagnostic["last_error"]
         assert entry.session_key not in diagnostic["last_error"]
-        assert _obligation_state(runner.session_store._db, obligation_id) == "delivered"
-        assert runner.session_store._db.has_post_response_barrier(
+        assert _obligation_state(_receipt_holder(runner.session_store), obligation_id) == "delivered"
+        assert _receipt_holder(runner.session_store).has_post_response_barrier(
             entry.session_key, entry.session_id
         )
     finally:
@@ -890,13 +901,13 @@ async def test_base_consumes_exact_precommitted_obligation_without_legacy_record
         obligation_id = delivery_ledger.compute_obligation_id(
             build_session_key(source), message_id, "phase-2 final"
         )
-        with runner.session_store._db._read_ctx() as conn:
+        with _receipt_holder(runner.session_store)._read_ctx() as conn:
             rows = conn.execute(
                 "SELECT obligation_id FROM delivery_obligations WHERE obligation_id=?",
                 (obligation_id,),
             ).fetchall()
         assert [row["obligation_id"] for row in rows] == [obligation_id]
-        assert _db_counts(runner.session_store._db) == (1, 4)
+        assert _db_counts(_receipt_holder(runner.session_store)) == (1, 4)
         legacy_record.assert_not_called()
     finally:
         _close_runner(runner)
@@ -910,7 +921,7 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
         source = _source()
         entry = store.get_or_create_session(source)
         obligation_id = "single-owner-cas"
-        store._db.create_final_delivery_and_barrier(
+        _receipt_holder(store).create_final_delivery_and_barrier(
             obligation_id=obligation_id,
             session_key=entry.session_key,
             session_lineage=entry.session_id,
@@ -931,7 +942,7 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
 
         def claim_once():
             gate.wait()
-            results.append(store._db.mark_final_delivery_attempting(obligation_id))
+            results.append(_receipt_holder(store).mark_final_delivery_attempting(obligation_id))
 
         contenders = [threading.Thread(target=claim_once) for _ in range(2)]
         for contender in contenders:
@@ -940,7 +951,7 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
             contender.join(timeout=2)
             assert not contender.is_alive(), "attempting CAS contender did not finish"
         assert sorted(results) == [False, True]
-        with store._db._read_ctx() as conn:
+        with _receipt_holder(store)._read_ctx() as conn:
             row = conn.execute(
                 "SELECT state, attempts FROM delivery_obligations WHERE obligation_id=?",
                 (obligation_id,),
@@ -948,11 +959,11 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
         assert tuple(row) == ("attempting", 1)
 
         private_error = "chat C-phase2 session " + entry.session_key
-        assert store._db.settle_final_delivery(obligation_id, delivered=True) is True
-        assert store._db.settle_final_delivery(
+        assert _receipt_holder(store).settle_final_delivery(obligation_id, delivered=True) is True
+        assert _receipt_holder(store).settle_final_delivery(
             obligation_id, delivered=False, error=private_error
         ) is False
-        with store._db._read_ctx() as conn:
+        with _receipt_holder(store)._read_ctx() as conn:
             row = conn.execute(
                 "SELECT state, last_error FROM delivery_obligations WHERE obligation_id=?",
                 (obligation_id,),
@@ -961,7 +972,7 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
         assert row["last_error"] is None
 
         stale_id = "single-owner-stale-failed"
-        store._db.create_final_delivery_and_barrier(
+        _receipt_holder(store).create_final_delivery_and_barrier(
             obligation_id=stale_id,
             session_key=entry.session_key,
             session_lineage=entry.session_id,
@@ -971,12 +982,12 @@ def test_final_delivery_claim_and_settlement_are_single_owner_cas(phase2_env):
             content="another exact answer",
             actions=[],
         )
-        assert store._db.mark_final_delivery_attempting(stale_id)
-        assert store._db.settle_final_delivery(
+        assert _receipt_holder(store).mark_final_delivery_attempting(stale_id)
+        assert _receipt_holder(store).settle_final_delivery(
             stale_id, delivered=False, error=private_error
         )
-        assert store._db.settle_final_delivery(stale_id, delivered=True) is False
-        with store._db._read_ctx() as conn:
+        assert _receipt_holder(store).settle_final_delivery(stale_id, delivered=True) is False
+        with _receipt_holder(store)._read_ctx() as conn:
             row = conn.execute(
                 "SELECT state, last_error FROM delivery_obligations WHERE obligation_id=?",
                 (stale_id,),
@@ -995,7 +1006,7 @@ def test_finalize_turn_is_not_claimable_until_delivery_is_delivered(phase2_env):
     try:
         entry = store.get_or_create_session(_source())
         obligation_id = "finalizer-fence"
-        store._db.create_final_delivery_and_barrier(
+        _receipt_holder(store).create_final_delivery_and_barrier(
             obligation_id=obligation_id,
             session_key=entry.session_key,
             session_lineage=entry.session_id,
@@ -1014,30 +1025,30 @@ def test_finalize_turn_is_not_claimable_until_delivery_is_delivered(phase2_env):
                 },
             ],
         )
-        first = store._db.claim_ready_post_response_actions(limit=1)
+        first = _receipt_holder(store).claim_ready_post_response_actions(limit=1)
         assert [action.action_kind for action in first] == ["update_session"]
-        assert store._db.complete_post_response_action(
+        assert _receipt_holder(store).complete_post_response_action(
             first[0].action_key,
             owner_pid=first[0].owner_pid,
             owner_started_at=first[0].owner_started_at,
             claimed_attempt=first[0].attempts,
         )
-        assert store._db.claim_ready_post_response_actions(limit=1) == []
+        assert _receipt_holder(store).claim_ready_post_response_actions(limit=1) == []
 
-        assert store._db.mark_final_delivery_attempting(obligation_id)
-        assert store._db.settle_final_delivery(obligation_id, delivered=False)
-        assert store._db.claim_ready_post_response_actions(limit=1) == []
+        assert _receipt_holder(store).mark_final_delivery_attempting(obligation_id)
+        assert _receipt_holder(store).settle_final_delivery(obligation_id, delivered=False)
+        assert _receipt_holder(store).claim_ready_post_response_actions(limit=1) == []
 
         # Startup recovery moves a rejected receipt back across the send
         # boundary before a positive delivery settlement releases finalization.
-        store._db._execute_write(
+        _receipt_holder(store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='attempting' WHERE obligation_id=?",
                 (obligation_id,),
             )
         )
-        assert store._db.settle_final_delivery(obligation_id, delivered=True)
-        claimed = store._db.claim_ready_post_response_actions(limit=1)
+        assert _receipt_holder(store).settle_final_delivery(obligation_id, delivered=True)
+        claimed = _receipt_holder(store).claim_ready_post_response_actions(limit=1)
         assert [action.action_kind for action in claimed] == ["finalize_turn"]
     finally:
         store.close_all_db_handles()
@@ -1084,13 +1095,13 @@ async def test_normal_text_handoff_is_attempting_before_the_first_output(phase2_
 
     def before_output(kind):
         assert kind == "text"
-        assert _only_obligation_row(runner.session_store._db)[2] == "attempting"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "attempting"
 
     adapter = CaptureFinalComponentsAdapter(before_output)
     try:
         runner = _runner(phase2_env, adapter)
         await _deliver(adapter, source)
-        row = _only_obligation_row(runner.session_store._db)
+        row = _only_obligation_row(_receipt_holder(runner.session_store))
         assert row[1] == "phase-2 final"
         assert row[2] == "delivered"
         assert adapter.outputs == ["text"]
@@ -1135,7 +1146,7 @@ async def test_normalized_visible_final_uses_handoff_and_precedes_send(
 
     def before_output(kind):
         assert kind == "text"
-        assert _only_obligation_row(runner.session_store._db)[2] == "attempting"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "attempting"
 
     adapter = CaptureFinalComponentsAdapter(before_output)
     try:
@@ -1151,7 +1162,7 @@ async def test_normalized_visible_final_uses_handoff_and_precedes_send(
         await _deliver(adapter, source)
         assert isinstance(observed[0], FinalResponseHandoff)
         assert expected_text in observed[0]
-        assert _only_obligation_row(runner.session_store._db)[2] == "delivered"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "delivered"
         assert adapter.outputs == ["text"]
     finally:
         _close_runner(runner)
@@ -1170,7 +1181,7 @@ async def test_text_failure_does_not_settle_image_success_as_delivered(phase2_en
         })
         await _deliver(adapter, source)
         assert "text" in adapter.outputs and "image" in adapter.outputs
-        assert _only_obligation_row(runner.session_store._db)[2] == "failed"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "failed"
     finally:
         _close_runner(runner)
 
@@ -1197,7 +1208,7 @@ async def test_text_success_does_not_settle_image_failure_as_delivered(phase2_en
         await _deliver(adapter, source)
         assert adapter.outputs == ["text", "image"]
         assert len(settlements) == 1
-        assert _only_obligation_row(runner.session_store._db)[2] == "failed"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "failed"
     finally:
         _close_runner(runner)
 
@@ -1219,13 +1230,13 @@ async def test_partial_signal_media_batch_retains_failed_handoff_barrier(phase2_
         })
         await _deliver(adapter, source)
         entry = _entry(runner, source)
-        obligation_id = _only_obligation_row(runner.session_store._db)[0]
+        obligation_id = _only_obligation_row(_receipt_holder(runner.session_store))[0]
         assert adapter.outputs == ["text", "image"]
         assert _wait_until(
             lambda: (
-                _obligation_state(runner.session_store._db, obligation_id) == "failed"
+                _obligation_state(_receipt_holder(runner.session_store), obligation_id) == "failed"
                 and (
-                    diagnostics := runner.session_store._db.get_post_response_barrier_diagnostics(
+                    diagnostics := _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
                         obligation_id
                     )
                 )
@@ -1235,7 +1246,7 @@ async def test_partial_signal_media_batch_retains_failed_handoff_barrier(phase2_
             ),
             timeout=PostResponseWorker._ACTION_POLL_SECONDS * 4,
         ), "worker did not reach the failed-receipt finalization fence"
-        assert runner.session_store._db.has_post_response_barrier(
+        assert _receipt_holder(runner.session_store).has_post_response_barrier(
             entry.session_key, entry.session_id
         )
         assert entry.active_turn_token is not None
@@ -1265,7 +1276,7 @@ async def test_tts_success_does_not_settle_text_caption_failure_as_delivered(
         event.message_type = MessageType.VOICE
         await adapter._process_message_background(event, build_session_key(source))
         assert "tts" in adapter.outputs and "text" in adapter.outputs
-        assert _only_obligation_row(runner.session_store._db)[2] == "failed"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "failed"
     finally:
         _close_runner(runner)
 
@@ -1297,7 +1308,7 @@ async def test_partial_local_file_failure_does_not_settle_handoff_as_delivered(p
             "messages": [], "api_calls": 1, "last_prompt_tokens": 0,
         })
         await _deliver(adapter, source)
-        row = _only_obligation_row(runner.session_store._db)
+        row = _only_obligation_row(_receipt_holder(runner.session_store))
         assert adapter.outputs.count("document") == 2
         assert row[2] == "failed"
         assert first not in row[1] and second not in row[1]
@@ -1315,7 +1326,7 @@ async def test_tts_caption_first_handoff_is_attempting_before_audio_output(
 
     def before_output(kind):
         assert kind == "tts"
-        assert _only_obligation_row(runner.session_store._db)[2] == "attempting"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "attempting"
 
     adapter = CaptureFinalComponentsAdapter(before_output)
     adapter.platform = Platform.TELEGRAM
@@ -1332,7 +1343,7 @@ async def test_tts_caption_first_handoff_is_attempting_before_audio_output(
         event = _event(source)
         event.message_type = MessageType.VOICE
         await adapter._process_message_background(event, build_session_key(source))
-        row = _only_obligation_row(runner.session_store._db)
+        row = _only_obligation_row(_receipt_holder(runner.session_store))
         assert row[1] == "phase-2 final"
         assert row[2] == "delivered"
         assert adapter.outputs == ["tts"]
@@ -1349,7 +1360,7 @@ async def test_media_only_handoff_persists_safe_recovery_notice_and_settles(phas
 
     def before_output(kind):
         assert kind == "document"
-        assert _only_obligation_row(runner.session_store._db)[2] == "attempting"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "attempting"
 
     adapter = CaptureFinalComponentsAdapter(before_output)
     adapter.extract_media = lambda _response: ([(raw_path, False)], "")
@@ -1362,7 +1373,7 @@ async def test_media_only_handoff_persists_safe_recovery_notice_and_settles(phas
             "last_prompt_tokens": 0,
         })
         await _deliver(adapter, source)
-        row = _only_obligation_row(runner.session_store._db)
+        row = _only_obligation_row(_receipt_holder(runner.session_store))
         assert row[1] == "⚠️ The gateway was interrupted while delivering an attachment response. Please ask me to resend it."
         assert raw_path not in row[1]
         assert row[2] == "delivered"
@@ -1379,7 +1390,7 @@ async def test_image_only_handoff_has_receipt_and_settles_from_image_success(pha
 
     def before_output(kind):
         assert kind == "image"
-        assert _only_obligation_row(runner.session_store._db)[2] == "attempting"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "attempting"
 
     adapter = CaptureFinalComponentsAdapter(before_output)
     try:
@@ -1390,7 +1401,7 @@ async def test_image_only_handoff_has_receipt_and_settles_from_image_success(pha
             "last_prompt_tokens": 0,
         })
         await _deliver(adapter, source)
-        row = _only_obligation_row(runner.session_store._db)
+        row = _only_obligation_row(_receipt_holder(runner.session_store))
         assert "attachment response" in row[1]
         assert "https://" not in row[1]
         assert row[2] == "delivered"
@@ -1419,14 +1430,14 @@ async def test_precommit_failure_suppresses_each_final_output_surface(phase2_env
             "last_prompt_tokens": 0,
         })
         monkeypatch.setattr(
-            runner.session_store._db,
+            runner.session_store.persistence.coordination,
             "create_final_delivery_and_barrier",
             lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("injected failure")),
         )
         await _deliver(adapter, source)
         assert adapter.outputs == []
         assert adapter.sent == []
-        assert _db_counts(runner.session_store._db) == (0, 0)
+        assert _db_counts(_receipt_holder(runner.session_store)) == (0, 0)
         assert _entry(runner, source).active_turn_token, (
             "a receipt transaction failure must retain active-turn recovery evidence"
         )
@@ -1452,7 +1463,7 @@ async def test_precommit_failure_suppresses_tts_and_caption_output(phase2_env, m
         monkeypatch.setattr("tools.tts_tool.check_tts_requirements", lambda: True)
         monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", fake_tts)
         monkeypatch.setattr(
-            runner.session_store._db,
+            runner.session_store.persistence.coordination,
             "create_final_delivery_and_barrier",
             lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("injected failure")),
         )
@@ -1489,7 +1500,7 @@ async def test_attachment_aggregate_failure_settles_handoff_as_failed(phase2_env
             "last_prompt_tokens": 0,
         })
         await _deliver(adapter, source)
-        assert _only_obligation_row(runner.session_store._db)[2] == "failed"
+        assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "failed"
         assert adapter.outputs == ["document", "text"]
         assert all("attachment response" not in message[1] for message in adapter.sent)
     finally:
@@ -1512,7 +1523,7 @@ async def test_empty_extracted_handoff_explicitly_cancels_its_active_turn(phase2
         })
         await _deliver(adapter, source)
         assert adapter.outputs == []
-        assert _db_counts(runner.session_store._db) == (0, 0)
+        assert _db_counts(_receipt_holder(runner.session_store)) == (0, 0)
         assert _entry(runner, source).active_turn_token is None
     finally:
         _close_runner(runner)
@@ -1528,7 +1539,7 @@ def test_worker_starts_after_runner_is_fully_initialized_without_claiming_pendin
     try:
         entry = old_store.get_or_create_session(source)
         _seed_barrier(
-            old_store._db,
+            _receipt_holder(old_store),
             entry,
             obligation_id="startup-construction-pending",
             actions=[
@@ -1553,7 +1564,7 @@ def test_worker_starts_after_runner_is_fully_initialized_without_claiming_pendin
             assert self.runner.delivery_router is not None
             assert self.runner._agent_cache_lock is not None
             assert self.runner._session_db_handles_lock is not None
-            with self.runner.session_store._db._read_ctx() as conn:
+            with _receipt_holder(self.runner.session_store)._read_ctx() as conn:
                 observed["attempts"] = conn.execute(
                     "SELECT attempts FROM gateway_post_response_actions "
                     "WHERE obligation_id='startup-construction-pending'"
@@ -1624,11 +1635,11 @@ async def test_legacy_none_image_batch_override_settles_image_only_handoff(phase
             "last_prompt_tokens": 0,
         })
         await _deliver(adapter, source)
-        obligation_id, _content, state = _only_obligation_row(runner.session_store._db)
+        obligation_id, _content, state = _only_obligation_row(_receipt_holder(runner.session_store))
         assert adapter.outputs == ["image"]
         assert state == "delivered"
         assert _wait_until(
-            lambda: not runner.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(runner.session_store).has_post_response_barrier(
                 build_session_key(source), _entry(runner, source).session_id
             )
         ), obligation_id
@@ -1651,7 +1662,7 @@ def test_false_rebind_keeps_barrier_and_never_runs_later_transcript_action(
         runner = _runner(phase2_env, CaptureSlackAdapter())
         entry = _entry(runner, source)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="false-rebind",
             actions=[
@@ -1672,7 +1683,7 @@ def test_false_rebind_keeps_barrier_and_never_runs_later_transcript_action(
                 },
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1685,7 +1696,7 @@ def test_false_rebind_keeps_barrier_and_never_runs_later_transcript_action(
             lambda *_a, **_k: appended.append(True),
         )
         runner._post_response_controller.wake()
-        assert _wait_until(lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+        assert _wait_until(lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
             obligation_id
         )[0]["state"] in {"failed", "blocked"})
         assert appended == []
@@ -1704,7 +1715,7 @@ def test_non_durable_transcript_append_keeps_barrier_and_blocks_update(
         runner = _runner(phase2_env, CaptureSlackAdapter())
         entry = _entry(runner, source)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="false-append",
             actions=[
@@ -1721,7 +1732,7 @@ def test_non_durable_transcript_append_keeps_barrier_and_blocks_update(
                 },
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1734,7 +1745,7 @@ def test_non_durable_transcript_append_keeps_barrier_and_blocks_update(
             lambda *_a, **_k: updates.append(True),
         )
         runner._post_response_controller.wake()
-        assert _wait_until(lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+        assert _wait_until(lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
             obligation_id
         )[0]["state"] in {"failed", "blocked"})
         assert updates == []
@@ -1765,7 +1776,7 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
             },
         )
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="terminal-row-fields",
             actions=[
@@ -1775,7 +1786,7 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
                 }
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1783,12 +1794,13 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
         )
         runner._post_response_controller.wake()
         assert _wait_until(
-            lambda: not runner.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(runner.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             )
         )
 
-        rows = runner.session_store._db.get_messages(entry.session_id)
+        messages = runner.session_store._scoped_persistence().messages
+        rows = [row.as_wire_row() for row in messages.read_transcript(entry.session_id)]
         assert [row["role"] for row in rows] == ["session_meta", "session_meta"]
         assert rows[-1]["timestamp"] == intended["timestamp"]
         assert rows[-1]["display_metadata"] == intended["display_metadata"]
@@ -1796,7 +1808,7 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
         # A reclaimed action whose terminal row is truly identical must not
         # append another copy.
         duplicate_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="terminal-row-fields-idempotent",
             actions=[
@@ -1806,7 +1818,7 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
                 }
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (duplicate_id,),
@@ -1814,11 +1826,11 @@ def test_worker_appends_metadata_rich_terminal_row_after_same_role_mismatch(
         )
         runner._post_response_controller.wake()
         assert _wait_until(
-            lambda: not runner.session_store._db.has_post_response_barrier(
+            lambda: not _receipt_holder(runner.session_store).has_post_response_barrier(
                 entry.session_key, entry.session_id
             )
         )
-        assert len(runner.session_store._db.get_messages(entry.session_id)) == 2
+        assert len(messages.read_transcript(entry.session_id)) == 2
     finally:
         _close_runner(runner)
 
@@ -1832,7 +1844,7 @@ def test_false_finalize_keeps_requested_active_token_and_barrier(phase2_env, mon
         entry = _entry(runner, source)
         token = runner.session_store.mark_turn_active(entry.session_key)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="false-finalize",
             actions=[
@@ -1846,7 +1858,7 @@ def test_false_finalize_keeps_requested_active_token_and_barrier(phase2_env, mon
                 }
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1854,7 +1866,7 @@ def test_false_finalize_keeps_requested_active_token_and_barrier(phase2_env, mon
         )
         monkeypatch.setattr(runner.session_store, "clear_turn_active", lambda *_a: False)
         runner._post_response_controller.wake()
-        assert _wait_until(lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+        assert _wait_until(lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
             obligation_id
         )[0]["state"] in {"failed", "blocked"})
         assert _entry(runner, source).active_turn_token == token
@@ -1871,7 +1883,7 @@ def test_noop_update_keeps_barrier_and_blocks_later_action(phase2_env, monkeypat
         runner = _runner(phase2_env, CaptureSlackAdapter())
         entry = _entry(runner, source)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="false-update",
             actions=[
@@ -1888,7 +1900,7 @@ def test_noop_update_keeps_barrier_and_blocks_later_action(phase2_env, monkeypat
                 },
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1901,7 +1913,7 @@ def test_noop_update_keeps_barrier_and_blocks_later_action(phase2_env, monkeypat
             lambda *_a, **_k: appended.append(True),
         )
         runner._post_response_controller.wake()
-        assert _wait_until(lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+        assert _wait_until(lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
             obligation_id
         )[0]["state"] in {"failed", "blocked"})
         assert appended == []
@@ -1921,12 +1933,12 @@ def test_noop_topic_sync_keeps_barrier(phase2_env, monkeypatch):
     )
     try:
         runner = _runner(phase2_env, CaptureSlackAdapter())
-        runner.session_store._db.enable_telegram_topic_mode(
+        runner.session_store._scoped_persistence().routing.enable_topic_mode(
             chat_id=source.chat_id, user_id=source.user_id
         )
         entry = _entry(runner, source)
         obligation_id = _seed_barrier(
-            runner.session_store._db,
+            _receipt_holder(runner.session_store),
             entry,
             obligation_id="false-topic-sync",
             actions=[
@@ -1936,7 +1948,7 @@ def test_noop_topic_sync_keeps_barrier(phase2_env, monkeypatch):
                 }
             ],
         )
-        runner.session_store._db._execute_write(
+        _receipt_holder(runner.session_store)._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
                 (obligation_id,),
@@ -1944,7 +1956,7 @@ def test_noop_topic_sync_keeps_barrier(phase2_env, monkeypatch):
         )
         monkeypatch.setattr(runner, "_sync_telegram_topic_binding", lambda *_a, **_k: None)
         runner._post_response_controller.wake()
-        assert _wait_until(lambda: runner.session_store._db.get_post_response_barrier_diagnostics(
+        assert _wait_until(lambda: _receipt_holder(runner.session_store).get_post_response_barrier_diagnostics(
             obligation_id
         )[0]["state"] in {"failed", "blocked"})
     finally:

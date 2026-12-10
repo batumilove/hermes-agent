@@ -1,17 +1,20 @@
-version: 1
+﻿version: 1
 contracts:
 - id: telegram-reply-context-and-anchor
-  rationale: Preserve full resolved reply context and native partial quotes, keep private reply
-    anchors through missing-thread retries, and retain the authored request during compaction.
+  rationale: Preserve full resolved reply context and native partial quotes, keep
+    private reply anchors through missing-thread retries, and retain the authored
+    request during compaction.
   tests:
   - tests/gateway/test_reply_to_injection.py
   - tests/gateway/test_telegram_reply_quote.py
+  - tests/gateway/test_exhaustion_final_delivery.py
   - tests/gateway/test_telegram_thread_fallback.py
   - tests/gateway/test_queue_command.py
   - tests/agent/test_split_turn_compaction.py
 - id: producer-generation-pythonpath-isolation
-  rationale: Preserve exact producer-owned child-path filtering across dependency reselection and
-    failed-activation lease cleanup without releasing earlier successful leases.
+  rationale: Preserve exact producer-owned child-path filtering across dependency
+    reselection and failed-activation lease cleanup without releasing earlier successful
+    leases.
   tests:
   - tests/pm/test_producer_generation.py
   - tests/pm/test_lease_reselection.py
@@ -19,26 +22,27 @@ contracts:
   - tests/tools/test_build_subprocess_env.py
   - tests/tools/test_hermes_subprocess_env.py
 - id: recovered-state-and-native-freshness
-  rationale: Preserve routed test isolation, explicit DB pins, historical fork recovery layouts, ordered
-    recovery obligations, native Relay freshness after compaction, and overlapping logical-call isolation.
+  rationale: Preserve routed test isolation, explicit DB pins, historical fork recovery
+    layouts, ordered recovery obligations, native Relay freshness after compaction,
+    and overlapping logical-call isolation.
   tests:
-  - tests/hermes_state/test_default_db_profile_fixture.py
+  - tests/persistence_sqlite/core/test_default_db_profile_fixture.py
   - tests/hermes_cli/test_session_recovery_post_response.py
   - tests/hermes_cli/test_session_recovery_fork_layouts.py
   - tests/agent/test_relay_compaction_atof.py
   - tests/agent/test_relay_scope_isolation.py
   - tests/gateway/test_shutdown_completion_barrier.py
-  - tests/tools/test_delegate_fallback_matrix.py
-  - tests/tools/test_subagent_steer.py
-  - tests/hermes_state/test_session_id_recognition_recovery.py
+  - tests/agent/subagents/test_delegate_fallback_matrix.py
+  - tests/agent/subagents/test_subagent_steer.py
+  - tests/persistence_sqlite/admin/test_session_id_recognition_recovery.py
 - id: verified-import-and-dependency-scan
-  rationale: Preserve exact import provenance, later PR gates, complete registry dependency scans, and
-    bounded JWT verification without breaking key rotation.
+  rationale: Preserve exact import provenance, later PR gates, complete registry dependency
+    scans, and bounded JWT verification without breaking key rotation.
   tests:
   - tests/scripts/test_run_batumi_contracts.py
   - tests/scripts/test_fork_provenance_v2.py
   - tests/scripts/test_catalog_upstream_import.py
-  - tests/hermes_state/test_reconcile_budget.py
+  - tests/persistence_sqlite/core/test_reconcile_budget.py
   - tests/gateway/test_delivery_dead_owner.py
   - tests/hermes_cli/test_gateway_snapshot_restore_live.py
   - tests/scripts/test_fork_check_base.py
@@ -61,11 +65,6 @@ contracts:
   - tests/scripts/test_fresh_source_install.py
   - tests/test_hermes_ops_pull_budget_pin.py
   - tests/hermes_cli/test_update_lock_protocol.py
-- id: feishu-webhook-authentication
-  rationale: Preserve authenticated callback delivery while keeping invalid requests out of delivery quota
-    and bounding callback parsing and anomaly state.
-  tests:
-  - tests/plugins/platforms/feishu/test_webhook_security.py
 - id: cli-and-config
   rationale: Preserve public commands, profile loading, and config defaults.
   tests:
@@ -76,19 +75,23 @@ contracts:
 - id: state-and-sqlite
   rationale: Preserve existing databases, handoff state, and concurrent reads.
   tests:
-  - tests/hermes_state/test_hermes_state.py
-  - tests/hermes_state/test_session_db_read_path_split.py
+  - tests/persistence_sqlite/core/test_database_pragmas.py
+  - tests/persistence_sqlite/conversation_store/test_message_search.py
+  - tests/persistence_sqlite/conversation_store/test_session_titles.py
+  - tests/persistence_sqlite/conversation_store/test_session_listing.py
+  - tests/persistence_sqlite/core/test_holder_read_path_split.py
   - tests/test_session_db_recall_reader.py
   - tests/hermes_cli/test_session_handoff.py
-  - tests/hermes_state/test_async_write_admission.py
+  - tests/persistence_sqlite/core/test_async_write_admission.py
   - tests/agent/test_serial_daemon_reservations.py
-  - tests/hermes_state/test_side_effect_evidence_roundtrip.py
-  - tests/hermes_state/test_post_response_adapter_owner.py
-  - tests/hermes_state/test_performance_pragmas.py
-  - tests/hermes_state/test_fts_sanitizer.py
-  - tests/hermes_state/test_message_lineage_contracts.py
+  - tests/persistence_sqlite/core/test_side_effect_evidence_roundtrip.py
+  - tests/persistence_sqlite/core/test_post_response_adapter_owner.py
+  - tests/persistence_sqlite/core/test_performance_pragmas.py
+  - tests/persistence_sqlite/core/test_fts_sanitizer.py
+  - tests/persistence_sqlite/core/test_message_lineage_contracts.py
 - id: plugins
-  rationale: Preserve plugin discovery, lifecycle hooks, profile-owned runtime roles, isolated host context, and skill exposure.
+  rationale: Preserve plugin discovery, lifecycle hooks, profile-owned runtime roles,
+    isolated host context, and skill exposure.
   tests:
   - tests/hermes_cli/test_plugins_module_eviction.py
   - tests/hermes_cli/test_plugins.py
@@ -121,6 +124,7 @@ contracts:
   tests:
   - tests/cron/test_external_fire_rejection_audit.py
   - tests/cron/test_scheduler.py
+  - tests/cron/scheduler/test_maintenance_admission.py
   - tests/cron/test_cron_no_agent.py
   - tests/cron/test_shutdown_interrupt.py
   - tests/cron/test_scheduler_shutdown_guard.py
@@ -175,21 +179,26 @@ contracts:
   - tests/docker/test_container_restart.py
   - tests/docker/test_gateway_run_supervised.py
   - tests/e2e/core/upgrade/test_lifecycle_fixture.py
+- id: feishu-installation
+  rationale: Keep the reviewed Feishu webhook patch through catalog installation,
+    migration and updates while preserving official source provenance.
+  tests:
+  - tests/hermes_cli/test_plugins_fork_overlay.py
 - id: langfuse
   rationale: Preserve fail-open tracing and SDK selection after catalog migration.
   tests:
   - tests/plugins/external/test_langfuse_plugin.py
   - tests/plugins/external/test_langfuse_tracing.py
   - tests/plugins/external/test_langfuse_dependencies.py
-
 - id: shared-daemon-fork-boundaries
-  rationale: Preserve fork maintenance admission, cleanup ownership, worker policy and durable evidence across daemon workers.
+  rationale: Preserve fork maintenance admission, cleanup ownership, worker policy
+    and durable evidence across daemon workers.
   tests:
   - tests/gateway/test_daemon_external_drain.py
   - tests/gateway/test_daemon_cache_boundary.py
   - tests/gateway/test_session_kanban_required_skills.py
   - tests/gateway/test_session_kanban.py
   - tests/gateway/test_shutdown_runtime_ownership.py
-  - tests/hermes_state/test_runtime_worker_operations.py
+  - tests/persistence_sqlite/workers/test_runtime_worker_operations.py
   - tests/gateway/test_daemon_handoff_completion.py
   - tests/gateway/test_session_authority.py

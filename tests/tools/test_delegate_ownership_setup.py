@@ -4,7 +4,7 @@ import unittest
 from concurrent.futures import Future
 from unittest.mock import MagicMock, patch
 from tests.tools.test_delegate import _make_mock_parent
-from tools.delegate_tool import delegate_task, _build_child_agent, _run_single_child
+from agent.subagents.spawn import delegate_task, _build_child_agent, _run_single_child
 
 class TestRetainedForkOwnership(unittest.TestCase):
 
@@ -65,7 +65,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
 
     def test_batch_build_failure_retires_already_registered_children(self):
         """A later construction failure cannot strand earlier batch children."""
-        from tools.delegate_tool import _install_deferred_child_close_gate
+        from agent.subagents.spawn import _install_deferred_child_close_gate
 
         parent = _make_mock_parent(depth=0)
         child = MagicMock()
@@ -84,7 +84,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
             return child
 
         with patch(
-            "tools.delegate_tool._build_child_preserving_parent_tools",
+            "agent.subagents.spawn._build_child_preserving_parent_tools",
             side_effect=build,
         ):
             result = json.loads(
@@ -103,7 +103,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
 
     def test_batch_submit_failure_retires_every_built_child(self):
         """Executor rejection cannot strand the prebuilt batch."""
-        from tools.delegate_tool import _install_deferred_child_close_gate
+        from agent.subagents.spawn import _install_deferred_child_close_gate
 
         parent = _make_mock_parent(depth=0)
         children = []
@@ -139,10 +139,10 @@ class TestRetainedForkOwnership(unittest.TestCase):
 
         with (
             patch(
-                "tools.delegate_tool._build_child_preserving_parent_tools",
+                "agent.subagents.spawn._build_child_preserving_parent_tools",
                 side_effect=build,
             ),
-            patch("tools.daemon_pool.DaemonThreadPoolExecutor", _RejectingExecutor),
+            patch("agent.daemon_pool.DaemonThreadPoolExecutor", _RejectingExecutor),
         ):
             result = json.loads(
                 delegate_task(
@@ -169,7 +169,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
 
     def test_batch_submit_failure_preserves_completed_prior_result(self):
         """A completed earlier future must not be replaced by fabricated zeros."""
-        from tools.delegate_tool import _install_deferred_child_close_gate
+        from agent.subagents.spawn import _install_deferred_child_close_gate
 
         parent = _make_mock_parent(depth=0)
         children = []
@@ -210,11 +210,11 @@ class TestRetainedForkOwnership(unittest.TestCase):
 
         with (
             patch(
-                "tools.delegate_tool._build_child_preserving_parent_tools",
+                "agent.subagents.spawn._build_child_preserving_parent_tools",
                 side_effect=build,
             ),
             patch(
-                "tools.daemon_pool.DaemonThreadPoolExecutor",
+                "agent.daemon_pool.DaemonThreadPoolExecutor",
                 _CompleteThenRejectExecutor,
             ),
         ):
@@ -240,7 +240,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
             self.assertNotIn(child, parent._active_children)
 
     def test_run_single_child_binds_exact_leased_credential_not_global_cursor(self):
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         leased_entry = MagicMock(id="cred-b")
         wrong_current = MagicMock(id="cred-a")
@@ -270,7 +270,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
         child._credential_pool.release_lease.assert_called_once_with("cred-b")
 
     def test_run_single_child_fails_closed_if_leased_entry_disappears(self):
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         child = MagicMock()
 
@@ -292,7 +292,7 @@ class TestRetainedForkOwnership(unittest.TestCase):
         child._credential_pool.release_lease.assert_called_once_with("cred-gone")
 
     def test_lease_acquisition_failure_still_closes_child(self):
-        from tools.delegate_tool import _run_single_child
+        from agent.subagents.spawn import _run_single_child
 
         child = MagicMock()
 
