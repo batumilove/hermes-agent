@@ -3,7 +3,7 @@
 Live evidence (2026-08-19 06:00-06:22Z, gateway MainPID 3141597): write-heavy
 runs from 137 SessionDB instances convoyed on one state.db WAL write lock
 with only per-instance jitter retry between them. The persistence layer now
-bounds this via ``hermes_state.SessionDBWriteAdmission`` (keyed by db path);
+bounds this via ``persistence.core.write_admission.SessionDBWriteAdmission`` (keyed by db path);
 this module gives the gateway's agent-serving endpoints the front door:
 
 * ``try_acquire_turn_admission`` — non-blocking admission for a whole agent
@@ -12,7 +12,7 @@ this module gives the gateway's agent-serving endpoints the front door:
   HTTP 429 + ``Retry-After`` without spawning any agent work.
 * ``get_admission_for_profile`` — the per-profile TURN controller shared by
   every endpoint serving the same profile home. Deliberately a SEPARATE
-  controller from ``hermes_state``'s per-path disk-admission registry: a
+  controller from the per-path disk-admission registry: a
   turn must not consume a disk-write slot while the model streams (it holds
   no write lock then), so the two bounds are sized and released
   independently — one turn valve per profile, one disk admission per
@@ -40,7 +40,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from hermes_state import (
+from persistence.core.write_admission import (
     SessionDBWriteAdmission,
     SessionDBWriteAdmissionFullError,
 )

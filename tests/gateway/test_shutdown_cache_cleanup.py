@@ -19,6 +19,7 @@ import pytest
 
 # Import the module (not the class) to reach stop() and helpers
 import gateway.run as gw_mod
+from tests.gateway.restart_test_helpers import make_restart_runner
 
 
 # ---------------------------------------------------------------------------
@@ -29,6 +30,9 @@ class _FakeGateway(gw_mod.GatewayRunner):
     """Use the real shutdown surface with isolated adapters and inline resource cleanup."""
 
     def __init__(self):
+        runner, _adapter = make_restart_runner()
+        self.__dict__.update(runner.__dict__)
+        self._systemd_watchdog = None
         self._running = True
         self._draining = False
         self._restart_requested = False
@@ -43,7 +47,6 @@ class _FakeGateway(gw_mod.GatewayRunner):
         self._restart_drain_timeout = 0.01
         # stop() reads the systemd-budget-clamped effective timeout
         self._running_agents = {}
-        self._running_agents_ts = {}
         self._agent_cache = OrderedDict()
         self._agent_cache_lock = threading.Lock()
         self.adapters = {}
@@ -51,14 +54,12 @@ class _FakeGateway(gw_mod.GatewayRunner):
         self._failed_platforms = []
         self._shutdown_event = asyncio.Event()
         self._pending_messages = {}
-        self._pending_approvals = {}
         self.session_store = SimpleNamespace()
         self._async_session_store = SimpleNamespace(
             _store=self.session_store,
             mark_resume_pending_batch=AsyncMock(side_effect=lambda keys, reason: list(keys)),
             clear_resume_pending=AsyncMock(),
         )
-        self._busy_ack_ts = {}
 
     @property
     def _stopsec_headroom(self):
@@ -116,11 +117,15 @@ class _FakeGateway(gw_mod.GatewayRunner):
         pass
 
     async def _drain_active_agents(self, timeout, cron_timeout=None, **kwargs):
-        return {}, False
+        # The fake turns settle during drain, before their resources can be released.
+        active = dict(self._running_agents)
+        self._running_agents.clear()
+        return active, False
 
     async def _finalize_shutdown_agents(self, agents):
         for agent in agents.values():
             self._cleanup_agent_resources(agent)
+        return True
 
     def _cleanup_agent_resources(self, agent):
         return gw_mod.GatewayRunner._cleanup_agent_resources(self, agent)
@@ -130,7 +135,6 @@ class _FakeGateway(gw_mod.GatewayRunner):
 
     def _release_running_agent_state(self, session_key, **_kwargs):
         agent = self._running_agents.pop(session_key, None)
-        self._running_agents_ts.pop(session_key, None)
         self._cleanup_agent_resources(agent)
         return agent is not None
 

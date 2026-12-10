@@ -39,7 +39,8 @@ def ownership_runner():
         return subprocess.run(
             [sudo, "-n", "sh", "-c", script],
             capture_output=True, text=True, timeout=10, check=True,
-            env={"PATH": "/usr/bin:/bin"},
+            # macOS keeps chown in /usr/sbin; keep host system utilities reachable.
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
         )
 
     return run

@@ -17,7 +17,7 @@ class ApiFailure(dict):
         self.body = body
         self.retry_after = None
         try:
-            delay = float(retry_after)
+            delay = float(retry_after) if retry_after is not None else -1.0
             if math.isfinite(delay) and delay >= 0:
                 self.retry_after = delay
         except (TypeError, ValueError):

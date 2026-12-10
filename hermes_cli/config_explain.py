@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from hermes_yaml import YAMLError
+from hermes_cli._startup_fast import project_root_str
 
 KEY = "approvals.destructive_slash_confirm"
 
@@ -54,7 +55,7 @@ def explain_config(key: str, *, profile_selection="environment") -> dict:
         # YAML exception strings may include unrelated credentials; never serialize them.
         result["blockers"] = ["configuration_resolution_failed"]
         return result
-    root = Path(__file__).resolve().parent.parent
+    root = Path(project_root_str())
     result.update(status="ok", value=value,
                   origin="managed" if managed_present[0] else "profile" if user_present[0] else "default",
                   profile_key_present=user_present[0], managed_key_present=managed_present[0],
@@ -67,7 +68,7 @@ def explain_config(key: str, *, profile_selection="environment") -> dict:
                       for name in ("hermes_cli/config_layers.py", "hermes_cli/config.py", "hermes_cli/config_defaults.py",
                                    "hermes_cli/config_explain.py", "hermes_cli/config_explain_entry.py",
                                    "hermes_cli/profile_selection.py", "hermes_cli/profiles.py",
-                                   "hermes_cli/managed_scope.py", "hermes_constants.py", "utils.py",
+                                   "hermes_cli/managed_scope.py", "hermes_constants.py", "utils/__init__.py", "utils/files.py",
                                    "hermes_yaml.py", "gateway/run_busy.py")}})
     return result
 

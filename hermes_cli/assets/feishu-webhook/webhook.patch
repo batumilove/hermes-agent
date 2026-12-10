@@ -1,0 +1,521 @@
+diff --git a/adapter.py b/adapter.py
+--- a/adapter.py
++++ b/adapter.py
+@@ -42,6 +42,13 @@
+ from urllib.error import HTTPError, URLError
+ from urllib.parse import urlencode
+ from urllib.request import Request, urlopen
++
++from .webhook_security import (
++    InvalidFeishuMessagePayload as _InvalidFeishuMessagePayload,
++    WebhookRejection, authenticate_webhook_body,
++    json_containers_within_depth as _json_containers_within_depth,
++    record_webhook_anomaly,
++)
+
+ # aiohttp/websockets are independent optional deps — import outside lark_oapi
+ # so they remain available for tests and webhook mode even if lark_oapi is missing.
+@@ -165,7 +172,11 @@
+ _FEISHU_DEDUP_TTL_SECONDS = 24 * 60 * 60          # 24 hours — matches openclaw
+ _FEISHU_SENDER_NAME_TTL_SECONDS = 10 * 60          # 10 minutes sender-name cache
+ _FEISHU_WEBHOOK_MAX_BODY_BYTES = 1 * 1024 * 1024   # 1 MB body limit
+-_FEISHU_WEBHOOK_RATE_WINDOW_SECONDS = 60            # sliding window for rate limiter
++_FEISHU_WEBHOOK_RATE_WINDOW_SECONDS = 60            # fixed window for rate limiter
++_FEISHU_WEBHOOK_PREAUTH_RATE_LIMIT_MAX = 600       # separate bounded parser budget
++_FEISHU_WEBHOOK_MAX_JSON_DEPTH = 64                # bound recursive normalization
++_FEISHU_WEBHOOK_ANOMALY_MAX_KEYS = 4096
++_FEISHU_WEBHOOK_ANOMALY_SWEEP_INTERVAL_SECONDS = 60
+ _FEISHU_WEBHOOK_RATE_LIMIT_MAX = 120               # max requests per window per IP — matches openclaw
+ _FEISHU_WEBHOOK_RATE_MAX_KEYS = 4096               # max tracked keys (prevents unbounded growth)
+ _FEISHU_WEBHOOK_BODY_TIMEOUT_SECONDS = 30          # max seconds to read request body
+@@ -732,9 +743,20 @@
+
+ def _load_feishu_payload(raw_content: str) -> dict[str, Any]:
+     try:
++        if len(raw_content.encode("utf-8")) > _FEISHU_WEBHOOK_MAX_BODY_BYTES:
++            raise _InvalidFeishuMessagePayload("message content exceeds size limit")
++    except UnicodeEncodeError as exc:
++        raise _InvalidFeishuMessagePayload("message content is not valid UTF-8") from exc
++
++    try:
+         parsed = json.loads(raw_content) if raw_content else {}
+     except json.JSONDecodeError:
+         return {"text": raw_content}
++    except (ValueError, RecursionError) as exc:
++        raise _InvalidFeishuMessagePayload("message content is invalid JSON") from exc
++
++    if not _json_containers_within_depth(parsed, _FEISHU_WEBHOOK_MAX_JSON_DEPTH):
++        raise _InvalidFeishuMessagePayload("message content exceeds nesting limit")
+     return parsed if isinstance(parsed, dict) else {"content": parsed}
+
+
+@@ -1437,6 +1459,8 @@
+         self._dedup_persist_lock = asyncio.Lock()
+         self._sender_name_cache: dict[str, tuple[str, float]] = {}  # sender_id → (name, expire_at)
+         self._webhook_rate_counts: dict[str, tuple[int, float]] = {}  # rate_key → (count, window_start)
++        self._webhook_preauth_counts: dict[str, tuple[int, float]] = {}
++        self._webhook_anomaly_next_sweep_at = 0.0
+         self._webhook_anomaly_counts: dict[str, tuple[int, str, float]] = {}  # ip → (count, last_status, first_seen)
+         self._card_action_tokens: dict[str, float] = {}  # token → first_seen_time
+         # thread_id → newest message_id in that topic (LRU). Feishu rejects
+@@ -2286,10 +2310,13 @@
+             if reason == "group_policy_rejected":
+                 self._warn_once_empty_allowlist_deny(getattr(message, "chat_id", "") or "")
+             return
+-        await self._process_inbound_message(
+-            data=data, message=message, sender_id=getattr(sender, "sender_id", None),
+-            chat_type=getattr(message, "chat_type", "p2p"), message_id=message_id, is_bot=_is_bot_sender(sender),
+-        )
++        try:
++            await self._process_inbound_message(
++                data=data, message=message, sender_id=getattr(sender, "sender_id", None),
++                chat_type=getattr(message, "chat_type", "p2p"), message_id=message_id, is_bot=_is_bot_sender(sender),
++            )
++        except (_InvalidFeishuMessagePayload, RecursionError):
++            logger.warning("[Feishu] Dropping message with invalid nested content: %s", message_id)
+
+     def _on_message_read_event(self, data: P2ImMessageMessageReadV1) -> None:
+         """Ignore read-receipt events that Hermes does not act on."""
+@@ -2618,18 +2645,7 @@
+
+     # --- Webhook server and security ---
+     def _record_webhook_anomaly(self, remote_ip: str, status: str) -> None:
+-        """Count consecutive error responses per IP (openclaw createWebhookAnomalyTracker); WARN every threshold."""
+-        now = time.time()
+-        count, _last_status, first_seen = self._webhook_anomaly_counts.get(remote_ip) or (0, "", now)
+-        if count and now - first_seen >= _FEISHU_WEBHOOK_ANOMALY_TTL_SECONDS:
+-            count, first_seen = 0, now  # TTL expired — start fresh
+-        count += 1
+-        if count % _FEISHU_WEBHOOK_ANOMALY_THRESHOLD == 0:
+-            logger.warning(
+-                "[Feishu] Webhook anomaly: %d consecutive error responses (%s) from %s over the last %.0fs",
+-                count, status, remote_ip, now - first_seen,
+-            )
+-        self._webhook_anomaly_counts[remote_ip] = (count, status, first_seen)
++        record_webhook_anomaly(self, remote_ip, status)
+
+     def _clear_webhook_anomaly(self, remote_ip: str) -> None:
+         """Reset the anomaly counter for remote_ip after a successful request."""
+@@ -2880,42 +2896,24 @@
+         except Exception:
+             return self._webhook_reject(remote_ip, "400", 400, json_msg="failed to read body")
+
++        # Invalid traffic has a separate parser budget, not delivery ownership.
++        if not self._check_webhook_preauth_limit(remote_ip):
++            return self._webhook_reject(remote_ip, "429-preauth", 429, "Too Many Requests")
+         try:
+-            payload = json.loads(body_bytes.decode("utf-8"))
+-        except (json.JSONDecodeError, UnicodeDecodeError):
+-            return self._webhook_reject(remote_ip, "400", 400, json_msg="invalid json")
+-
+-        # Verification token: second defence layer beyond the signature (matches openclaw).
+-        if self._verification_token:
+-            header = payload.get("header") or {}
+-            incoming_token = str(header.get("token") or payload.get("token") or "")
+-            if not secrets_match(incoming_token, self._verification_token):
+-                logger.warning("[Feishu] Webhook rejected: invalid verification token from %s", remote_ip)
+-                return self._webhook_reject(remote_ip, "401-token", 401, "Invalid verification token")
+-
+-        # url_verification is unsigned (the token above is its only auth): no signature check, and no quota charge without a token.
+-        # Quota (key app_id:path:remote_ip, as openclaw) is charged only after auth, so forged traffic can't get real deliveries 429'd.
+-        is_url_verification = payload.get("type") == "url_verification"
+-        if self._encrypt_key and not is_url_verification and not self._is_webhook_signature_valid(request.headers, body_bytes):
+-            logger.warning("[Feishu] Webhook rejected: invalid signature from %s", remote_ip)
+-            return self._webhook_reject(remote_ip, "401-sig", 401, "Invalid signature")
+-        if (self._verification_token or not is_url_verification) and not self._check_webhook_rate_limit(f"{self._app_id}:{self._webhook_path}:{remote_ip}"):
+-            logger.warning("[Feishu] Webhook rate limit exceeded for %s", remote_ip)
++            payload, header, is_url_verification = authenticate_webhook_body(self, headers, body_bytes)
++        except WebhookRejection as exc:
++            return self._webhook_reject(remote_ip, exc.anomaly, exc.status, exc.text, exc.json_msg)
++
++        # Only configured authentication may consume the delivery quota.
++        rate_key = f"{self._app_id}:{self._webhook_path}:{remote_ip}"
++        if not self._check_webhook_rate_limit(rate_key):
+             return self._webhook_reject(remote_ip, "429", 429, "Too Many Requests")
+-
+-        # Token is checked above BEFORE reflecting the challenge, so a remote can't get its own challenge echoed.
+         if is_url_verification:
+             return web.json_response({"challenge": payload.get("challenge", "")})
+
+-        if payload.get("encrypt"):
+-            logger.error("[Feishu] Encrypted webhook payloads are not supported by Hermes webhook mode")
+-            return self._webhook_reject(
+-                remote_ip, "400-encrypted", 400, json_msg="encrypted webhook payloads are not supported",
+-            )
+-
+         self._clear_webhook_anomaly(remote_ip)
+
+-        event_type = str((payload.get("header") or {}).get("event_type") or "")
++        event_type = str(header.get("event_type") or "")
+         if event_type == "card.action.trigger":
+             return web.json_response(self._on_webhook_card_action(payload))
+         data = self._namespace_from_mapping(payload)
+@@ -2948,8 +2946,8 @@
+         if not timestamp or not nonce or not signature:
+             return False
+         try:
+-            body_str = body_bytes.decode("utf-8", errors="replace")
+-            computed = hashlib.sha256(f"{timestamp}{nonce}{self._encrypt_key}{body_str}".encode()).hexdigest()
++            prefix = f"{timestamp}{nonce}{self._encrypt_key}".encode()
++            computed = hashlib.sha256(prefix + body_bytes).hexdigest()
+             # The signature covers the timestamp, so a stale one is a captured request being replayed
+             # (the persisted message-id dedup only remembers 24 h).
+             return secrets_match(signature, computed) and timestamp_fresh(timestamp)
+@@ -2957,31 +2955,34 @@
+             logger.debug("[Feishu] Signature verification raised an exception", exc_info=True)
+             return False
+
+-    def _check_webhook_rate_limit(self, rate_key: str) -> bool:
+-        """Sliding-window limiter keyed by "{app_id}:{path}:{remote_ip}" (openclaw); table capped, fail-closed."""
++    def _check_webhook_rate_limit(self, rate_key: str, *, counts=None, limit=None) -> bool:
++        """Fixed-window source limiter; capped tables deny untracked keys when full."""
++        if counts is None:
++            counts = self._webhook_rate_counts
++        if limit is None:
++            limit = _FEISHU_WEBHOOK_RATE_LIMIT_MAX
+         now = time.time()
+-        entry = self._webhook_rate_counts.get(rate_key)
++        entry = counts.get(rate_key)
+         if entry is not None:
+             count, window_start = entry
+             if now - window_start < _FEISHU_WEBHOOK_RATE_WINDOW_SECONDS:
+-                if count >= _FEISHU_WEBHOOK_RATE_LIMIT_MAX:
++                if count >= limit:
+                     return False
+-                self._webhook_rate_counts[rate_key] = (count + 1, window_start)
++                counts[rate_key] = (count + 1, window_start)
+                 return True
+-        # New window or new key — prune stale entries when at capacity.
+-        if len(self._webhook_rate_counts) >= _FEISHU_WEBHOOK_RATE_MAX_KEYS:
+-            for k in [k for k, (_, ws) in self._webhook_rate_counts.items() if now - ws >= _FEISHU_WEBHOOK_RATE_WINDOW_SECONDS]:
+-                del self._webhook_rate_counts[k]
+-            # Still full → deny untracked keys (fail closed): the table only fills this far under
+-            # abuse, and letting untracked requests through would bypass the limiter entirely.
+-            if rate_key not in self._webhook_rate_counts and len(self._webhook_rate_counts) >= _FEISHU_WEBHOOK_RATE_MAX_KEYS:
+-                logger.warning(
+-                    "[Feishu] Webhook rate-limit table at capacity (%d keys) — denying untracked key",
+-                    _FEISHU_WEBHOOK_RATE_MAX_KEYS,
+-                )
++        if len(counts) >= _FEISHU_WEBHOOK_RATE_MAX_KEYS:
++            for key in [k for k, (_, ws) in counts.items() if now - ws >= _FEISHU_WEBHOOK_RATE_WINDOW_SECONDS]:
++                del counts[key]
++            if rate_key not in counts and len(counts) >= _FEISHU_WEBHOOK_RATE_MAX_KEYS:
+                 return False
+-        self._webhook_rate_counts[rate_key] = (1, now)
++        counts[rate_key] = (1, now)
+         return True
++
++    def _check_webhook_preauth_limit(self, remote_ip: str) -> bool:
++        return self._check_webhook_rate_limit(
++            remote_ip, counts=self._webhook_preauth_counts,
++            limit=_FEISHU_WEBHOOK_PREAUTH_RATE_LIMIT_MAX,
++        )
+
+     # --- Text batching ---
+     @staticmethod
+diff --git a/webhook_security.py b/webhook_security.py
+new file mode 100644
+--- /dev/null
++++ b/webhook_security.py
+@@ -0,0 +1,122 @@
++"""Bounded Feishu callback authentication and anomaly accounting.
++
++Ported from batumilove/hermes-agent f326dbfee43e919ee074f802b277b84ce0a6967e.
++"""
++from __future__ import annotations
++import hmac
++import json
++from typing import Any
++
++
++class InvalidFeishuMessagePayload(ValueError):
++    """Message content is unsafe to normalize recursively."""
++
++
++class WebhookRejection(ValueError):
++    """Controlled ingress rejection that the adapter renders as its HTTP response."""
++    def __init__(self, anomaly, status, text="Unauthorized", json_msg=None):
++        super().__init__(anomaly)
++        self.anomaly, self.status = anomaly, status
++        self.text, self.json_msg = text, json_msg
++
++
++def json_containers_within_depth(value: Any, max_depth: int) -> bool:
++    """Check container depth iteratively so validation cannot recurse."""
++    stack = [(iter((value,)), 0)]
++    while stack:
++        values, parent_depth = stack[-1]
++        try:
++            item = next(values)
++        except StopIteration:
++            stack.pop()
++            continue
++        if not isinstance(item, (dict, list)):
++            continue
++        depth = parent_depth + 1
++        if depth > max_depth:
++            return False
++        children = item.values() if isinstance(item, dict) else item
++        stack.append((iter(children), depth))
++    return True
++
++
++def authenticate_webhook_body(adapter, headers, body_bytes):
++    """Authenticate exact body bytes before charging the delivery quota."""
++    from . import adapter as feishu
++    if not (adapter._verification_token or adapter._encrypt_key):
++        raise WebhookRejection("401-config", 401)
++    signature_valid = False
++    if adapter._encrypt_key and headers.get("x-lark-signature"):
++        signature_valid = adapter._is_webhook_signature_valid(headers, body_bytes)
++        if not signature_valid:
++            raise WebhookRejection("401-sig", 401)
++    try:
++        payload = json.loads(body_bytes.decode("utf-8"))
++        if not isinstance(payload, dict) or not json_containers_within_depth(payload, feishu._FEISHU_WEBHOOK_MAX_JSON_DEPTH):
++            raise ValueError("invalid envelope")
++    except (ValueError, UnicodeError, RecursionError):
++        raise WebhookRejection("400", 400, json_msg="invalid json") from None
++    if "encrypt" in payload:
++        raise WebhookRejection("400-encrypted", 400, json_msg="encrypted webhook payloads are not supported")
++    header = payload.get("header")
++    if header is None:
++        header = {}
++    elif not isinstance(header, dict):
++        raise WebhookRejection("400", 400, json_msg="invalid header")
++    is_url_verification = payload.get("type") == "url_verification"
++    if is_url_verification and not adapter._verification_token:
++        raise WebhookRejection("401-token", 401)
++    if adapter._verification_token:
++        incoming_token = str(header.get("token") or payload.get("token") or "")
++        try:
++            token_valid = hmac.compare_digest(incoming_token.encode("utf-8"), adapter._verification_token.encode("utf-8"))
++        except UnicodeEncodeError:
++            token_valid = False
++        if not token_valid:
++            raise WebhookRejection("401-token", 401)
++    if adapter._encrypt_key and not is_url_verification and not signature_valid:
++        raise WebhookRejection("401-sig", 401)
++    return payload, header, is_url_verification
++
++
++def record_webhook_anomaly(self, remote_ip: str, status: str) -> None:
++    """Count repeated failures in a capped source table, sweeping at most once a minute."""
++    from . import adapter as feishu
++    now = feishu.time.time()
++    entry = self._webhook_anomaly_counts.get(remote_ip)
++    if entry is not None:
++        count, _last_status, first_seen = entry
++        if now - first_seen < feishu._FEISHU_WEBHOOK_ANOMALY_TTL_SECONDS:
++            count += 1
++            if count % feishu._FEISHU_WEBHOOK_ANOMALY_THRESHOLD == 0:
++                feishu.logger.warning(
++                    "[Feishu] Webhook anomaly: %d consecutive error responses (%s) from %s "
++                    "over the last %.0fs",
++                    count,
++                    status,
++                    remote_ip,
++                    now - first_seen,
++                )
++            self._webhook_anomaly_counts[remote_ip] = (count, status, first_seen)
++            return
++        del self._webhook_anomaly_counts[remote_ip]
++
++    if len(self._webhook_anomaly_counts) >= feishu._FEISHU_WEBHOOK_ANOMALY_MAX_KEYS:
++        if now < self._webhook_anomaly_next_sweep_at:
++            return
++        self._webhook_anomaly_next_sweep_at = (
++            now + feishu._FEISHU_WEBHOOK_ANOMALY_SWEEP_INTERVAL_SECONDS
++        )
++        expired_ips = [
++            ip
++            for ip, (_count, _status, first_seen) in self._webhook_anomaly_counts.items()
++            if now - first_seen >= feishu._FEISHU_WEBHOOK_ANOMALY_TTL_SECONDS
++        ]
++        for ip in expired_ips:
++            del self._webhook_anomaly_counts[ip]
++
++        if len(self._webhook_anomaly_counts) >= feishu._FEISHU_WEBHOOK_ANOMALY_MAX_KEYS:
++            return
++
++    # First occurrence, or a replacement after the prior entry expired.
++    self._webhook_anomaly_counts[remote_ip] = (1, status, now)
+diff --git a/tests/test_webhook_callbacks.py b/tests/test_webhook_callbacks.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_webhook_callbacks.py
+@@ -0,0 +1,174 @@
++"""Ordinary callback and bookkeeping contracts for the reviewed Feishu overlay.
++
++Uses valid callbacks and direct state operations; no network calls or attack payloads.
++"""
++from __future__ import annotations
++
++import asyncio
++import hashlib
++import json
++import time
++from types import SimpleNamespace
++from unittest.mock import Mock
++
++import pytest
++
++from feishu_plugin import adapter as feishu
++from gateway.config import PlatformConfig
++
++
++_SOURCE = "127.0.0.1"
++_TOKEN = "callback-test-token"
++_KEY = "callback-test-signing-key"
++
++
++class _Content:
++    def __init__(self, body: bytes):
++        self.body = body
++
++    async def readexactly(self, size: int) -> bytes:
++        if len(self.body) < size:
++            raise asyncio.IncompleteReadError(self.body, size)
++        return self.body[:size]
++
++
++def _adapter(*, token: str = _TOKEN, key: str = ""):
++    return feishu.FeishuAdapter(PlatformConfig(extra={
++        "verification_token": token, "encrypt_key": key, "app_id": "callback-test-app",
++    }))
++
++
++def _request(payload, *, key: str = ""):
++    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
++    headers = {"Content-Type": "application/json; charset=utf-8"}
++    if key:
++        timestamp, nonce = str(int(time.time())), "callback-test-nonce"
++        headers.update({
++            "x-lark-request-timestamp": timestamp,
++            "x-lark-request-nonce": nonce,
++            "x-lark-signature": hashlib.sha256(f"{timestamp}{nonce}{key}".encode() + body).hexdigest(),
++        })
++    return SimpleNamespace(
++        remote=_SOURCE, headers=headers, content_length=len(body), content=_Content(body),
++    )
++
++
++def _send(adapter, payload, *, key: str = ""):
++    return asyncio.run(adapter._handle_webhook_request(_request(payload, key=key)))
++
++
++def _event(event_type: str, token: str = _TOKEN):
++    return {"schema": "2.0", "header": {"event_type": event_type, "token": token}, "event": {}}
++
++
++def test_token_authenticated_challenge_with_signing_configured():
++    adapter = _adapter(key=_KEY)
++    response = _send(adapter, {"type": "url_verification", "token": _TOKEN, "challenge": "setup-check"})
++    assert response.status == 200
++    assert json.loads(response.text) == {"challenge": "setup-check"}
++
++
++def test_signed_utf8_message_preserves_callback_content():
++    adapter = _adapter(key=_KEY)
++    adapter._on_message_event = Mock()
++    payload = _event("im.message.receive_v1")
++    payload["event"] = {"message": {"message_id": "om_callback", "content": '{"text":"გამარჯობა 世界"}'}}
++    response = _send(adapter, payload, key=_KEY)
++    assert response.status == 200
++    assert json.loads(response.text) == {"code": 0, "msg": "ok"}
++    data = adapter._on_message_event.call_args.args[0]
++    assert data.event.message.content == payload["event"]["message"]["content"]
++    assert data.header.event_type == "im.message.receive_v1"
++
++
++def test_signature_only_event_remains_supported():
++    adapter = _adapter(token="", key=_KEY)
++    adapter._on_message_event = Mock()
++    assert _send(adapter, _event("im.message.receive_v1", token=""), key=_KEY).status == 200
++    adapter._on_message_event.assert_called_once()
++
++
++@pytest.mark.parametrize(("event_type", "handler"), [
++    ("im.message.receive_v1", "_on_message_event"),
++    ("im.message.message_read_v1", "_on_message_read_event"),
++    ("im.chat.member.bot.added_v1", "_on_bot_added_to_chat"),
++    ("im.chat.member.bot.deleted_v1", "_on_bot_removed_from_chat"),
++    ("drive.notice.comment_add_v1", "_on_drive_comment_event"),
++    ("vc.bot.meeting_invited_v1", "_on_meeting_invited_event"),
++])
++def test_authenticated_callback_routes_to_existing_handler(event_type, handler):
++    adapter = _adapter()
++    callback = Mock()
++    setattr(adapter, handler, callback)
++    assert _send(adapter, _event(event_type)).status == 200
++    callback.assert_called_once()
++    assert callback.call_args.args[0].header.event_type == event_type
++
++
++def test_card_callback_keeps_mapping_and_response():
++    adapter = _adapter()
++    payload = _event("card.action.trigger")
++    payload["event"] = {"operator": {"open_id": "ou_callback"}, "action": {"value": {"kind": "choice"}}}
++    adapter._on_webhook_card_action = Mock(return_value={"toast": {"type": "info", "content": "Received"}})
++    response = _send(adapter, payload)
++    assert response.status == 200
++    assert json.loads(response.text) == {"toast": {"type": "info", "content": "Received"}}
++    adapter._on_webhook_card_action.assert_called_once_with(payload)
++
++
++def test_reaction_callback_keeps_event_type():
++    adapter = _adapter()
++    adapter._on_reaction_event = Mock()
++    event_type = "im.message.reaction.created_v1"
++    assert _send(adapter, _event(event_type)).status == 200
++    received_type, data = adapter._on_reaction_event.call_args.args
++    assert received_type == data.header.event_type == event_type
++
++
++@pytest.mark.parametrize(("content", "expected"), [
++    ('{"text":"Hello"}', {"text": "Hello"}),
++    ('{"content":[[{"tag":"text","text":"Hello"}]]}', {"content": [[{"tag": "text", "text": "Hello"}]]}),
++    ("Plain text fallback", {"text": "Plain text fallback"}),
++    ('["item"]', {"content": ["item"]}),
++    ("", {}),
++])
++def test_ordinary_message_content_normalization(content, expected):
++    assert feishu._load_feishu_payload(content) == expected
++
++
++def test_parser_and_delivery_accounting_have_independent_windows(monkeypatch):
++    adapter = _adapter()
++    adapter._on_message_event = Mock()
++    monkeypatch.setattr(feishu.time, "time", lambda: 1000.0)
++    assert _send(adapter, _event("im.message.receive_v1")).status == 200
++    rate_key = f"{adapter._app_id}:{adapter._webhook_path}:{_SOURCE}"
++    assert adapter._webhook_preauth_counts[_SOURCE] == (1, 1000.0)
++    assert adapter._webhook_rate_counts[rate_key] == (1, 1000.0)
++    monkeypatch.setattr(feishu.time, "time", lambda: 1000.0 + feishu._FEISHU_WEBHOOK_RATE_WINDOW_SECONDS)
++    assert _send(adapter, _event("im.message.receive_v1")).status == 200
++    assert adapter._webhook_preauth_counts[_SOURCE][0] == 1
++    assert adapter._webhook_rate_counts[rate_key][0] == 1
++
++
++def test_successful_event_clears_source_anomaly():
++    adapter = _adapter()
++    adapter._on_message_event = Mock()
++    adapter._record_webhook_anomaly(_SOURCE, "400")
++    adapter._record_webhook_anomaly("other-source", "408")
++    assert _send(adapter, _event("im.message.receive_v1")).status == 200
++    assert _SOURCE not in adapter._webhook_anomaly_counts
++    assert adapter._webhook_anomaly_counts["other-source"][0] == 1
++
++
++def test_anomaly_bookkeeping_reuses_expired_slots(monkeypatch):
++    adapter = _adapter()
++    monkeypatch.setattr(feishu, "_FEISHU_WEBHOOK_ANOMALY_MAX_KEYS", 2)
++    monkeypatch.setattr(feishu.time, "time", lambda: 1000.0)
++    adapter._record_webhook_anomaly("source-a", "400")
++    adapter._record_webhook_anomaly("source-b", "408")
++    adapter._record_webhook_anomaly("source-c", "400")
++    assert set(adapter._webhook_anomaly_counts) == {"source-a", "source-b"}
++    monkeypatch.setattr(feishu.time, "time", lambda: 1000.0 + feishu._FEISHU_WEBHOOK_ANOMALY_TTL_SECONDS)
++    adapter._record_webhook_anomaly("source-c", "400")
++    assert set(adapter._webhook_anomaly_counts) == {"source-c"}
++    assert adapter._webhook_anomaly_counts["source-c"][0] == 1

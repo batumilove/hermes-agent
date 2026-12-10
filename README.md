@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live
 
 This fork supports standard Linux and macOS on **x86_64 and ARM64**.
 Linux under WSL2 is supported. Native Windows and Android/Termux are unsupported.
-See the [platform support policy](website/docs/getting-started/platform-support.md).
+See the [platform support policy](apps/docs/content/en/getting-started/platform-support.md).
 
 After installation:
 
@@ -169,7 +169,7 @@ What gets imported from OpenClaw:
 
 We welcome contributions! See the [Contributing Guide](https://hermes-agent.nousresearch.com/docs/developer-guide/contributing) for development setup, code style, and PR process.
 
-Start with the [PM developer workflow](website/docs/reference/package-management.md#developer-workflow)
+Start with the [PM developer workflow](apps/docs/content/en/reference/package-management.md#developer-workflow)
 for activation, daily use, dependency changes, and leaving the environment.
 [Development Setup](CONTRIBUTING.md#development-setup) covers the separate test environment and verification commands.
 
@@ -188,5 +188,7 @@ for activation, daily use, dependency changes, and leaving the environment.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+**Forks & third-party credentials:** Open-source forks and redistributions of Hermes Agent need their own Google Cloud OAuth client and must not reuse Nous Research's Client ID. A fork's own client will not get Connect with Gemini access unless Google approves it.
 
 Built by [Nous Research](https://nousresearch.com).

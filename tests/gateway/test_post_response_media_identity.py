@@ -1,5 +1,6 @@
 """Durable media-only receipt identity and replay idempotence."""
 import pytest
+from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.test_post_response_delivery import (
     AsyncMock,
     CaptureFinalComponentsAdapter,
@@ -39,11 +40,11 @@ async def test_media_only_missing_message_ids_get_distinct_safe_handoff_obligati
             {"final_response": "MEDIA:" + second_path, "messages": [], "api_calls": 1},
         ])
         await _deliver(adapter, source, message_id="", text="first")
-        assert _wait_until(lambda: not runner.session_store._db.has_post_response_barrier(
+        assert _wait_until(lambda: not runner.session_store.persistence.coordination.has_post_response_barrier(
             build_session_key(source), _entry(runner, source).session_id
         ))
         await _deliver(adapter, source, message_id="", text="second")
-        with runner.session_store._db._read_ctx() as conn:
+        with raw_holder(runner.session_store.persistence)._read_ctx() as conn:
             rows = conn.execute(
                 "SELECT obligation_id, content FROM delivery_obligations ORDER BY obligation_id"
             ).fetchall()
@@ -83,7 +84,7 @@ def test_same_missing_id_media_handoff_replay_is_idempotent(phase2_env):
         first_id = handoff.obligation_id
         assert runner._prepare_final_response_handoff(handoff, text_content=recovery, event=event)
         assert handoff.obligation_id == first_id
-        assert _db_counts(runner.session_store._db)[0] == 1
-        assert raw_path not in _only_obligation_row(runner.session_store._db)[1]
+        assert _db_counts(raw_holder(runner.session_store.persistence))[0] == 1
+        assert raw_path not in _only_obligation_row(raw_holder(runner.session_store.persistence))[1]
     finally:
         _close_runner(runner)

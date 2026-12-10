@@ -154,8 +154,10 @@ def test_scheduler_marks_only_generated_named_topic_as_ephemeral():
             return True
 
     deliver = AsyncMock(return_value=SimpleNamespace(success=True, raw_response=None))
+    ensure_topic = AsyncMock(return_value="38049")
     with (
         patch("gateway.config.load_gateway_config", return_value=config),
+        patch("gateway.delivery._ensure_named_dm_topic", new=ensure_topic),
         patch(
             "cron.scheduler.load_config",
             return_value={
@@ -191,10 +193,15 @@ def test_scheduler_marks_only_generated_named_topic_as_ephemeral():
         )
 
     assert error is None
+    ensure_topic.assert_awaited_once()
+    assert ensure_topic.await_args.kwargs == {"refresh": False, "persist": False}
+    assert ensure_topic.await_args.args[1] == "722341991"
+    assert ensure_topic.await_args.args[2].startswith("Cron: Report · job1 · ")
     route_metadata = deliver.await_args.args[2]
     assert route_metadata == {
         "job_id": "job1",
-        "_telegram_ephemeral_dm_topic": True,
+        "thread_id": "38049",
+        "telegram_dm_topic_created_for_send": True,
         "strict_topic": True,
         "notify": True,
     }

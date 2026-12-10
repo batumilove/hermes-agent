@@ -13,6 +13,7 @@ import subprocess as sp
 import pytest
 
 from hermes_cli import left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 from hermes_cli import plugin_catalog as pc_cat
 from hermes_cli import plugins_cmd as pc
 from hermes_cli import plugins_manifest
@@ -73,8 +74,8 @@ def test_install_by_catalog_name_refused_on_every_surface_when_version_is_not_ad
 
     said: list[str] = []
     feature = lcm.LeftCoreFeature(plugin="cat-plugin", label="Cat", in_use=lambda *_a, **_k: True, unchanged="x")
-    assert lcm._install_one(gated["plugins_dir"].parent, feature,
-                            install=lcm._install_into(gated["plugins_dir"].parent), say=said.append) is False
+    assert lcm_migrate._install_one(gated["plugins_dir"].parent, feature,
+                            install=lcm_migrate._install_into(gated["plugins_dir"].parent), say=said.append) is False
     assert refusal.rstrip(".") in said[0]
 
     assert not (gated["plugins_dir"] / "cat-plugin").exists()

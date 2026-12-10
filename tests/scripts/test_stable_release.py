@@ -17,7 +17,6 @@ from scripts.releases.draft_warning import (
 )
 from scripts.releases import lanes as lane_set
 
-LEGACY_DEFAULT = frozenset(lane_set.NAMES) - {"macos-intel", "termux"}
 from scripts.releases.stable import (
     check_claim, ensure_final_tag, gate_expectations, plan_receipt_transitions, plan_transitions, read_manifest,
     require_stable_identity, require_success, validate_candidates, validate_receipt,
@@ -26,6 +25,15 @@ from scripts.releases.versioning import tag_record
 
 BASE = "https://releases.example"
 ROOT = Path(__file__).resolve().parents[2]
+LEGACY_DEFAULT = frozenset(lane_set.NAMES) - {"macos-intel", "termux", *lane_set.DIAGNOSTIC_LANES}
+
+
+def _historical_lanes(*, only=lane_set.DEFAULT, with_=(), without=()):
+    """Read archived claims without applying admission policy for new builds."""
+    return lane_set.claim_lanes({
+        "lanes": sorted((set(only) | set(with_)) - set(without)),
+        "lanesRevision": lane_set.LANES_REVISION,
+    })
 
 
 def candidates(tag, commit, digest, archive=None):
@@ -85,10 +93,10 @@ def test_gate_requires_every_success_including_real_cli(tmp_path):
 
 
 @pytest.mark.parametrize("lanes", [
-    lane_set.select(without=lane_set.BUNDLES),
-    lane_set.select(without=lane_set.NAMES[5:]),
-    lane_set.select(only=["windows", "docker"]),
-    lane_set.select(only=[]),
+    _historical_lanes(without=lane_set.BUNDLES),
+    _historical_lanes(without=lane_set.NAMES[6:]),
+    _historical_lanes(only=["windows", "docker"]),
+    _historical_lanes(only=[]),
 ])
 def test_gate_requires_every_lane_removed_job_to_have_skipped(tmp_path, lanes):
     required = ["admit", *lane_set.JOB_LANES]
@@ -257,7 +265,7 @@ def test_transitions_bind_all_arches_identity_version_and_archive():
     old = candidates("v1.2.3", "a" * 40, "1" * 64)
     new = candidates("v1.2.4", "b" * 40, "2" * 64, archive="rc.1-v1.2.4")
     require_stable_identity(new["tag"], new["commit"])
-    for tag in ("v1.2.4+canary.20260907T143420Z", "v1.2.4-rc", "rc.1-v1.2.4"):
+    for tag in ("canary.20260907T143420Z-v1.2.4", "v1.2.4-rc", "rc.1-v1.2.4"):
         with pytest.raises(ValueError):
             require_stable_identity(tag, new["commit"])
     transitions = plan_transitions(old, new, BASE)
@@ -321,6 +329,13 @@ def https_origin(tmp_path, monkeypatch):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            requests.append(self.path)
+            item = self.server.store.get(self.path.lstrip('/'))
+            self.send_response(200 if item else 404)
+            self.send_header("Content-Length", str(len(item[0])) if item else "0")
+            self.end_headers()
+
         def do_GET(self):
             requests.append(self.path)
             if self.path in ("/same", "/cross"):
@@ -448,8 +463,8 @@ def test_claim_object_movement_and_lightweight_tags_fail_closed(tmp_path, monkey
         "claim_tag": "rc.1-v1.2.3", "claim_object": claim_object,
         "tag": "v1.2.3", "version": "1.2.3", "attempt": 1, "commit": commit,
         # A claim cut before lanes existed reads as the lane set that gated the same jobs.
-        "autopublish": False, "lanes": LEGACY_DEFAULT,
-        "claim_epoch": 1_790_000_000,
+        "autopublish": False, "lanes": LEGACY_DEFAULT, "require_green": True,
+        "claim_epoch": 1_790_000_000, "policy": "stable",
     }
     # The metadata binds the attempt its ref names.
     for wrong in ({**message, "attempt": 2}, {k: v for k, v in message.items() if k != "attempt"}):
@@ -518,7 +533,8 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
     assert parsed == {**old, "lanes": LEGACY_DEFAULT}
     assert old == json.loads(raw)  # the caller's record is not mutated
     both = {**old, "includeMacosIntel": True, "includeTermux": True}
-    assert validate_claim(both, version="0.21.7", attempt=11, commit=commit)["lanes"] == frozenset(lane_set.NAMES)
+    assert validate_claim(both, version="0.21.7", attempt=11, commit=commit)["lanes"] == \
+        frozenset(lane_set.NAMES) - lane_set.DIAGNOSTIC_LANES
     untested = {**old, "skipTests": True}
     assert validate_claim(untested, version="0.21.7", attempt=11, commit=commit)["lanes"] == frozenset(
         {"docker", "windows", "windows-store", "macos-arm64"})
@@ -534,28 +550,35 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
     assert validate_claim({**new, "lanes": ["docker", "windows"], "lanesRevision": lane_set.LANES_REVISION},
                           version="0.21.7", attempt=11, commit=commit)["lanes"] == frozenset({"docker", "windows"})
     for wrong in ({**old, "includeTermux": "yes"}, {**old, "includeLinux": True},
-                  {**new, "lanes": ["windows", "docker"]}, {**new, "lanes": ["linux"]},
+                  {**new, "lanes": ["windows", "docker"]}, {**new, "lanes": ["freebsd"]},
                   {**new, "lanes": "windows"}, {**old, "lanes": ["docker"]}):
         with pytest.raises(ValueError, match="metadata is invalid"):
             validate_claim(wrong, version="0.21.7", attempt=11, commit=commit)
 
 
-def test_a_default_claim_builds_no_macos_intel_or_termux_and_lanes_restore_them(
+def test_a_historical_default_claim_omits_intel_and_termux_until_its_lanes_restore_them(
         tmp_path, r2_server, https_origin, monkeypatch):
     from scripts.releases import stable
 
-    off = {"candidates-darwin-x64", "transitions-darwin-x64", "macos-packaged-x64",
-           "candidates-termux", "termux-checks"}
+    # Stable claims skip diagnostic builds and the other policies' publication jobs.
+    off = {"candidates-darwin-x64", "smoke-darwin-x64", "transitions-darwin-x64", "macos-packaged-x64",
+           "candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
+           "publish-canary", "publish-commit"}
     required = ["admit", *lane_set.JOB_LANES]
     default = stable.gate_expectations(required, LEGACY_DEFAULT)
     assert {name for name, result in default.items() if result == "skipped"} == off
-    assert set(stable.gate_expectations(required, lane_set.NAMES).values()) == {"success"}
-    intel = stable.gate_expectations(required, lane_set.select(only=LEGACY_DEFAULT, with_=["macos-intel"]))
+    everything = stable.gate_expectations(required, lane_set.NAMES)
+    assert {name for name, result in everything.items() if result == "skipped"} == {
+        "publish-canary", "publish-commit"}
+    assert {result for name, result in everything.items()
+            if name not in {"publish-canary", "publish-commit"}} == {"success"}
+    intel = stable.gate_expectations(required, _historical_lanes(only=LEGACY_DEFAULT, with_=["macos-intel"]))
     assert {name for name, result in intel.items() if result == "skipped"} == \
-        {"candidates-termux", "termux-checks"}
+        {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
+         "publish-canary", "publish-commit"}
     # A lane that is off removes its jobs even when its test lane is on.
     assert stable.gate_expectations(["candidates-termux", "termux-checks"],
-                                    lane_set.select(without=["termux"])) == \
+                                    _historical_lanes(without=["termux"])) == \
         {"candidates-termux": "skipped", "termux-checks": "skipped"}
 
     # Only the default groups stage handoffs; the manifest is complete without
@@ -580,7 +603,7 @@ def test_a_default_claim_builds_no_macos_intel_or_termux_and_lanes_restore_them(
                                RELEASE_EPOCH, archive=ATTEMPT)
     stable.require_targets_match_claim(manifest, LEGACY_DEFAULT)
     with pytest.raises(ValueError, match="differ from the claim"):
-        stable.require_targets_match_claim(manifest, lane_set.select(only=LEGACY_DEFAULT, with_=["macos-intel"]))
+        stable.require_targets_match_claim(manifest, _historical_lanes(only=LEGACY_DEFAULT, with_=["macos-intel"]))
     # A smoke that claims to have passed for a target nobody built is refused.
     forged = {**manifest, "smoke_results": {**manifest["smoke_results"],
                                             "smoke-darwin-x64": {"result": "success"}}}
@@ -589,7 +612,7 @@ def test_a_default_claim_builds_no_macos_intel_or_termux_and_lanes_restore_them(
                                    RELEASE_EPOCH, archive=ATTEMPT)
     # A claim that built Termux needs its handoff: a missing one leaves no manifest.
     del r2_server.store[f"releases/tag/{ATTEMPT}/release-candidates.json"]
-    termux = lane_set.select(only=LEGACY_DEFAULT, with_=["termux"])
+    termux = _historical_lanes(only=LEGACY_DEFAULT, with_=["termux"])
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=termux))
     with pytest.raises(Exception, match="handoff-termux"):
         stable.main(["candidate-manifest"], {**env, "RELEASE_NEEDS": json.dumps(_calls(termux))})
@@ -605,7 +628,7 @@ def test_a_termux_only_claim_assembles_a_termux_only_manifest(
     built = tmp_path / "built"
     built.mkdir()
     _stage_termux_handoff(built)
-    lanes = lane_set.select(only=["termux", "docker"])
+    lanes = _historical_lanes(only=["termux", "docker"])
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lanes))
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(_calls(lanes))}
     stable.main(["candidate-manifest"], env)
@@ -631,7 +654,7 @@ def test_a_windows_only_claim_assembles_a_windows_only_manifest(
     _stage_windows_handoff(built, "x64")
     _stage_windows_handoff(built, "arm64")
     _stage_universal_bundle(built, store=False)
-    lanes = lane_set.select(only=["windows", "docker"])
+    lanes = _historical_lanes(only=["windows", "docker"])
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lanes))
     calls = _calls(lanes)
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(calls)}
@@ -657,7 +680,7 @@ def test_a_store_only_claim_assembles_a_manifest_with_the_store_bundle_and_no_pa
         from scripts.releases import handoff
         handoff.stage(ATTEMPT, RECEIPT_COMMIT, f"win32-{arch}", built, [f"Store-Product-1.2.3-win-{arch}.msix"])
     _stage_universal_bundle(built, signed=False)
-    lanes = lane_set.select(only=["windows-store"])
+    lanes = _historical_lanes(only=["windows-store"])
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lanes))
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(_calls(lanes))}
     stable.main(["candidate-manifest"], env)
@@ -684,7 +707,7 @@ def test_a_store_plus_macos_claim_records_only_the_macos_smoke(
         (built / f"Store-Product-1.2.3-win-{arch}.msix").write_bytes(f"store msix: {arch}".encode())
         handoff.stage(ATTEMPT, RECEIPT_COMMIT, f"win32-{arch}", built, [f"Store-Product-1.2.3-win-{arch}.msix"])
     _stage_universal_bundle(built, signed=False)
-    lanes = lane_set.select(only=LEGACY_DEFAULT, without=["windows"])
+    lanes = _historical_lanes(only=LEGACY_DEFAULT, without=["windows"])
     assert lane_set.runs_smokes(lanes) and "windows-store" in lanes
     monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lanes))
     calls = _calls(lanes)
@@ -711,7 +734,7 @@ def test_the_manifest_refuses_a_windows_bundle_the_claims_lanes_did_not_build(
     _stage_windows_handoff(built, "arm64")
     _stage_universal_bundle(built, store=False)
     for lanes, message in ((["windows", "windows-store"], "Store bundle"), (["windows-store"], "signed Windows bundle")):
-        lanes = lane_set.select(only=lanes)
+        lanes = _historical_lanes(only=lanes)
         monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lanes))
         env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(_calls(lanes))}
         with pytest.raises(ValueError, match=message):
@@ -1044,9 +1067,12 @@ RELEASE_EPOCH = 1_787_965_323
 
 
 def _calls(lanes=lane_set.NAMES):
-    """The candidate calls' results: success for each the claim built, skipped for the rest."""
+    """The candidate and smoke calls' results: success for each the claim ran, skipped for the rest."""
+    from scripts.releases import stable
+
     runs = lane_set.jobs_to_run(lanes)
-    return {call: {"result": "success" if runs[call] else "skipped"} for call in lane_set.CANDIDATE_CALLS}
+    names = (*lane_set.CANDIDATE_CALLS, *stable.SMOKE_CALLS)
+    return {call: {"result": "success" if runs[call] else "skipped"} for call in names}
 
 
 def _fake_stable_context(*, lanes=lane_set.NAMES):
@@ -1359,15 +1385,16 @@ def test_candidate_manifest_needs_every_call_and_stages_the_archive_manifest(
         f"{https_origin.base}/releases/tag/{ATTEMPT}/release-candidates.json"
     assert emitted["manifest-sha256"] == hashlib.sha256(stored).hexdigest()
 
-    # A candidate call that did not succeed (a failed smoke behind it) leaves
-    # no accepted manifest in the archive.
-    failed = dict(env)
-    failed["RELEASE_NEEDS"] = json.dumps({**_calls(), "candidates-darwin-x64": {"result": "failure"}})
-    del r2_server.store[f"releases/tag/{ATTEMPT}/release-candidates.json"]
-    (tmp_path / "output").unlink()
-    with pytest.raises(ValueError, match="smoke-darwin-x64"):
-        stable.main(["candidate-manifest"], failed)
-    assert f"releases/tag/{ATTEMPT}/release-candidates.json" not in r2_server.store
+    # A candidate or smoke call that did not succeed leaves no accepted manifest in the archive.
+    for key in ("smoke-darwin-arm64", "smoke-darwin-x64", "smoke-win32-arm64", "smoke-win32-x64", "candidates-darwin-arm64", "candidates-darwin-x64"):
+        failed = dict(env)
+        failed["RELEASE_NEEDS"] = json.dumps({**_calls(), key: {"result": "failure"}})
+        r2_server.store.pop(f"releases/tag/{ATTEMPT}/release-candidates.json", None)
+        if (tmp_path / "output").exists():
+            (tmp_path / "output").unlink()
+        with pytest.raises(ValueError, match=key):
+            stable.main(["candidate-manifest"], failed)
+        assert f"releases/tag/{ATTEMPT}/release-candidates.json" not in r2_server.store
 
 
 def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(
@@ -1383,7 +1410,7 @@ def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(
     _stage_windows_handoff(built, "arm64")
     _stage_universal_bundle(built)
     _stage_termux_handoff(built)
-    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=lane_set.select(only=lane_set.NAMES, without=["smoke"])))
+    monkeypatch.setattr(stable, "stable_context", _fake_stable_context(lanes=_historical_lanes(only=lane_set.NAMES, without=["smoke"])))
     calls = _calls()
     env = {**_receipt_env(tmp_path, https_origin.base), "RELEASE_NEEDS": json.dumps(calls)}
     # A build call that failed still leaves no manifest, even with the smokes off.
@@ -1399,7 +1426,7 @@ def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(
     assert manifest["smoke_results"] == {job: {"result": "skipped"} for job in stable.SMOKE_JOBS}
     stable.validate_candidates(manifest, "v1.2.3", RECEIPT_COMMIT, https_origin.base,
                                RELEASE_EPOCH, archive=ATTEMPT)
-    stable.require_smokes_match_claim(manifest, lane_set.select(without=["smoke"]))
+    stable.require_smokes_match_claim(manifest, _historical_lanes(without=["smoke"]))
     with pytest.raises(ValueError, match="test policy"):
         stable.require_smokes_match_claim(manifest, LEGACY_DEFAULT)
 

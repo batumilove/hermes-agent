@@ -12,6 +12,7 @@ from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from agent.session_activity import ActivityProvenance
 from agent.interrupt_compat import _accepts_keyword
 from gateway.config import Platform
 from gateway.session import SessionSource, build_session_context_prompt
@@ -22,6 +23,8 @@ from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
 from hermes_cli.observability.shared_metrics_busy import observe_running_chats
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
+    from _thread import LockType
+    from collections import OrderedDict
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
 
@@ -46,6 +49,41 @@ def _tuple_agent(entry: Any) -> Any:
 
 class GatewayAgentCacheMixin:
     """Agent cache, session model overrides, turn leases, run generations and conversation-scope reset for GatewayRunner."""
+
+    if TYPE_CHECKING:
+        _agent_cache: OrderedDict[str, tuple]
+        def _cleanup_agent_resources(self, agent: Any) -> bool: ...
+        def _complete_evicted_agent_cleanup(self, agent: Any) -> None: ...
+        def _defer_evicted_agent_release(self, agent: Any, session_key: str='') -> None: ...
+        def _drain_pending_evicted_agent_releases(self) -> None: ...
+        def _failed_evicted_agent_cleanup_state(self) -> tuple[dict[int, tuple[Any, str] | tuple[Any, str, bool]], LockType]: ...
+        async def _persist_active_agents_async(self) -> None: ...
+        def _retain_failed_evicted_agent_cleanup(self, agent: Any, session_key: str='', *, boundary: bool=False) -> None: ...
+        def _schedule_evicted_agent_soft_release(self, agent: Any, session_key: str='') -> None: ...
+        def _soft_evict_memory_commit_plan(self, agent: Any, key: str, *, boundary: bool=False) -> tuple[bool, list | None]: ...
+
+    @staticmethod
+    def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
+        """Reset per-turn state on a cached agent before a new turn starts.
+        The activity ts/desc/provenance triple resets together and only at depth 0 — else a session idle
+        29 min trips the watchdog before the first call; interrupt-recursive turns keep it so stuck-turn
+        idle time accumulates to the 30-min timeout.
+
+        ``_last_activity_ts``, ``_last_activity_desc``, and ``_last_activity_provenance`` are only reset for
+        fresh external turns (depth 0); they are a semantic triple - description and provenance describe the
+        activity *at* ts, so updating one without the others would make get_activity_summary() misleading.
+        See #15654, #9051.
+        """
+        if interrupt_depth == 0:
+            agent._last_activity_ts = time.time()
+            agent._last_activity_desc = "starting new turn (cached)"
+            agent._last_activity_provenance = ActivityProvenance.UNKNOWN
+            # Reset the SessionDB flush cursor so the new turn's messages are fully persisted — a stale
+            # value from the previous turn makes `_flush_messages_to_session_db` skip new rows.
+            # See #44327.
+            if hasattr(agent, "_last_flushed_db_idx"):
+                agent._last_flushed_db_idx = 0
+        agent._api_call_count = 0
 
     @classmethod
     def _extract_cache_busting_config(cls, user_config: dict | None) -> dict:
@@ -150,7 +188,7 @@ class GatewayAgentCacheMixin:
         """Lazily restore a persisted /model override after a gateway restart: non-secret parts
         (model/provider/base_url) are written through on /model and read back on first use; api_key
         is never persisted and is re-resolved. No-op when an in-memory override or nothing exists."""
-        from gateway.run import _resolve_runtime_agent_kwargs_for_provider
+        from gateway.run_turn_prepare import resolve_override_runtime_kwargs
         store = getattr(self, "session_store", None)
         if self._session_model_override(session_key) is not None or store is None:
             return
@@ -171,7 +209,7 @@ class GatewayAgentCacheMixin:
             # since the switch) keep the credential-less override — _resolve_session_agent_runtime
             # retries the resolution for that provider on each turn (default route + notice meanwhile).
             try:
-                runtime = _resolve_runtime_agent_kwargs_for_provider(provider, target_model=persisted.get("model") or None)
+                runtime = resolve_override_runtime_kwargs(provider, persisted.get("model"), override.get("base_url"))
                 for k in ("api_key", "api_mode", "credential_pool", "requested_provider", "max_tokens"):
                     override[k] = runtime.get(k)
                 override["request_overrides"] = dict(runtime.get("request_overrides") or {})
@@ -219,7 +257,8 @@ class GatewayAgentCacheMixin:
             and runtime_kwargs.get("credential_pool") is None
             and override.get("provider")
         ):
-            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(override.get("provider"))
+            runtime_kwargs["credential_pool"] = _credential_pool_for_provider(
+                override.get("provider"), model, base_url=override.get("base_url"))
         return model, runtime_kwargs
 
     def _snapshot_session_model_override(self, session_key: str) -> dict:
@@ -279,6 +318,7 @@ class GatewayAgentCacheMixin:
                 source.platform, str(source.chat_id) if source.chat_id else "",
                 thread_id=str(source.thread_id) if getattr(source, "thread_id", None) else None,
                 parent_id=str(source.parent_chat_id) if getattr(source, "parent_chat_id", None) else None,
+                source=source,
             )
         else:
             model = _resolve_gateway_model()
@@ -408,8 +448,8 @@ class GatewayAgentCacheMixin:
     def _clear_conversation_scope(self, session_key: str, *, reason: str) -> None:
         """THE single conversation-boundary funnel (/new, /resume, suspension replacement,
         compression-exhausted reset). New conversation-scoped dicts go in _CONVERSATION_SCOPED_STATE
-        so every boundary picks them up. Turn-scoped state (_running_agents/_ts, slot leases, turn-
-        lease tokens) is owned by _release_running_agent_state and NOT cleared. Idle agent-cache
+        so every boundary picks them up. Turn-scoped state (_running_agents/turn.started_ts, slot leases,
+        turn-lease tokens) is owned by _release_running_agent_state and NOT cleared. Idle agent-cache
         eviction is NOT a boundary (a resumed turn rebuilds from these). getattr-guarded.
 
         Why a funnel: these boundaries used to each carry a hand-copied pop-list of the per-session dicts,
@@ -446,7 +486,7 @@ class GatewayAgentCacheMixin:
             state.persistent.approvals = None
             state.persistent.update_prompt_pending = False
         for mod, attr, what in (
-            ("tools.slash_confirm", "clear", "slash-confirm"), ("tools.approval", "clear_session", "approval"),
+            ("approval.slash_confirm", "clear", "slash-confirm"), ("approval.gate", "clear_session", "approval"),
         ):
             try:
                 clear = getattr(importlib.import_module(mod), attr)
@@ -555,14 +595,20 @@ class GatewayAgentCacheMixin:
             return
         state = self._peek_session_state(session_key)
         running_agent = state.turn.agent if state else None
+        from gateway.run_plugin_injection import person_input_joined_turn
+        person_input_joined_turn(self, session_key)  # /stop, /new: a plugin turn's wait ends at once
         _generation_at_interrupt = self._interrupt_running_turn(
             session_key, interrupt_reason=interrupt_reason, invalidation_reason=invalidation_reason,
         )
         from gateway.run import _AGENT_PENDING_SENTINEL
+        if running_agent is _AGENT_PENDING_SENTINEL:
+            # No agent to interrupt yet: end the setup itself, or the turn keeps its FIFO claim (#138358).
+            from gateway.run_turn_setup_guard import cancel_preagent_setup
+            cancel_preagent_setup(self, session_key)
         # The turn's hard interrupt reaches only its in-turn children; background delegations were
         # detached at dispatch and would otherwise run to completion and wake the session later.
         # Each interrupted unit still returns as a completion (status=interrupted, partial output).
-        from tools.async_delegation import interrupt_for_session
+        from agent.subagents.background import interrupt_for_session
         interrupt_for_session(
             session_key=session_key, reason=invalidation_reason,
             parent_session_id=str(getattr(running_agent, "session_id", "") or ""))
@@ -631,13 +677,13 @@ class GatewayAgentCacheMixin:
         _cache = getattr(self, "_agent_cache", None)
         if not session_id or not _cache_lock or _cache is None:
             return
-        session_db = await self._async_session_db_for_active_scope()
-        if session_db is None:
+        from agent.async_utils import run_sync_in_detached_daemon_thread
+        store = await run_sync_in_detached_daemon_thread(lambda: self.persistence)
+        if store is None:
             return
         try:
-            from agent.async_utils import run_sync_in_detached_daemon_thread
-            _sess_row = await run_sync_in_detached_daemon_thread(session_db.get_session, session_id)
-            _live = _sess_row.get("message_count", 0) if _sess_row else None
+            _sess_row = await store.aio.sessions.get(session_id)
+            _live = _sess_row.message_count if _sess_row else None
         except Exception:
             logger.debug("Session message-count rebaseline failed", exc_info=True)
             return
@@ -675,7 +721,7 @@ class GatewayAgentCacheMixin:
         if source.platform != Platform.DISCORD:
             return None
         adapter = self._delivery_adapter_for(source)
-        guild_id = self._get_guild_id(event)
+        guild_id = self._voice_call_guild_for(event, source, adapter)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not (guild_id and adapter and hasattr(adapter, "get_voice_channel_context")):
             return None
         try:
@@ -888,6 +934,7 @@ class GatewayAgentCacheMixin:
             self._defer_evicted_agent_release(agent, session_key)
             return
         self._schedule_evicted_agent_soft_release(agent, session_key)
+
     def _evict_cached_agent_at_boundary(self, session_key: str) -> None:
         """Reset and compress end the conversation the provider was tracking, so the old agent's
         transcript is committed (``on_session_end``) before its clients go; a plain evict is not."""
@@ -932,8 +979,15 @@ class GatewayAgentCacheMixin:
                 except Exception:
                     logger.warning("Could not resolve the owning profile for %s; releasing under the default profile",
                                    session_key, exc_info=True)
+                else:
+                    named_for = getattr(store, "_named_profile_for_key", None)
+                    named = named_for(session_key) if owner is None and named_for is not None else None
+                    if named:  # a profile whose home is gone: the memory guard refuses its hooks under root
+                        logger.warning("Profile %r owning %s has no home; releasing under the default profile, "
+                                       "so its end-of-session memory is not saved", named, session_key)
             owner_home = Path(owner) if owner else get_default_hermes_root()
-            if current_secret_scope() is None or hermes_home_key(get_hermes_home()) != hermes_home_key(owner_home):
+            # No key names no owner: an in-turn caller's own scope is the owner's, never swap it for the default.
+            if current_secret_scope() is None or (session_key and hermes_home_key(get_hermes_home()) != hermes_home_key(owner_home)):
                 scope = _profile_runtime_scope(owner_home)
         with scope:
             return target(*args)
@@ -959,7 +1013,6 @@ class GatewayAgentCacheMixin:
         with lock:
             entry = registry.get(id(agent))
             boundary = bool(entry and len(entry) > 2 and entry[2])
-        boundary_messages = getattr(agent, "_session_messages", None)
         memory_release = getattr(
             agent, "release_memory_provider_for_cache_evict", None
         )
@@ -978,18 +1031,15 @@ class GatewayAgentCacheMixin:
                 agent,
                 commit=should_commit,
                 messages=messages,
+                notify_session_end=boundary,
             )
         else:
             # Compatibility for pre-candidate/fake agents.
-            if boundary:
-                self._commit_memory_before_soft_evict(agent, key, boundary=True)
-            else:
-                self._commit_memory_before_soft_evict(agent, key)
+            should_commit, _ = self._soft_evict_memory_commit_plan(agent, key, boundary=boundary)
+            if should_commit and not self._commit_memory_before_soft_evict(agent, key, boundary=boundary):
+                return False
             success = self._release_evicted_agent_soft(agent)
         if success:
-            if boundary and supports_atomic_commit:
-                from run_agent import _notify_context_engine_session_end
-                _notify_context_engine_session_end(agent, boundary_messages)
             self._complete_evicted_agent_cleanup(agent)
         return success
 
@@ -999,6 +1049,7 @@ class GatewayAgentCacheMixin:
         *,
         commit: bool = False,
         messages: list | None = None,
+        notify_session_end: bool = False,
     ) -> bool:
         """Soft cleanup for cache-evicted agents — preserves session tool state.
 
@@ -1028,6 +1079,18 @@ class GatewayAgentCacheMixin:
             except Exception:
                 logger.debug("Evicted memory provider release failed", exc_info=True)
                 success = False
+        if not success:
+            _record_lifecycle(getattr(self, "_lifecycle_counters", None), "record_soft_release", success=False)
+            return False
+        # release_clients detaches the owned engine. End its session while it
+        # is still reachable, after the provider's commit/drain has settled.
+        if notify_session_end:
+            guard = getattr(agent, "_context_engine_shutdown_lock", None)
+            with guard or nullcontext():
+                if not getattr(agent, "_cache_evict_context_engine_session_ended", False):
+                    from run_agent import _notify_context_engine_session_end
+                    _notify_context_engine_session_end(agent, messages)
+                    agent._cache_evict_context_engine_session_ended = True
         try:
             if hasattr(agent, "release_clients"):
                 soft_release_attempted = True
@@ -1215,7 +1278,7 @@ class GatewayAgentCacheMixin:
             )
         for key, agent in evict_plan:
             logger.info("Agent cache at cap; evicting LRU session=%s (cache_size=%d)", key, len(_cache))
-            if agent is not None:
+            if agent is not None and not self._compact_then_release(key, agent):
                 # Commit end-of-session memory, then soft-release, both on the daemon thread so the
                 # (possibly network-bound) provider call never blocks the held cache lock.
                 self._schedule_evicted_agent_soft_release(agent, key)
@@ -1249,5 +1312,7 @@ class GatewayAgentCacheMixin:
             _record_lifecycle(getattr(self, "_lifecycle_counters", None), "record_eviction", "idle")
         for key, agent in to_evict:
             logger.info("Agent cache idle-TTL evict: session=%s (idle=%.0fs)", key, now - getattr(agent, "_last_activity_ts", now))
+            if self._compact_then_release(key, agent):
+                continue  # release-time compaction owns the retained cleanup obligation
             self._schedule_evicted_agent_soft_release(agent, key)
         return len(to_evict)

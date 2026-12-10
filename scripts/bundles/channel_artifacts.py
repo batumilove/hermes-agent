@@ -5,10 +5,14 @@ import base64
 import hashlib
 from pathlib import Path
 
-
 from hermes_cli.release_channels import ChannelError, build_prefix, canonical_json, validate_manifest
-from scripts.bundles.release_artifacts import single, validate_windows_bundle, write_appinstaller
-
+from scripts.bundles.release_artifacts import (
+    select_windows_bundles,
+    single,
+    validate_windows_arch_bundle,
+    validate_windows_bundle,
+    write_appinstaller,
+)
 
 ALL_TARGETS = tuple((platform, arch) for platform in ("macos", "windows") for arch in ("arm64", "x64"))
 
@@ -52,15 +56,20 @@ def assemble(request: dict, native: dict, root: Path, *, artifact_prefix: str,
         raise ChannelError("Historical Windows bundles require both architectures")
     if windows and windows[0]["applicationId"] != request["identity"]["appNamePascal"]:
         raise ChannelError("Windows application identity mismatch")
-    bundle_name = single(name for name in files if name.endswith(".msixbundle") and not name.startswith("Store-")) if windows else None
-    if local_bytes and windows:
-        validate_windows_bundle(root / bundle_name, windows)
+    bundle_name = None
+    if windows:
+        bundle_name, per_arch = select_windows_bundles(files)
+        if local_bytes:
+            validate_windows_bundle(root / bundle_name, windows)
+            for row in windows:
+                if row["arch"] in per_arch:
+                    validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
     packages, mac_files = [], []
     for row in rows:
         mac = row["platform"] == "macos"
         filename = row["filename"] if mac else bundle_name
         receipt = files.get(filename)
-        if receipt is None or (local_bytes and not (root / filename).is_file()):
+        if receipt is None or filename is None or (local_bytes and not (root / filename).is_file()):
             raise ChannelError("Missing receipt-bound native artifact")
         signing = "teamId" if mac else "publisher"
         packages.append({"platform": "darwin" if mac else "win32", "arch": row["arch"], "variant": "bundled",

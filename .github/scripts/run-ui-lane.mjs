@@ -21,7 +21,7 @@ if (lane === 'aggregate') {
       receipt.ok = r.status === 0
     } else {
       const cwd = path.resolve('apps/desktop')
-      const vitest = path.resolve('node_modules/vitest/vitest.mjs')
+      const vitest = path.resolve('apps/desktop/node_modules/vitest/vitest.mjs')
       const inventory = parseUiInventory(JSON.parse(execFileSync(process.execPath,[vitest,'list','--project','ui','--filesOnly','--json'],{cwd,encoding:'utf8',maxBuffer:16*1024*1024})))
       const partitions = [[],[],[],[]]
       inventory.forEach((f,i) => partitions[i%4].push(f))
