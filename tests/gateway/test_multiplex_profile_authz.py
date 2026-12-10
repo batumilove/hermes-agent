@@ -11,16 +11,16 @@ from gateway.session import SessionSource
 
 def _clear_auth_env(monkeypatch) -> None:
     for key in (
-        "WECOM_ALLOWED_USERS",
+        "WHATSAPP_ALLOWED_USERS",
         "GATEWAY_ALLOWED_USERS",
         "GATEWAY_ALLOW_ALL_USERS",
-        "WECOM_ALLOW_ALL_USERS",
+        "WHATSAPP_ALLOW_ALL_USERS",
     ):
         monkeypatch.delenv(key, raising=False)
 
 
 def _make_multiplex_runner(monkeypatch):
-    """Runner with default allowlist WeCom and secondary open-policy WeCom."""
+    """Runner with default allowlist WhatsApp and secondary open-policy WhatsApp."""
     from gateway.run import GatewayRunner
 
     _clear_auth_env(monkeypatch)
@@ -41,9 +41,9 @@ def _make_multiplex_runner(monkeypatch):
         _group_policy="open",
     )
 
-    runner.adapters = {Platform.WECOM: default_adapter}
+    runner.adapters = {Platform.WHATSAPP: default_adapter}
     runner._profile_adapters = {
-        "coder": {Platform.WECOM: secondary_adapter},
+        "coder": {Platform.WHATSAPP: secondary_adapter},
     }
     runner.pairing_store = MagicMock()
     runner.pairing_store.is_approved.return_value = False
@@ -55,7 +55,7 @@ def test_default_profile_still_trusts_own_allowlist(monkeypatch):
     runner, _default_adapter, _secondary_adapter = _make_multiplex_runner(monkeypatch)
 
     source = SessionSource(
-        platform=Platform.WECOM,
+        platform=Platform.WHATSAPP,
         user_id="allowed-user",
         chat_id="dm-chat",
         user_name="allowed-user",
@@ -71,7 +71,7 @@ def test_active_profile_stamp_resolves_primary_adapter(monkeypatch):
     runner, default_adapter, _secondary_adapter = _make_multiplex_runner(monkeypatch)
     runner._active_profile_name = lambda: "dev"
 
-    assert runner._authorization_adapter(Platform.WECOM, profile="dev") is default_adapter
+    assert runner._authorization_adapter(Platform.WHATSAPP, profile="dev") is default_adapter
 
 
 def test_scoped_secondary_profile_still_uses_profile_adapters(monkeypatch):
@@ -126,10 +126,10 @@ def test_secondary_allowlist_dm_behavior_ignores_unauthorized(monkeypatch):
     secondary_adapter._dm_policy = "allowlist"
 
     assert runner._get_unauthorized_dm_behavior(
-        Platform.WECOM,
+        Platform.WHATSAPP,
         profile="coder",
     ) == "ignore"
-    assert runner._get_unauthorized_dm_behavior(Platform.WECOM) == "ignore"
+    assert runner._get_unauthorized_dm_behavior(Platform.WHATSAPP) == "ignore"
 
 
 def test_adapter_auth_check_stamps_secondary_profile(monkeypatch):
@@ -155,7 +155,7 @@ def test_adapter_auth_check_stamps_secondary_profile(monkeypatch):
 
     runner._is_user_authorized = fake_is_user_authorized
 
-    check = runner._make_adapter_auth_check(Platform.WECOM, profile_name="coder")
+    check = runner._make_adapter_auth_check(Platform.WHATSAPP, profile_name="coder")
     assert check("some-user", "dm", "dm-chat") is True
     assert captured["profile"] == "coder"
 
@@ -172,7 +172,7 @@ def test_startup_guard_gateway_allow_all_reads_scope_not_environ(monkeypatch):
     _clear_auth_env(monkeypatch)
     cfg = GatewayConfig(multiplex_profiles=True)
     cfg.platforms = {
-        Platform.WECOM: PlatformConfig(enabled=True, extra={"dm_policy": "open"}),
+        Platform.WHATSAPP: PlatformConfig(enabled=True, extra={"dm_policy": "open"}),
     }
 
     previous_multiplex = secret_scope.is_multiplex_active()
@@ -204,7 +204,7 @@ def test_secondary_open_policy_fails_startup_guard(monkeypatch):
 
     secondary_cfg = GatewayConfig(multiplex_profiles=True)
     secondary_cfg.platforms = {
-        Platform.WECOM: PlatformConfig(
+        Platform.WHATSAPP: PlatformConfig(
             enabled=True,
             extra={"dm_policy": "open"},
         ),
@@ -212,7 +212,7 @@ def test_secondary_open_policy_fails_startup_guard(monkeypatch):
 
     violation = _own_policy_open_startup_violation(secondary_cfg)
     assert violation is not None
-    assert "wecom" in violation
+    assert "whatsapp" in violation
     assert "open policy" in violation
 
 
@@ -230,7 +230,7 @@ _BUZZ = Platform("buzz")
 def _make_buzz_multiplex_runner(monkeypatch, extra):
     """Runner whose secondary 'coder' profile runs a live Buzz adapter."""
     from gateway.run import GatewayRunner
-    from tests.gateway.test_buzz_adapter import _normalize_user_ref
+    from tests.gateway.buzz_adapter.fixtures import _normalize_user_ref
 
     for key in (
         "BUZZ_ALLOWED_USERS",
@@ -283,7 +283,7 @@ def _patch_buzz_registry(monkeypatch, allowed_users_env="BUZZ_ALLOWED_USERS"):
 def test_secondary_buzz_extra_allowed_users_authorizes_listed_user(monkeypatch):
     """A secondary profile's extra.allowed_users must authorize its users when
     the env var only ever carried the default profile's list (#98738/#82871)."""
-    from tests.gateway.test_buzz_adapter import SELF_NPUB, SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_NPUB, SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(
         monkeypatch, extra={"allowed_users": [SELF_NPUB]}
@@ -297,7 +297,7 @@ def test_secondary_buzz_extra_allowed_users_authorizes_listed_user(monkeypatch):
 def test_secondary_buzz_extra_allowed_users_denies_unlisted_sender(monkeypatch):
     """Default-deny is preserved: a sender not in the profile's allowlist
     stays denied even though the adapter-level list admitted the message."""
-    from tests.gateway.test_buzz_adapter import SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(
         monkeypatch, extra={"allowed_users": ["npub1" + "b" * 56]}
@@ -310,7 +310,7 @@ def test_secondary_buzz_extra_allowed_users_denies_unlisted_sender(monkeypatch):
 def test_secondary_buzz_without_extra_allowlist_stays_default_deny(monkeypatch):
     """No extra.allowed_users configured: nothing changes, the default-deny
     path applies (no fail-open via an empty list)."""
-    from tests.gateway.test_buzz_adapter import SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(monkeypatch, extra={})
     _patch_buzz_registry(monkeypatch)
@@ -322,7 +322,7 @@ def test_extra_allowed_users_not_consulted_without_registry_declaration(monkeypa
     """The fallback is gated on the platform's registry entry declaring
     allowed_users_env — a platform without that contract keeps the previous
     behavior even if its extra happens to hold an allowed_users key."""
-    from tests.gateway.test_buzz_adapter import SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(
         monkeypatch, extra={"allowed_users": ["someone"]}
@@ -336,7 +336,7 @@ def test_extra_allowed_users_wildcard_authorizes_any_sender(monkeypatch):
     """\"*\" in the profile's extra.allowed_users keeps the env-var wildcard
     semantics: any sender is authorized (still gated on the registry
     declaration)."""
-    from tests.gateway.test_buzz_adapter import SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(monkeypatch, extra={"allowed_users": ["*"]})
     _patch_buzz_registry(monkeypatch)
@@ -347,7 +347,7 @@ def test_extra_allowed_users_wildcard_authorizes_any_sender(monkeypatch):
 def test_extra_allowed_users_blank_entries_are_dropped_not_denials(monkeypatch):
     """Blank/whitespace entries are dropped at parse; an otherwise-empty
     list behaves like the absent case (default-deny), not like a wildcard."""
-    from tests.gateway.test_buzz_adapter import SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(
         monkeypatch, extra={"allowed_users": ["", "   ", ","]}
@@ -361,7 +361,7 @@ def test_extra_allowed_users_case_insensitive_hex_and_uppercase_npub(monkeypatch
     """Entry spellings normalize to the same principal: upper-case hex and
     upper-case npub entries both match the hex user id Buzz dispatches
     (entries are normalized; the inbound id is already hex)."""
-    from tests.gateway.test_buzz_adapter import SELF_NPUB, SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_NPUB, SELF_PUBKEY
 
     runner = _make_buzz_multiplex_runner(
         monkeypatch, extra={"allowed_users": [SELF_PUBKEY.upper(), SELF_NPUB.upper()]}
@@ -378,7 +378,7 @@ def test_adapter_intake_and_central_authz_agree_on_the_same_list(monkeypatch):
     unlisted sender is rejected at BOTH layers."""
     from gateway.session import SessionSource as _SessionSource
 
-    from tests.gateway.test_buzz_adapter import SELF_NPUB, SELF_PUBKEY
+    from tests.gateway.buzz_adapter.fixtures import SELF_NPUB, SELF_PUBKEY
 
     monkeypatch.delenv("BUZZ_ALLOWED_USERS", raising=False)
     monkeypatch.delenv("BUZZ_ALLOW_ALL_USERS", raising=False)
@@ -387,7 +387,7 @@ def test_adapter_intake_and_central_authz_agree_on_the_same_list(monkeypatch):
     adapter_extra = {"allowed_users": [SELF_NPUB]}
 
     # Layer 1 — adapter intake: construction normalizes npub entries to hex.
-    from tests.gateway.test_buzz_adapter import _make_adapter as _base_adapter
+    from tests.gateway.buzz_adapter.fixtures import _make_adapter as _base_adapter
 
     adapter = _base_adapter(adapter_extra)
     assert adapter._allowed_pubkeys == {SELF_PUBKEY}

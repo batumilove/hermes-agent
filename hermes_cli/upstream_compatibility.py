@@ -11,6 +11,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from hermes_cli._startup_fast import project_root_str
 from scripts.fork_provenance import PROVENANCE_PATH, validate_v2
 
 RECEIPT_PATH = ".github/upstream-compatibility.json"
@@ -87,7 +88,8 @@ def _object_info(repo: Path, oid: str) -> str:
 def _check_tag_bytes(raw: bytes, anchor: dict) -> None:
     import hashlib
 
-    if hashlib.sha1(b"tag " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest() != anchor["tag_object"]:
+    # Git tag object IDs use SHA-1 over the exact header and raw bytes.
+    if hashlib.sha1(b"tag " + str(len(raw)).encode("ascii") + b"\0" + raw, usedforsecurity=False).hexdigest() != anchor["tag_object"]:
         raise ValueError("tag object hash mismatch")
     if b"\n\n" not in raw:
         raise ValueError("tag headers missing")
@@ -204,7 +206,7 @@ def produce_receipt(repo: Path, release_evidence: dict) -> dict:
 
 
 def _executing_repo() -> Path:
-    return Path(__file__).resolve().parents[1]
+    return Path(project_root_str())
 
 
 def _matching_source_stamp(repo: Path, stamp_path: Path) -> bool:

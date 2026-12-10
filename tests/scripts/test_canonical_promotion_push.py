@@ -1,6 +1,6 @@
 """The canonical-promotion proof follows an alignment from its pull request to the push on main.
 
-blob-size-check.yml runs for push events as well. The condition that passes
+repo-guards.yml carries the blob-size and supply-chain promotion checks. The condition that passes
 ``--canonical-tip`` read ``GITHUB_BASE_REF``, which GitHub sets only for pull_request
 events, so the push that landed each alignment on main failed in ``fork_check_base``
 with "initial import head differs from import_tree" (runs 41578794288 and
@@ -23,7 +23,7 @@ from tests.ci import _gha_expr as gha
 
 ROOT = Path(__file__).resolve().parents[2]
 FORK = "batumilove/hermes-agent"
-CONDITION_WORKFLOWS = ("blob-size-check.yml", "lint.yml", "supply-chain-audit.yml")
+CONDITION_WORKFLOWS = ("repo-guards.yml", "lint.yml")
 PUSH_MAIN = ("push", "refs/heads/main", "")
 PULL_REQUEST_MAIN = ("pull_request", "refs/pull/1/merge", "main")
 PUSH_LIVE = ("push", "refs/heads/batumi/live", "")
@@ -86,7 +86,8 @@ def promotion(tmp_path):
     _git(repo, "config", f"url.file://{repo}.insteadOf", f"https://github.com/{FORK}.git")
     _git(repo, "config", "uploadpack.allowFilter", "true")
     for name in ("scripts/fork_check_base.py", "scripts/fork_provenance.py",
-                 "scripts/ci/check_blob_size.py", "hermes_cli/__init__.py",
+                 "scripts/ci/check_blob_size.py", "scripts/ci/scan_supply_chain.py",
+                 "scripts/ci/reviewed_supply_chain_fixtures.py", "hermes_cli/__init__.py",
                  "hermes_cli/fork_provenance.py", ".github/blob-size-allowlist.txt"):
         target = repo / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -94,26 +95,32 @@ def promotion(tmp_path):
     return repo, official, live, tip, previous
 
 
-def _canonical_step(name="blob-size-check.yml"):
+def _canonical_steps(name="repo-guards.yml"):
     workflow = yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8-sig"))
-    for job in workflow["jobs"].values():
-        for step in job.get("steps") or []:
-            if "set -- --canonical-tip" in (step.get("run") or ""):
-                return step
-    raise AssertionError(f"{name}: no step passes the canonical tip")
+    steps = [step for job in workflow["jobs"].values() for step in job.get("steps") or []
+             if "set -- --canonical-tip" in (step.get("run") or "")]
+    assert steps, f"{name}: no step passes the canonical tip"
+    return steps
 
 
-def _judge(repo, event, *, repository=FORK):
-    step = _canonical_step()
+@pytest.fixture(params=_canonical_steps(), ids=lambda step: step["name"])
+def canonical_step(request):
+    return request.param
+
+
+def _judge(repo, event, step, *, repository=FORK):
     event_name, ref, base_ref = event
     environment = {key: value for key, value in os.environ.items()
                    if key not in ("GITHUB_BASE_REF", "GITHUB_REF", "GITHUB_REPOSITORY", "PROMOTE")}
-    environment.update(GITHUB_REPOSITORY=repository, GITHUB_REF=ref, GITHUB_BASE_REF=base_ref)
+    environment.update(GITHUB_REPOSITORY=repository, GITHUB_REF=ref, GITHUB_BASE_REF=base_ref,
+                       GITHUB_OUTPUT=str(repo.parent / "guard-output"), RUNNER_TEMP=str(repo.parent))
     if "PROMOTE" in (step.get("env") or {}):
         context = {"github": {"event_name": event_name, "ref": ref, "base_ref": base_ref}}
         environment["PROMOTE"] = gha.to_string(gha.render(step["env"]["PROMOTE"], context))
+    run = step["run"].replace("${{ github.event.pull_request.base.sha }}", _git(repo, "rev-parse", "HEAD^1"))
+    run = run.replace("${{ github.event.pull_request.head.sha }}", _git(repo, "rev-parse", "HEAD"))
     # The runner's default shell: bash --noprofile --norc -eo pipefail.
-    return subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=environment,
+    return subprocess.run(["bash", "-eo", "pipefail", "-c", run], cwd=repo, env=environment,
                           capture_output=True, text=True, check=False, timeout=120)
 
 
@@ -122,51 +129,51 @@ def _canonical_ref(repo):
                           cwd=repo, capture_output=True, text=True, check=False, timeout=60).stdout.strip()
 
 
-def test_push_of_an_exact_promotion_to_main_passes(promotion):
+def test_push_of_an_exact_promotion_to_main_passes(promotion, canonical_step):
     repo, _official, live, _tip, _previous = promotion
-    result = _judge(repo, PUSH_MAIN)
+    result = _judge(repo, PUSH_MAIN, canonical_step)
     assert result.returncode == 0, result.stderr
     assert _canonical_ref(repo) == live
 
 
-def test_push_that_is_not_an_exact_promotion_is_refused(promotion):
+def test_push_that_is_not_an_exact_promotion_is_refused(promotion, canonical_step):
     repo, _official, _live, _tip, previous = promotion
     _git(repo, "reset", "-q", "--hard", previous)
     _git(repo, "merge", "--no-ff", "--no-commit", "batumi/live")
     (repo / "fork.txt").write_text("retained fork, drifted in the merge\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "merge: align main with a drifted resolution")
-    result = _judge(repo, PUSH_MAIN)
+    result = _judge(repo, PUSH_MAIN, canonical_step)
     assert result.returncode != 0
     assert "canonical promotion must preserve the complete accepted tree" in result.stdout + result.stderr
 
 
-def test_pull_request_promotion_keeps_its_proof(promotion):
+def test_pull_request_promotion_keeps_its_proof(promotion, canonical_step):
     repo, _official, live, _tip, _previous = promotion
-    result = _judge(repo, PULL_REQUEST_MAIN)
+    result = _judge(repo, PULL_REQUEST_MAIN, canonical_step)
     assert result.returncode == 0, result.stderr
     assert _canonical_ref(repo) == live
 
 
-def test_push_to_the_canonical_branch_keeps_its_ordinary_comparison(promotion):
+def test_push_to_the_canonical_branch_keeps_its_ordinary_comparison(promotion, canonical_step):
     repo, _official, _live, _tip, _previous = promotion
     _git(repo, "checkout", "-q", "batumi/live")
-    result = _judge(repo, PUSH_LIVE)
+    result = _judge(repo, PUSH_LIVE, canonical_step)
     assert result.returncode == 0, result.stderr
     assert _canonical_ref(repo) == ""
 
 
-def test_dispatched_run_on_main_is_not_a_promotion(promotion):
+def test_dispatched_run_on_main_is_not_a_promotion(promotion, canonical_step):
     repo, _official, _live, _tip, _previous = promotion
-    result = _judge(repo, DISPATCH_MAIN)
+    result = _judge(repo, DISPATCH_MAIN, canonical_step)
     assert result.returncode != 0
     assert "initial import head differs from import_tree" in result.stdout + result.stderr
     assert _canonical_ref(repo) == ""
 
 
-def test_other_forks_never_fetch_the_canonical_tip(promotion):
+def test_other_forks_never_fetch_the_canonical_tip(promotion, canonical_step):
     repo, _official, _live, _tip, _previous = promotion
-    result = _judge(repo, PUSH_MAIN, repository="fixture/test")
+    result = _judge(repo, PUSH_MAIN, canonical_step, repository="fixture/test")
     assert result.returncode != 0
     assert "initial import head differs from import_tree" in result.stdout + result.stderr
     assert _canonical_ref(repo) == ""
@@ -174,7 +181,7 @@ def test_other_forks_never_fetch_the_canonical_tip(promotion):
 
 @pytest.mark.parametrize("name", CONDITION_WORKFLOWS)
 def test_every_workflow_that_can_pass_the_canonical_tip_proves_the_push(name):
-    step = _canonical_step(name)
-    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step["env"]["PROMOTE"], name
-    assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step["env"]["PROMOTE"], name
-    assert "GITHUB_BASE_REF" not in step["run"] and "GITHUB_REF" not in step["run"], name
+    for step in _canonical_steps(name):
+        assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in step["env"]["PROMOTE"], name
+        assert "github.event_name == 'pull_request' && github.base_ref == 'main'" in step["env"]["PROMOTE"], name
+        assert "GITHUB_BASE_REF" not in step["run"] and "GITHUB_REF" not in step["run"], name

@@ -43,7 +43,7 @@ outputs:
     description: Run the Desktop install/update Electron suite (apps/desktop/e2e/update).
     value: ${{ steps.classify.outputs.e2e_desktop_update }}
   site:
-    description: Build the Docusaurus docs site.
+    description: Build and validate the docs site (apps/docs).
     value: ${{ steps.classify.outputs.site }}
   scan:
     description: Run the supply-chain critical-pattern scanner.
@@ -55,7 +55,7 @@ outputs:
     description: Run the PM project-lock check (pyproject.toml / uv.lock changes only).
     value: ${{ steps.classify.outputs.uv_lock }}
   npm_lock:
-    description: Post/update the semantic package-lock.json diff PR comment.
+    description: Post/update the semantic JS lockfile (pnpm-lock.yaml / package-lock.json) diff PR comment.
     value: ${{ steps.classify.outputs.npm_lock }}
   bootstrap:
     description: Run the bootstrap installer lane (install.sh sandbox + stamp verification).
@@ -63,6 +63,9 @@ outputs:
   desktop_updater:
     description: Run the Windows desktop-update hand-off (windows.ps1) integration tests.
     value: ${{ steps.classify.outputs.desktop_updater }}
+  windows_arm64:
+    description: Run Windows ARM64 OS-specific tests (pm, platform, lockfiles, Windows installers and build deps).
+    value: ${{ steps.classify.outputs.windows_arm64 }}
   rust:
     description: Run `cargo test` for the Tauri bootstrap installer.
     value: ${{ steps.classify.outputs.rust }}
@@ -110,11 +113,12 @@ runs:
           # which can exhaust the detector's budget on large consolidations.
           # GitHub caps this list at 300 files; at the cap, assume it is
           # incomplete and run every lane rather than hide a required job.
+          # Preserve both paths of a rename for the classifier.
           CHANGED=""
           for i in 1 2 3; do
             if COMPARE="$(gh api \
               "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1" \
-              --jq '{count: (.files | length), filenames: [.files[]?.filename]}')"; then
+              --jq '{count: (.files | length), filenames: [.files[]? | [.filename, .previous_filename // empty] | @tsv]}')"; then
               if [ "$(jq -r '.count' <<< "$COMPARE")" -ge 300 ]; then
                 echo "::warning::compare file list reached GitHub's cap — running all lanes"
                 CHANGED=""

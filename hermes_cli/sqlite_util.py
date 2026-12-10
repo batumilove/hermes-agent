@@ -40,7 +40,7 @@ def open_db(
     ``create=False`` opens an existing database read-write through SQLite's
     ``mode=rw`` and never creates a missing database or parent directory.
     """
-    from hermes_state_wal import apply_wal_with_fallback
+    from sqlite_support import apply_wal_with_fallback
 
     path = Path(path)
     if create:

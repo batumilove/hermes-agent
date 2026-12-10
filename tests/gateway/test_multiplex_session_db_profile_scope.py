@@ -1,7 +1,7 @@
 """Regression coverage for #88532.
 
 A multiplexed gateway serves every profile from one process.  ``SessionStore``
-used to bind a single ``SessionDB`` during ``__init__``, freezing it to the
+used to bind a single store handle during ``__init__``, freezing it to the
 process's own root home, so a named profile's sessions were physically written
 to the root ``state.db`` even though ``_profile_runtime_scope`` had already
 redirected ``get_hermes_home()`` for that turn.  The rows carried the correct
@@ -38,12 +38,22 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from gateway.config import GatewayConfig, Platform
-from gateway.platforms.base import MessageEvent
+import persistence_assembly
+
+from gateway.config import GatewayConfig
+from gateway.platforms.base import Platform, SessionSource
+from gateway.platforms.event import MessageEvent
 from gateway.post_response import FinalResponseHandoff, PostResponseWorker
 from gateway.run import GatewayRunner
-from gateway.session import SessionEntry, SessionSource, SessionStore, build_session_key
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from gateway.session import SessionEntry, SessionStore, build_session_key
+from hermes_constants import (
+    get_hermes_home,
+    reset_hermes_home_override,
+    set_hermes_home_override,
+)
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 @pytest.fixture
@@ -54,27 +64,14 @@ def multiplex_homes(tmp_path, monkeypatch):
     home, serving a ``fitness`` profile whose store lives under
     ``profiles/fitness``.
     """
-    import hermes_state
-
     root = tmp_path / "hermes"
     profile = root / "profiles" / "fitness"
     root.mkdir(parents=True)
     profile.mkdir(parents=True)
     (profile / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker: a bare dir is not a profile
+    # Resolution goes through ``get_hermes_home()``, which is what production does;
+    # ``HERMES_HOME`` keeps it inside ``tmp_path``, so no real store is ever opened.
     monkeypatch.setenv("HERMES_HOME", str(root))
-
-    # The suite-wide fixture in conftest re-points ``hermes_state.DEFAULT_DB_PATH``
-    # at a fake home, which trips the deliberate escape hatch in
-    # ``_default_db_path()``: a re-pointed constant wins over everything,
-    # including the context-local override.  That is correct for tests that
-    # want one fixed DB, but it would pin every lookup here to a single path
-    # and make these assertions vacuous.  Restore the import-time snapshot so
-    # the hatch is closed and resolution goes through ``get_hermes_home()``,
-    # which is what production does.  ``HERMES_HOME`` above still keeps that
-    # resolution inside ``tmp_path``, so no real store is ever opened.
-    monkeypatch.setattr(
-        hermes_state, "DEFAULT_DB_PATH", hermes_state._IMPORT_DEFAULT_DB_PATH
-    )
     return root, profile
 
 
@@ -105,7 +102,7 @@ def test_store_uses_root_db_when_no_profile_scope_is_active(multiplex_homes):
     root, _profile = multiplex_homes
     store = _make_store(root)
 
-    assert Path(store._db.db_path) == root / "state.db"
+    assert Path(persistence_assembly.store_location(store.persistence.scope)) == root / "state.db"
 
 
 def test_primary_handler_enters_routed_profile_scope_before_dispatch(multiplex_homes):
@@ -250,7 +247,6 @@ def test_two_primary_routed_turns_reload_profile_transcript(multiplex_homes):
     """A second routed turn sees the first turn in the profile database."""
     from gateway.profile_routing import ProfileRoute
     from gateway.run import GatewayRunner
-    from hermes_state import SessionDB
 
     root, profile = multiplex_homes
     (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
@@ -271,16 +267,16 @@ def test_two_primary_routed_turns_reload_profile_transcript(multiplex_homes):
     session_id = "routed-two-turn-session"
 
     async def run_turn(event):
-        db = SessionDB()
+        db = persistence_assembly.open_persistence(persistence_assembly.profile_scope())
         try:
-            history = db.get_messages(session_id)
+            history = transcript_rows(db, session_id)
             observed_histories.append(
                 [(message["role"], message["content"]) for message in history]
             )
             if not history:
-                db.create_session(session_id, "discord")
-                db.append_message(session_id, "user", event.text)
-                db.append_message(session_id, "assistant", "first response")
+                seed_session(db, session_id, "discord")
+                seed_messages(db, session_id, {"role": "user", "content": event.text},
+                              {"role": "assistant", "content": "first response"})
         finally:
             db.close()
 
@@ -314,16 +310,16 @@ def test_db_handle_follows_the_active_profile_scope(multiplex_homes):
     store = _make_store(root)
 
     # Constructed outside any scope, exactly as the gateway constructs it.
-    assert Path(store._db.db_path) == root / "state.db"
+    assert Path(persistence_assembly.store_location(store.persistence.scope)) == root / "state.db"
 
     token = set_hermes_home_override(str(profile))
     try:
-        assert Path(store._db.db_path) == profile / "state.db"
+        assert Path(persistence_assembly.store_location(store.persistence.scope)) == profile / "state.db"
     finally:
         reset_hermes_home_override(token)
 
     # And the scope is restored once the turn's scope exits.
-    assert Path(store._db.db_path) == root / "state.db"
+    assert Path(persistence_assembly.store_location(store.persistence.scope)) == root / "state.db"
 
 
 def test_write_under_profile_scope_lands_in_profile_store(multiplex_homes):
@@ -338,7 +334,7 @@ def test_write_under_profile_scope_lands_in_profile_store(multiplex_homes):
 
     token = set_hermes_home_override(str(profile))
     try:
-        store._db.create_session("20260817_233028_542fda58", "feishu")
+        seed_session(store.persistence, "20260817_233028_542fda58", "feishu")
     finally:
         reset_hermes_home_override(token)
 
@@ -346,19 +342,54 @@ def test_write_under_profile_scope_lands_in_profile_store(multiplex_homes):
     assert _session_ids(root / "state.db") == set()
 
 
+@pytest.mark.parametrize("snapshot_session_id", ["shared-session", "replacement-session"])
+def test_worker_rebaseline_reads_receipt_profile_and_preserves_successor_cache(
+    multiplex_homes, snapshot_session_id
+):
+    """The durable finalizer reads its receipt's store and leaves a newer conversation alone."""
+    root, profile = multiplex_homes
+    store = _make_store(root)
+    session_id = "shared-session"
+    root_db = store.persistence
+    seed_session(root_db, session_id, "telegram")
+    seed_messages(root_db, session_id, {"role": "user", "content": "root one"},
+                  {"role": "assistant", "content": "root two"})
+    runner = object.__new__(GatewayRunner)
+    runner.session_store = store
+    runner._agent_cache_lock = threading.Lock()
+    session_key = "agent:fitness:telegram:dm:1"
+    agent = object()
+    cached = (agent, "sig", 77, snapshot_session_id)
+    runner._agent_cache = {session_key: cached}
+
+    token = set_hermes_home_override(str(profile))
+    try:
+        profile_db = store.persistence
+        seed_session(profile_db, session_id, "telegram")
+        seed_messages(profile_db, session_id, {"role": "session_meta", "content": "profile"})
+        runner._rebaseline_agent_cache_message_count_sync(session_key, session_id)
+        expected = (agent, "sig", 1, session_id) if snapshot_session_id == session_id else cached
+        assert runner._agent_cache[session_key] == expected
+        assert profile_db.sessions.get(session_id).message_count == 1
+        assert root_db.sessions.get(session_id).message_count == 2
+    finally:
+        reset_hermes_home_override(token)
+        store.close_all_db_handles()
+
+
 def test_handles_are_cached_per_path(multiplex_homes):
     """One handle per profile: no reopen per message, no sharing across profiles."""
     root, profile = multiplex_homes
     store = _make_store(root)
 
-    root_first = store._db
-    root_second = store._db
+    root_first = store.persistence
+    root_second = store.persistence
     assert root_first is root_second
 
     token = set_hermes_home_override(str(profile))
     try:
-        profile_first = store._db
-        profile_second = store._db
+        profile_first = store.persistence
+        profile_second = store.persistence
     finally:
         reset_hermes_home_override(token)
 
@@ -405,24 +436,28 @@ def test_close_all_db_handles_sweeps_every_profile_handle(multiplex_homes):
     root, profile = multiplex_homes
     store = _make_store(root)
 
-    root_db = store._db
+    root_db = store.persistence
     token = set_hermes_home_override(str(profile))
     try:
-        profile_db = store._db
+        profile_db = store.persistence
     finally:
         reset_hermes_home_override(token)
     assert root_db is not profile_db
 
     store.close_all_db_handles()
 
-    # Both handles are closed (connection released) and the cache is empty,
+    # Both handles are closed (their store reference released) and the cache is empty,
     # so the next access opens a fresh handle rather than a dead one.
-    assert root_db._conn is None
-    assert profile_db._conn is None
+    with persistence_assembly.live_stores() as stores:
+        live = {persistence_assembly.store_location(handle.scope) for handle in stores}
+    assert persistence_assembly.store_location(root_db.scope) not in live
+    assert persistence_assembly.store_location(profile_db.scope) not in live
     assert store._db_handles == {}
-    fresh = store._db
+    fresh = store.persistence
     assert fresh is not root_db
-    assert fresh._conn is not None
+    with persistence_assembly.live_stores() as stores:
+        live = {persistence_assembly.store_location(handle.scope) for handle in stores}
+    assert persistence_assembly.store_location(fresh.scope) in live
     fresh.close()
 
 
@@ -446,12 +481,12 @@ def test_runner_session_db_follows_the_active_profile_scope(multiplex_homes):
     runner._session_db_handles_lock = threading.Lock()
 
     root_db = runner._session_db
-    assert Path(root_db._db.db_path) == root / "state.db"
+    assert Path(persistence_assembly.store_location(root_db.scope)) == root / "state.db"
 
     token = set_hermes_home_override(str(profile))
     try:
         profile_db = runner._session_db
-        assert Path(profile_db._db.db_path) == profile / "state.db"
+        assert Path(persistence_assembly.store_location(profile_db.scope)) == profile / "state.db"
         # Cached per path: same wrapper identity on re-access.
         assert runner._session_db is profile_db
     finally:
@@ -470,8 +505,10 @@ def test_runner_session_db_follows_the_active_profile_scope(multiplex_homes):
 
     runner.close_all_session_db_handles()
     assert runner._session_db_handles == {}
-    assert root_db._db._conn is None
-    assert profile_db._db._conn is None
+    with persistence_assembly.live_stores() as stores:
+        live = {persistence_assembly.store_location(handle.scope) for handle in stores}
+    assert persistence_assembly.store_location(root_db.scope) not in live
+    assert persistence_assembly.store_location(profile_db.scope) not in live
 
 
 def _post_response_source() -> SessionSource:
@@ -503,8 +540,9 @@ class _WorkerRunner:
 
 
 def _seed_delivered_profile_barrier(db, entry, *, obligation_id: str) -> None:
-    db.create_session("profile-post-response-child", "gateway")
-    db.create_final_delivery_and_barrier(
+    seed_session(db, "profile-post-response-child", "gateway")
+    holder = raw_holder(db)
+    holder.create_final_delivery_and_barrier(
         obligation_id=obligation_id,
         session_key=entry.session_key,
         session_lineage=entry.session_id,
@@ -534,7 +572,7 @@ def _seed_delivered_profile_barrier(db, entry, *, obligation_id: str) -> None:
             },
         ],
     )
-    db._execute_write(
+    holder._execute_write(
         lambda conn: conn.execute(
             "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id=?",
             (obligation_id,),
@@ -580,6 +618,14 @@ def test_final_handoff_captures_active_profile_db_and_commits_only_there(multipl
         event=SimpleNamespace(source=source, message_id="profile-handoff"),
     )
     assert registered == [profile / "state.db"]
+    with persistence_assembly.open_persistence(persistence_assembly.profile_scope(home=profile)) as handle:
+        coordination = handle.coordination
+        assert not coordination.is_final_delivery_finalizable(handoff.obligation_id)
+        assert runner._mark_final_response_handoff_attempting(handoff)
+        assert Path(get_hermes_home()) == root
+        assert runner._settle_final_response_handoff(handoff, delivered=True)
+        assert Path(get_hermes_home()) == root
+        assert coordination.is_final_delivery_finalizable(handoff.obligation_id)
     assert _db_counts(profile / "state.db") == (1, 3)
     assert _db_counts(root / "state.db") == (0, 0)
     store.close_all_db_handles()
@@ -611,13 +657,13 @@ def test_worker_rebinds_transcript_and_updates_only_receipt_profile_db(multiplex
     token = set_hermes_home_override(str(profile))
     try:
         entry = store.get_or_create_session(source)
-        _seed_delivered_profile_barrier(store._db, entry, obligation_id="profile-only")
+        _seed_delivered_profile_barrier(store.persistence, entry, obligation_id="profile-only")
     finally:
         reset_hermes_home_override(token)
 
     # Same routing key in root is deliberately unrelated to the profile receipt.
-    root_db = store._db
-    root_db.create_session("root-same-key", "gateway")
+    root_db = store.persistence
+    seed_session(root_db, "root-same-key", "gateway")
     worker = PostResponseWorker(runner)
     try:
         assert worker.register_db_path(profile / "state.db")
@@ -635,8 +681,8 @@ def test_worker_rebinds_transcript_and_updates_only_receipt_profile_db(multiplex
             assert store.lookup_by_session_key(entry.session_key).session_id == "profile-post-response-child"
         finally:
             reset_hermes_home_override(token)
-        assert root_db.get_session("root-same-key") is not None
-        assert root_db.get_session("profile-post-response-child") is None
+        assert root_db.sessions.get("root-same-key") is not None
+        assert root_db.sessions.get("profile-post-response-child") is None
     finally:
         worker.shutdown(2.0)
         store.close_all_db_handles()
@@ -667,7 +713,7 @@ def test_startup_discovers_profile_receipt_with_one_worker_and_ignores_symlink_e
     token = set_hermes_home_override(str(profile))
     try:
         entry = old.get_or_create_session(source)
-        _seed_delivered_profile_barrier(old._db, entry, obligation_id="startup-profile")
+        _seed_delivered_profile_barrier(old.persistence, entry, obligation_id="startup-profile")
     finally:
         reset_hermes_home_override(token)
         old.close_all_db_handles()
@@ -679,7 +725,8 @@ def test_startup_discovers_profile_receipt_with_one_worker_and_ignores_symlink_e
     escaped = _make_store(root)
     token = set_hermes_home_override(str(outside))
     try:
-        escaped._db.create_final_delivery_and_barrier(
+        escaped_holder = raw_holder(escaped.persistence)
+        escaped_holder.create_final_delivery_and_barrier(
             obligation_id="escaped-profile",
             session_key=build_session_key(source),
             session_lineage="escaped",
@@ -694,7 +741,7 @@ def test_startup_discovers_profile_receipt_with_one_worker_and_ignores_symlink_e
                 }
             ],
         )
-        escaped._db._execute_write(
+        escaped_holder._execute_write(
             lambda conn: conn.execute(
                 "UPDATE delivery_obligations SET state='delivered' WHERE obligation_id='escaped-profile'"
             )
@@ -783,7 +830,7 @@ def test_worker_wake_fairly_drains_two_registered_profile_databases(multiplex_ho
         token = set_hermes_home_override(str(profile))
         try:
             entry = store.get_or_create_session(source)
-            _seed_delivered_profile_barrier(store._db, entry, obligation_id=obligation_id)
+            _seed_delivered_profile_barrier(store.persistence, entry, obligation_id=obligation_id)
             entries.append((profile, obligation_id))
         finally:
             reset_hermes_home_override(token)
@@ -976,7 +1023,7 @@ def test_unscoped_staleness_check_reads_the_key_owner_store(multiplex_homes):
 
     token = set_hermes_home_override(str(profile))
     try:
-        store._db.end_session(entry.session_id, "agent_close")
+        store.persistence.sessions.end(entry.session_id, "agent_close")
     finally:
         reset_hermes_home_override(token)
 
@@ -1028,7 +1075,7 @@ def test_cached_agent_dead_check_reads_the_routed_profile_store(multiplex_homes)
                 store._entries.pop(b_entry.session_key)
             # Live in B's store -> reuse, exactly as the default profile is judged above.
             assert guard(b_entry, "some-other-live-session") == (b_entry.session_id, False)
-            store._db.end_session(b_entry.session_id, "session_reset")  # ended outside the gateway
+            store.persistence.sessions.end(b_entry.session_id, "session_reset")  # ended outside the gateway
             assert guard(b_entry, "some-other-live-session") == (b_entry.session_id, True)
         finally:
             reset_hermes_home_override(token)
@@ -1052,8 +1099,8 @@ def test_default_namespace_keeps_ambient_resolution(multiplex_homes):
     store = _make_store(root)  # multiplex off -> agent:main keys
 
     assert store._profile_home_for_key("agent:main:telegram:dm:1") is None
-    assert store._db_for_key("agent:main:telegram:dm:1") is store._db
-    assert store._db_for_key(None) is store._db
+    assert store._persistence_for_key("agent:main:telegram:dm:1") is store.persistence
+    assert store._persistence_for_key(None) is store.persistence
 
 
 
@@ -1063,9 +1110,9 @@ def test_pinned_handle_still_wins_over_key_resolution(multiplex_homes):
     store = _multiplex_store(root)
 
     sentinel = object()
-    store._db = sentinel
-    assert store._db_for_key("agent:fitness:telegram:dm:1") is sentinel
-    assert store._db_for_session_id("whatever") is sentinel
+    store._db, store._persistence_beside = sentinel, lambda db: db
+    assert store._persistence_for_key("agent:fitness:telegram:dm:1") is sentinel
+    assert store._persistence_for_session_id("whatever") is sentinel
 
 
 
@@ -1106,16 +1153,16 @@ def test_named_owner_without_a_home_never_falls_back_to_root(multiplex_homes):
     key = "agent:latecomer:telegram:dm:9"
 
     assert store._named_profile_for_key(key) == "latecomer"
-    assert store._db_for_key(key) is None
+    assert store._persistence_for_key(key) is None
     assert _session_ids(root / "state.db") == set()
 
     # Once the bridge provisions it, the same key owns a real store.
     home = root / "profiles" / "latecomer"
     home.mkdir(parents=True)
     (home / "config.yaml").write_text("{}\n", encoding="utf-8")  # identity marker
-    db = store._db_for_key(key)
+    db = store._persistence_for_key(key)
     assert db is not None
-    db.create_session("20260829_120000_abcdef01", "telegram")
+    seed_session(db, "20260829_120000_abcdef01", "telegram")
 
     assert _session_ids(home / "state.db") == {"20260829_120000_abcdef01"}
     assert _session_ids(root / "state.db") == set()
@@ -1136,7 +1183,7 @@ def test_profile_resolution_failure_fails_closed(multiplex_homes, monkeypatch):
     key = "agent:fitness:telegram:dm:1"
 
     # It resolves while the lookup works.
-    assert store._db_for_key(key) is not None
+    assert store._persistence_for_key(key) is not None
     store._profile_home_cache.clear()
 
     def _boom(_name):
@@ -1144,7 +1191,7 @@ def test_profile_resolution_failure_fails_closed(multiplex_homes, monkeypatch):
 
     monkeypatch.setattr(profiles_mod, "profile_exists", _boom)
 
-    assert store._db_for_key(key) is None
+    assert store._persistence_for_key(key) is None
     assert _session_ids(root / "state.db") == set()
 
 
@@ -1170,10 +1217,10 @@ def test_compression_child_write_stays_in_the_parents_profile_store(multiplex_ho
 
     token = set_hermes_home_override(str(profile))
     try:
-        db = store._db
-        db.create_session(parent_id, "telegram")
-        db.create_session(child_id, "telegram", parent_session_id=parent_id)
-        db.end_session(parent_id, "compression")
+        db = store.persistence
+        seed_session(db, parent_id, "telegram")
+        seed_session(db, child_id, "telegram", parent_session_id=parent_id)
+        db.sessions.end(parent_id, "compression")
     finally:
         reset_hermes_home_override(token)
 
@@ -1191,7 +1238,7 @@ def test_compression_child_write_stays_in_the_parents_profile_store(multiplex_ho
     # 1. the row landed on the child, in the profile store
     token = set_hermes_home_override(str(profile))
     try:
-        rows = store._db.get_messages(child_id)
+        rows = transcript_rows(store.persistence, child_id)
     finally:
         reset_hermes_home_override(token)
     assert [r["content"] for r in rows] == ["after-compaction"]
@@ -1261,11 +1308,11 @@ def test_default_namespace_rows_stay_in_launch_store_under_secondary_scope(multi
 
     scope = set_hermes_home_override(str(profile))
     try:
-        db = store._db_for_key("agent:main:telegram:dm:1")
+        db = store._persistence_for_key("agent:main:telegram:dm:1")
     finally:
         reset_hermes_home_override(scope)
 
-    assert Path(db.db_path) == root / "state.db"
+    assert Path(persistence_assembly.store_location(db.scope)) == root / "state.db"
 
 
 
@@ -1294,8 +1341,9 @@ def test_profile_named_main_keeps_its_own_namespace_and_store(multiplex_homes):
 
     scope = set_hermes_home_override(str(main_home))
     try:
-        assert Path(store._db_for_key(main_key).db_path) == main_home / "state.db"
-        assert Path(store._db_for_key(default_key).db_path) == root / "state.db"
+        main_db, default_db = store._persistence_for_key(main_key), store._persistence_for_key(default_key)
+        assert Path(persistence_assembly.store_location(main_db.scope)) == main_home / "state.db"
+        assert Path(persistence_assembly.store_location(default_db.scope)) == root / "state.db"
     finally:
         reset_hermes_home_override(scope)
 
@@ -1318,6 +1366,7 @@ def test_a_conversation_its_chat_moved_past_keeps_its_profile_history(multiplex_
         detached = replace_source(_profile_source(), detached_route=detached_key(entry.session_key, a))
         resolved = store.get_or_create_session(detached)
         assert [m.get('content') for m in store.load_transcript(resolved.session_id)] == ['first turn in A']
-        assert store._db_for_session_id(a).db_path == store._db_for_key(detached.detached_route).db_path
+        by_id, by_route = store._persistence_for_session_id(a), store._persistence_for_key(detached.detached_route)
+        assert persistence_assembly.store_location(by_id.scope) == persistence_assembly.store_location(by_route.scope)
     finally:
         reset_hermes_home_override(token)

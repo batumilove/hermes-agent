@@ -98,7 +98,7 @@ def test_osv_scan_covers_every_repository_lockfile() -> None:
         path
         for path in tracked
         if path.endswith("package-lock.json")
-        or PurePosixPath(path).name == "uv.lock"
+        or PurePosixPath(path).name in {"uv.lock", "pnpm-lock.yaml"}
     }
     expected = (tracked_lockfiles - STAGED_LOCKFILES.keys()) | set(
         STAGED_LOCKFILES.values()

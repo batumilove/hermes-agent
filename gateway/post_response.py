@@ -18,16 +18,16 @@ import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Iterable, Optional
 
 from hermes_constants import (
+    assert_named_profile_home_live,
     get_process_hermes_home,
-    reset_hermes_home_override,
-    set_hermes_home_override,
 )
 from agent.memory_provider import spawn_context_thread
-from hermes_state import PostResponseAction
-from hermes_state_messages import _scrub_surrogates
+from agent.runtime_scope import bind_profile_scope
+from persistence.authority.coordination import PostResponseAction
+from persistence_assembly import open_persistence, profile_scope, store_location
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +96,14 @@ class FinalResponseHandoff(str):
         value.post_response_db_path = None
         value.post_response_home = None
         try:
-            db = getattr(getattr(runner, "session_store", None), "_db", None)
-            db_path = getattr(db, "db_path", None)
+            persistence = getattr(getattr(runner, "session_store", None), "persistence", None)
+            db_path = store_location(persistence.scope) if persistence is not None else None
             if db_path:
                 value.post_response_db_path = Path(db_path).absolute()
                 value.post_response_home = value.post_response_db_path.parent
         except (AttributeError, TypeError, ValueError, OSError):
-            # Existing fake stores can omit a concrete SessionDB. The receipt
-            # path will use its active store as the compatibility fallback.
+            # Bare runners may have no persistence handle; receipt preparation
+            # remains responsible for refusing an unavailable store.
             pass
         return value
 
@@ -217,11 +217,13 @@ class PostResponseWorker:
         self._stop = threading.Event()
         from gateway.delivery_recovery_scheduler import RecoveryScheduler
         self._recovery = RecoveryScheduler(self)
-        # Capture the runner's actual root handle.  In production this is the
-        # process HERMES_HOME; taking the handle path also preserves explicit
-        # SessionDB pins used by recovery/test harnesses.
-        initial_db = self.store._db
-        initial_path = getattr(initial_db, "db_path", None)
+        # The routing index belongs to the launch home even when a routed
+        # turn constructs the worker under a secondary profile's scope.
+        routing_home = getattr(self.store, "_routing_home", None)
+        persistence = getattr(self.store, "persistence", None)
+        initial_scope = (profile_scope(home=routing_home) if routing_home is not None
+                         else persistence.scope if persistence is not None else None)
+        initial_path = store_location(initial_scope) if initial_scope is not None else None
         if initial_path is not None:
             self._root_db_path = Path(initial_path).absolute()
             self._root_home = self._root_db_path.parent
@@ -356,15 +358,15 @@ class PostResponseWorker:
     @contextmanager
     def _db_scope(self, db_path: Path):
         """Install the receipt parent as the worker thread's active profile."""
-        token = set_hermes_home_override(str(db_path.parent))
-        try:
-            db = self.store._db
-            actual_path = getattr(db, "db_path", None)
-            if actual_path is None or Path(actual_path).absolute() != db_path:
+        assert_named_profile_home_live(db_path)
+        if self._validated_db_path(db_path) is None or not db_path.is_file():
+            raise OSError("post-response requires an existing scoped state.db")
+        with bind_profile_scope(db_path.parent):
+            scope = profile_scope(home=db_path.parent)
+            if store_location(scope) != db_path:
                 raise RuntimeError("post-response DB scope mismatch")
-            yield db
-        finally:
-            reset_hermes_home_override(token)
+            with open_persistence(scope) as persistence:
+                yield persistence
 
     def shutdown(self, timeout: float) -> bool:
         self._stop.set()
@@ -417,8 +419,8 @@ class PostResponseWorker:
             claimed = None
             for db_path in paths:
                 try:
-                    with self._db_scope(db_path) as db:
-                        actions = db.claim_ready_post_response_actions(limit=1)
+                    with self._db_scope(db_path) as store:
+                        actions = store.coordination.claim_ready_post_response_actions(limit=1)
                 except Exception as exc:  # health: allow BLE001 -- Worker retries arbitrary scoped store failures without exposing action payloads in tracebacks.
                     logger.warning(
                         "post-response action claim failed (%s)", type(exc).__name__, exc_info=False
@@ -440,8 +442,8 @@ class PostResponseWorker:
                     self._dispatch(action)
             except Exception as exc:  # health: allow BLE001 -- Durable action callbacks may fail arbitrarily; persist redacted failure and keep the barrier replayable.
                 try:
-                    with self._db_scope(db_path) as db:
-                        db.fail_post_response_action(
+                    with self._db_scope(db_path) as store:
+                        store.coordination.fail_post_response_action(
                             action.action_key,
                             claimed_attempt=action.claim_attempt,
                             owner_pid=action.owner_pid,
@@ -458,8 +460,8 @@ class PostResponseWorker:
                     # reclaim it; this worker must not start a later row.
                     if self._stop.is_set():
                         return
-                    with self._db_scope(db_path) as db:
-                        db.complete_post_response_action(
+                    with self._db_scope(db_path) as store:
+                        store.coordination.complete_post_response_action(
                             action.action_key,
                             claimed_attempt=action.claim_attempt,
                             owner_pid=action.owner_pid,
@@ -512,8 +514,8 @@ class PostResponseWorker:
                 session_key,
                 SessionSource.from_dict(source_payload),
             )
-            peer = self.store._db.get_session(new_session_id)
-            if peer is None or str(peer.get("session_key") or "") != session_key:
+            peer = self.store._persistence_for_key(session_key).sessions.get(new_session_id)
+            if peer is None or peer.session_key != session_key:
                 raise RuntimeError("post-response peer refresh was not persisted")
 
     def _apply_append_to_transcript(self, _action: PostResponseAction, payload: dict[str, Any]) -> None:
@@ -571,17 +573,20 @@ class PostResponseWorker:
             source, entry, reason="post-response-finalize"
         )
         if runner._is_telegram_topic_lane(source):
-            binding = self.store._db.get_telegram_topic_binding(
-                chat_id=str(source.chat_id), thread_id=str(source.thread_id)
+            binding = runner.persistence.routing.get_topic_binding(
+                chat_id=str(source.chat_id), thread_id=str(source.thread_id),
+                profile_name=runner._telegram_topic_profile_name(source),
             )
-            if binding is None or str(binding.get("session_id") or "") != entry.session_id:
+            if binding is None or binding.session_id != entry.session_id:
                 raise RuntimeError("post-response topic binding was not persisted")
 
     def _apply_finalize_turn(self, action: PostResponseAction, payload: dict[str, Any]) -> None:
         # Claim SQL requires delivery or explicit permanent-target abandonment;
         # retain the defensive check for manually injected/corrupt rows.
-        if not self.store._db.is_final_delivery_finalizable(action.obligation_id):
-            raise RuntimeError("finalize_turn claimed before delivery receipt")
+        persistence = self.store.persistence
+        with self._db_scope(store_location(persistence.scope)) as store:
+            if not store.coordination.is_final_delivery_finalizable(action.obligation_id):
+                raise RuntimeError("finalize_turn claimed before delivery receipt")
         runner = self.runner
         if runner is None:
             raise RuntimeError("post-response runner no longer exists")

@@ -22,8 +22,6 @@ class AdversarialTracking(unittest.TestCase):
             root = Path(temp).resolve()
             vendor = root/'website/vendor/svgr-plugin-svgo'
             shutil.copytree(ROOT/'website/vendor/svgr-plugin-svgo', vendor)
-            for name in ('package.json', 'package-lock.json'):
-                shutil.copyfile(ROOT/'website'/name, root/'website'/name)
             # Exact historical bytes, available even in a depth-one CI checkout.
             for name, digest in (
                 ('package.json', '4bb5ff228c9a398eed2ace2c842263894259f9c0888b8f4d462d48066667436b'),

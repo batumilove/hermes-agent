@@ -43,8 +43,8 @@ from pm import paths
 repo = Path(sys.argv[1])
 expected = sys.argv[3] == 'yes'
 c.REVIEWED_RELEASES = (json.loads(sys.argv[2]),)
-c.__file__ = str(repo / 'hermes_cli/upstream_compatibility.py')
-version_info.__file__ = str(repo / 'hermes_cli/version_info.py')
+c.project_root_str = lambda: str(repo)
+version_info.project_root_str = lambda: str(repo)
 paths.__file__ = str(repo / 'pm/paths.py')
 version_info._cached_version_info = None
 os.environ['HERMES_HOME'] = str(repo / 'profile')
@@ -102,8 +102,8 @@ def test_receipt_to_real_langfuse_registration(release_repo, monkeypatch, custod
     home.mkdir()
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(Path, 'home', lambda: home)
-    monkeypatch.setattr(compat, '__file__', str(repo / 'hermes_cli/upstream_compatibility.py'))
-    monkeypatch.setattr(version_info, '__file__', str(repo / 'hermes_cli/version_info.py'))
+    monkeypatch.setattr(compat, 'project_root_str', lambda: str(repo))
+    monkeypatch.setattr(version_info, 'project_root_str', lambda: str(repo))
     monkeypatch.setattr(paths, '__file__', str(repo / 'pm/paths.py'))
     monkeypatch.setattr(version_info, '_cached_version_info', None)
     # Real canonical Git reader sees an old fork tag; no version-return stubs.

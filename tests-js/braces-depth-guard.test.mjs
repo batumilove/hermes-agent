@@ -1,14 +1,14 @@
-/** GHSA-vfj7-8cjw-p6xm: bounded processing through the installed website consumers. */
+/** GHSA-vfj7-8cjw-p6xm: bounded processing through installed consumer fixtures. */
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { sep } from 'node:path'
 import { expect, test } from 'vitest'
 
-const websiteRequire = createRequire(new URL('../website/package.json', import.meta.url))
-const micromatchRequire = createRequire(websiteRequire.resolve('micromatch'))
+const testRequire = createRequire(import.meta.url)
+const micromatchRequire = createRequire(testRequire.resolve('micromatch'))
 const braces = micromatchRequire('braces')
-const micromatch = websiteRequire('micromatch')
+const micromatch = testRequire('micromatch')
 const deepPattern = '('.repeat(4996) + '{a,b}' + ')'.repeat(4996)
 
 const expectDepthRefusal = (run) => {
@@ -31,14 +31,14 @@ const nestedAST = (depth) => {
   return ast
 }
 
-test('micromatch and chokidar resolve the reviewed artifact used by the website', () => {
+test('micromatch and chokidar resolve the reviewed artifact in this workspace', () => {
   const installed = realpathSync(micromatchRequire.resolve('braces'))
-  const websiteModules = realpathSync(new URL('../website/node_modules', import.meta.url))
-  expect(installed.startsWith(websiteModules + sep)).toBe(true)
+  const workspaceStore = realpathSync(new URL('../node_modules/.pnpm', import.meta.url))
+  expect(installed.startsWith(workspaceStore + sep)).toBe(true)
   const metadata = micromatchRequire('braces/package.json')
   expect(metadata.name).toBe('@hermes-security/braces')
   expect(metadata.version).toBe('3.0.3-hermes.1')
-  const chokidarRequire = createRequire(websiteRequire.resolve('chokidar'))
+  const chokidarRequire = createRequire(testRequire.resolve('chokidar'))
   expect(chokidarRequire.resolve('braces')).toBe(micromatchRequire.resolve('braces'))
   const provenance = micromatchRequire('braces/SOURCE.json')
   expect(provenance.upstream.commit).toBe('74b2db2938fad48a2ea54a9c8bf27a37a62c350d')

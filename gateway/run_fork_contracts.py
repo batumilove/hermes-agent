@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import logging
 logger = logging.getLogger("gateway.run")
-from contextlib import contextmanager as _contextmanager
+from contextlib import ExitStack, contextmanager as _contextmanager, nullcontext
 from typing import Any, Dict, Optional
 import asyncio
+from persistence_assembly import store_location
+from agent.runtime_scope import bind_profile_scope
 
 def _record_lifecycle(counters, method_name: str, /, *args, **kwargs) -> None:
     """Record optional diagnostics without affecting gateway control flow."""
@@ -414,8 +416,7 @@ class GatewayForkContractsMixin:
             )
             return False
         if errors:
-            logger.warning("Shutdown %s failed: %s", context, errors[0])
-            return False
+            raise errors[0]
         return not results or results[0] is not False
 
     async def _drain_hygiene_future_after_cancellation(
@@ -703,30 +704,27 @@ class GatewayForkContractsMixin:
         from gateway.run import Path, logger
         if not text_content:
             return False
-        home_token = None
+        profile_scope = ExitStack()
         try:
             handoff.receipt_attempted = True
             from gateway.delivery_ledger import compute_obligation_id
-            from hermes_constants import (
-                reset_hermes_home_override,
-                set_hermes_home_override,
-            )
 
             # The adapter completes delivery in a deferred thread.  Reinstall
-            # the home captured when the handoff was built so this commit
+            # the profile captured when the handoff was built so this commit
             # cannot fall through to root merely because the turn scope has
             # already unwound.  A mismatch is fail-closed: a receipt must
             # never be committed to a DB other than its captured parent.
             captured_db_path = getattr(handoff, "post_response_db_path", None)
             if captured_db_path is not None:
                 captured_db_path = Path(captured_db_path).absolute()
-                home_token = set_hermes_home_override(str(captured_db_path.parent))
-            db = self.session_store._db
+                profile_scope.enter_context(bind_profile_scope(captured_db_path.parent))
+            store = self.session_store.persistence
+            if store is None:
+                raise RuntimeError("final response receipt store unavailable")
             if captured_db_path is not None:
-                actual_db_path = getattr(db, "db_path", None)
-                if actual_db_path is None or Path(actual_db_path).absolute() != captured_db_path:
+                actual_db_path = store_location(store.scope)
+                if Path(actual_db_path).absolute() != captured_db_path:
                     raise RuntimeError("final response receipt DB scope mismatch")
-
             message_ref = str(getattr(event, "message_id", "") or "")
             if not message_ref:
                 # Attachment-only recovery content is intentionally constant
@@ -750,7 +748,7 @@ class GatewayForkContractsMixin:
             handoff.delivery_platform = str(getattr(source.platform, "value", source.platform))
             handoff.delivery_adapter_profile = adapter_profile
             handoff.delivery_adapter_ref = adapter
-            db.create_final_delivery_and_barrier(
+            store.coordination.create_final_delivery_and_barrier(
                 obligation_id=obligation_id,
                 session_key=handoff.session_key,
                 session_lineage=handoff.session_lineage,
@@ -776,32 +774,23 @@ class GatewayForkContractsMixin:
             logger.warning("final delivery receipt commit failed (%s)", type(exc).__name__)
             return False
         finally:
-            if home_token is not None:
-                reset_hermes_home_override(home_token)
+            profile_scope.close()
 
     def _mark_final_response_handoff_attempting(self, handoff: Any) -> bool:
         """CAS delivery state in the exact DB captured by the handoff."""
         from gateway.run import Path
-        from hermes_constants import (
-            reset_hermes_home_override,
-            set_hermes_home_override,
-        )
-
         captured_db_path = getattr(handoff, "post_response_db_path", None)
-        token = None
-        try:
+        if captured_db_path is not None:
+            captured_db_path = Path(captured_db_path).absolute()
+        with bind_profile_scope(captured_db_path.parent) if captured_db_path is not None else nullcontext():
+            store = self.session_store.persistence
+            if store is None:
+                return False
             if captured_db_path is not None:
-                captured_db_path = Path(captured_db_path).absolute()
-                token = set_hermes_home_override(str(captured_db_path.parent))
-            db = self.session_store._db
-            if captured_db_path is not None:
-                actual_db_path = getattr(db, "db_path", None)
-                if actual_db_path is None or Path(actual_db_path).absolute() != captured_db_path:
+                actual_db_path = store_location(store.scope)
+                if Path(actual_db_path).absolute() != captured_db_path:
                     return False
-            return bool(db.mark_final_delivery_attempting(handoff.obligation_id))
-        finally:
-            if token is not None:
-                reset_hermes_home_override(token)
+            return bool(store.coordination.mark_final_delivery_attempting(handoff.obligation_id))
 
     def _settle_final_response_handoff(
         self,
@@ -812,31 +801,23 @@ class GatewayForkContractsMixin:
     ) -> bool:
         """Settle delivery in the same exact DB that owns the receipt."""
         from gateway.run import Path
-        from hermes_constants import (
-            reset_hermes_home_override,
-            set_hermes_home_override,
-        )
-
         captured_db_path = getattr(handoff, "post_response_db_path", None)
-        token = None
-        try:
+        if captured_db_path is not None:
+            captured_db_path = Path(captured_db_path).absolute()
+        with bind_profile_scope(captured_db_path.parent) if captured_db_path is not None else nullcontext():
+            store = self.session_store.persistence
+            if store is None:
+                return False
             if captured_db_path is not None:
-                captured_db_path = Path(captured_db_path).absolute()
-                token = set_hermes_home_override(str(captured_db_path.parent))
-            db = self.session_store._db
-            if captured_db_path is not None:
-                actual_db_path = getattr(db, "db_path", None)
-                if actual_db_path is None or Path(actual_db_path).absolute() != captured_db_path:
+                actual_db_path = store_location(store.scope)
+                if Path(actual_db_path).absolute() != captured_db_path:
                     return False
             return bool(
-                db.settle_final_delivery(
+                store.coordination.settle_final_delivery(
                     handoff.obligation_id, delivered=delivered, error=error,
                     operational_error=error, expected_attempts=1,
                 )
             )
-        finally:
-            if token is not None:
-                reset_hermes_home_override(token)
 
     def _cancel_uncommitted_final_response_handoff(self, handoff: Any) -> bool:
         """Release a handoff that Base suppressed before receipt creation.
@@ -870,23 +851,15 @@ class GatewayForkContractsMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL
         if not session_key or not session_id:
             return
-        db_candidates = (
-            getattr(self.session_store, "_db", None),
-            getattr(getattr(self, "_session_db", None), "_db", None),
-            getattr(self, "_session_db", None),
-        )
-        live = None
-        for db in db_candidates:
-            getter = getattr(db, "get_session", None)
-            if getter is None:
-                continue
-            try:
-                row = getter(session_id)
-                live = row.get("message_count", 0) if row else None
-            except Exception:
-                logger.debug("_rebaseline_agent_cache_message_count_sync boundary operation failed", exc_info=True)
-                continue
-            break
+        try:
+            store = self.persistence
+            if store is None:
+                return
+            row = store.sessions.get(session_id)
+            live = row.message_count if row else None
+        except Exception:
+            logger.debug("_rebaseline_agent_cache_message_count_sync boundary operation failed", exc_info=True)
+            return
         if live is None:
             return
         cache_lock = getattr(self, "_agent_cache_lock", None)

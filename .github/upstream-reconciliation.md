@@ -1,3 +1,37 @@
+# Official upstream reconciliation, 2026-12-10
+
+This batch advances the accepted upstream base from `c55af2c93b9d` to
+`a484ba0bd9e78bde069e9218bfb9c39374ccec5f` across 23,579 commits.
+The linear review branch starts from `batumi/live` at `f326dbfee43e`. Its
+version-2 receipt identifies the immutable source tree and the official
+upstream parent. Keep the source branch reachable after the review lands.
+
+## Runtime and dependency changes
+
+- Gateway delivery receipts, post-response barriers, and routing use the scoped
+  persistence coordination repository. Recovery opens the owning profile's store.
+  The hot-path lock budget covers writer admission; a cold store still uses the
+  upstream initialization budget.
+- Upstream moved terminal backends, subagents, MCP, outbound delivery, and
+  standalone cron delivery. The fork's guard and recovery paths now use those
+  modules. Telegram strict-topic sends keep the selected topic across retries.
+- Identical tool-call retries now send steering feedback on every surface.
+  Unattended runs previously stopped on that condition. Ordinary restarts
+  wait for idle, and update pauses go through the service owner.
+- Upstream moved Feishu to an external plugin. This retires the in-tree
+  webhook authentication and quota patch together with its tests. Equivalent
+  hardening in the external plugin has not been verified.
+- The official Langfuse catalog plugin is 2.1.0 at `e4bebe24b33a`. Its
+  refreshed fixture records the exact source bytes and pins SDK 4.15.2.
+- The pnpm workspace carries the fork's patched dependencies. The current
+  documentation site lives in `apps/docs`. Historical SVGR inputs remain
+  available for custody checks. Photon's standalone npm graph retains the
+  fork's css-what 8.1.0 fix.
+- Linux and macOS are the supported build and install targets. Upstream's
+  split release workflows carry the fork's free-runner policy and signed
+  bundle update coverage for Apple Silicon and Intel. The live branch's
+  bounded CI retry workflow is included.
+
 # Official upstream reconciliation, 2026-10-24
 
 The current import reaches `5894e750c3dba980d43b25aa29e3958149ba2c61`,
