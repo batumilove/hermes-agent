@@ -232,13 +232,16 @@ def test_handoff_watcher_reads_the_launch_scope_off_the_loop(monkeypatch):
         await real_sleep(0)
 
     class _Coordination:
-        async def list_pending_handoffs(self):
+        def reclaim_stale_running_handoffs(self, *, error):
+            return ()
+
+        def list_pending_handoffs(self):
             seen.append((get_terminal_scope() or {}).get("TERMINAL_TIMEOUT"))
             return []
 
     states = iter([True, False])
     runner = types.SimpleNamespace(
-        persistence=types.SimpleNamespace(aio=types.SimpleNamespace(coordination=_Coordination())),
+        persistence=types.SimpleNamespace(coordination=_Coordination()),
         _run_in_executor_with_context=asyncio.to_thread,
     )
 

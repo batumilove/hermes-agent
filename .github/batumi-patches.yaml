@@ -2564,6 +2564,7 @@ patches:
   - gateway/run_turn_logging.py
   - tests/gateway/test_handoff_watcher_multiprofile.py
   - tests/gateway/test_handoff_watcher_resilience.py
+  - tests/gateway/test_profile_scope_offloop.py
   tests:
   - scripts/run_tests.sh tests/agent/test_async_utils.py tests/gateway/test_external_drain_control.py
     tests/gateway/test_restart_resume_pending.py tests/gateway/test_platform_reconnect.py tests/gateway/test_startup_restart_race.py
@@ -2578,6 +2579,7 @@ patches:
     gateway/run.py gateway/session.py gateway/session_db_recovery.py gateway/slash_commands.py gateway/status.py
     hermes_state.py
   - scripts/run_tests.sh tests/gateway/test_handoff_watcher_multiprofile.py tests/gateway/test_handoff_watcher_resilience.py
+    tests/gateway/test_profile_scope_offloop.py
   retirement: Remove when upstream moves equivalent status and active-agent persistence off the event
     loop with cancellation-safe shutdown and matching regression coverage.
 - id: gateway-shutdown-work-attribution
