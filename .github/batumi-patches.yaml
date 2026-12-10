@@ -1020,6 +1020,9 @@ patches:
     Native build tools use a stream adapter for the patched tar engine. Docker frontend stages
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
+    December pins css-what 8.1.0 in the website and photon sidecar scopes for the nested-selector
+    parser advisories, with a dated release-age exception for the website and selector-compatibility
+    coverage.
   paths:
   - apps/desktop/package.json
   - apps/desktop/electron-builder.config.cjs
@@ -1063,6 +1066,7 @@ patches:
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
