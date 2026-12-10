@@ -601,7 +601,11 @@ Uses saved logins, passwords, cards, addresses and one-time codes on the
 current page without the secrets ever entering the conversation. The agent
 calls `browser_vault(action="list")` to see saved items as handles, then `fill`,
 `save_login`, `enter_code` or `unlock` (1Password / Bitwarden). Fills are
-refused unless the page origin matches the saved item. See the
+refused unless the page origin matches the saved item. An empty or refused
+lookup makes the agent ask you for the login rather than search other
+credential stores. A password you give it in the conversation may be typed
+for that one login, after which it suggests saving it to the vault; a secret
+shown on the page itself is never typed. See the
 [credential vault](credential-vault.md) page for setup, password-manager
 backends, and headless use.
 

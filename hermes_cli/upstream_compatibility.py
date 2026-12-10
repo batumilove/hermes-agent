@@ -11,7 +11,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from scripts.fork_provenance import PROVENANCE_PATH, validate_v2
+from hermes_cli.fork_provenance import PROVENANCE_PATH, validate_v2
 
 RECEIPT_PATH = ".github/upstream-compatibility.json"
 from hermes_cli.upstream_release_anchors import REVIEWED_RELEASES

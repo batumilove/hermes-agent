@@ -81,3 +81,39 @@ def test_git_is_offline_and_read_only(monkeypatch, tmp_path):
     assert kwargs["env"]["GIT_NO_LAZY_FETCH"] == "1"
     assert kwargs["env"]["GIT_NO_REPLACE_OBJECTS"] == "1"
     assert kwargs["env"]["GIT_ALLOW_PROTOCOL"] == ""
+
+
+def test_packaged_workspace_admits_without_contributor_scripts(tmp_path):
+    """Wheels and PM-copied workspaces ship no ``scripts`` package, so admission has to
+    import from the installed package."""
+    import os
+    import sys
+    from pathlib import Path
+
+    from pm.workspace import _copy_core_inputs
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _copy_core_inputs(Path(__file__).resolve().parents[2], workspace)
+    assert not (workspace / "scripts").exists()
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    # -I drops inherited Python paths: only the PM copy can supply hermes_cli.
+    code = """
+import importlib.util, sys
+from pathlib import Path
+from unittest.mock import patch
+assert importlib.util.find_spec("scripts") is None
+sys.path.insert(0, sys.argv[1])
+from hermes_cli import plugins_manifest
+assert Path(plugins_manifest.__file__).resolve().is_relative_to(Path(sys.argv[1]).resolve())
+with patch.object(plugins_manifest, "running_hermes_version", return_value="0.22.5"):
+    print(plugins_manifest.requires_hermes_error({"requires_hermes": ">=0.21.7"}))
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", code, str(workspace)], cwd=unrelated,
+        env={key: value for key, value in os.environ.items() if key != "PYTHONPATH"},
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "None"
