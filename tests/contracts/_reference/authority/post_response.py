@@ -133,6 +133,18 @@ class PostResponseLedger:
     def has_post_response_barrier(self, session_key: str, session_lineage: Optional[str] = None) -> bool:
         return bool(self._barriers(session_key, session_lineage))
 
+    def stranded_telegram_obligation_id(self, session_key: str, session_lineage: str) -> Optional[str]:
+        stranded = []
+        for action in self._barriers(session_key, session_lineage):
+            if action["action_kind"] != "finalize_turn" or action["state"] != "pending":
+                continue
+            row = self._obligations().get(action["obligation_id"])
+            if (row and row["platform"] == "telegram" and row["state"] == "abandoned"
+                    and row["last_error"] in {"send_path_degraded", "operator_retry_outcome_uncertain",
+                                              "recovery_send_cancelled"}):
+                stranded.append((row["created_at"], row["obligation_id"]))
+        return min(stranded)[1] if stranded else None
+
     def post_response_finalization_ready(self, session_key: str, session_lineage: str) -> bool:
         return all(_finalizable(self._obligations().get(row["obligation_id"]))
                    for row in self._barriers(session_key, session_lineage))

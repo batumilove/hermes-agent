@@ -1,42 +1,21 @@
-"""Telegram in-place send-path recovery: the degraded -> healthy edge of one adapter instance.
-
-A final refused with ``send_path_degraded`` stays ``failed`` in the delivery ledger until a runtime
-sweep claims it. The runner sweeps when it REPLACES an adapter (reconnect), but Telegram's polling
-ladder usually heals the same adapter in place, so without this edge the reply waited for a restart.
-The owed restart notices (``.restart_notify.json`` / ``.restart_pending.json``) ride the same edge.
-"""
-
-from __future__ import annotations
+"""Wake the existing scoped delivery-ledger sweep when Telegram polling heals."""
 
 import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
 
-# Lets a final refused just before the edge commit its ``failed`` row before the sweep reads the
-# ledger: ``_send_with_retry`` returns the refusal and the row is marked a few ms later.
+
+# Allow a just-refused send to finish recording its receipt before the edge sweep.
 _SWEEP_SETTLE_SECONDS = 1.0
 
 
 class TelegramSendPathRecoveryMixin:
-    """Closes the window the settle delay cannot: a final refused while degraded whose ``failed``
-    row commits only AFTER the healthy edge's sweep ran (``_send_with_retry`` first awaits the
-    delivery-failure notice, which can outlast the delay). Healthy polling raises no second edge,
-    so the row's own write re-arms the sweep."""
-
-    async def _finalize_delivery_obligation(self, obligation_id, result, event, delivery_adapter) -> None:
-        await super()._finalize_delivery_obligation(obligation_id, result, event, delivery_adapter)
-        if (not getattr(result, "success", False) and getattr(result, "error", None) == "send_path_degraded"
-                and isinstance(delivery_adapter, TelegramSendPathRecoveryMixin)
-                and not delivery_adapter.send_path_degraded and getattr(delivery_adapter, "_running", False)):
-            _schedule_recovery_sweep(delivery_adapter)
+    def _schedule_send_path_recovery(self, *, db_path=None) -> None:
+        schedule_send_path_recovery(self, db_path=db_path)
 
 
 def mark_send_path_recovered(adapter) -> None:
-    """First proof getUpdates is flowing for this generation: flip a published "retrying" (degraded
-    connect, reconnect stamp, mid-session recovery) back to "connected" (#101391), replay the finals
-    this adapter refused while degraded, and the restart notices a boot or reconnect pass could not
-    send yet (#66589: a degraded reconnect heals in place, so no reconnect replay follows)."""
     if not adapter._send_path_degraded:
         return
     adapter._send_path_degraded = False
@@ -44,38 +23,55 @@ def mark_send_path_recovered(adapter) -> None:
         adapter._write_runtime_status_safe(
             "connected", platform_state="connected", error_code=None, error_message=None,
         )
-        _schedule_recovery_sweep(adapter)
-        replay_notices = getattr(getattr(adapter, "gateway_runner", None), "_schedule_restart_notice_replay", None)
-        if callable(replay_notices):
-            replay_notices()
+        schedule_send_path_recovery(adapter)
+        replay = getattr(getattr(adapter, "gateway_runner", None), "_schedule_restart_notice_replay", None)
+        if callable(replay):
+            replay()
 
 
-def _schedule_recovery_sweep(adapter) -> None:
-    """One coalesced runtime-ledger sweep per adapter; an edge during a running sweep reruns it."""
+def schedule_send_path_recovery(adapter, *, db_path=None) -> None:
+    """Coalesce wakes; retain receipt DB scopes that arrive during a sweep."""
     runner = getattr(adapter, "gateway_runner", None)
     redeliver = getattr(runner, "_redeliver_failed_obligations_for_platform", None)
     if not callable(redeliver):
         return
+    pending = adapter.__dict__.setdefault("_send_path_recovery_pending", {})
+    if db_path is not None or _ready(adapter):
+        pending[db_path] = None
+    if not _ready(adapter):
+        return
     task = getattr(adapter, "_send_path_recovery_task", None)
     if task is not None and not task.done():
-        adapter._send_path_recovery_rerun = True
         return
-    adapter._send_path_recovery_rerun = False
+    profile = getattr(adapter, "_owner_profile", None)
 
-    async def _sweep() -> None:
-        while True:
+    async def sweep():
+        try:
             await asyncio.sleep(_SWEEP_SETTLE_SECONDS)
-            adapter._send_path_recovery_rerun = False
-            if adapter.send_path_degraded or not getattr(adapter, "_running", False):
-                return
-            delivered = await redeliver(adapter.platform, profile=getattr(adapter, "_owner_profile", None))
-            if delivered:
-                logger.info("[%s] Redelivered %d final(s) refused while the send path was degraded",
-                            adapter.name, delivered)
-            if not adapter._send_path_recovery_rerun:
-                return
+            while pending and _ready(adapter):
+                # A polling edge sees registered DBs, but a late receipt also
+                # names its exact scope (which need not be in that snapshot).
+                scope = next(iter(pending))
+                del pending[scope]
+                kwargs = {"db_path": scope} if scope is not None else {}
+                try:
+                    await redeliver(adapter.platform, profile=profile, **kwargs)
+                except asyncio.CancelledError:
+                    if scope is not None:
+                        pending[scope] = None
+                    raise
+                if not _ready(adapter) and scope is not None:
+                    pending[scope] = None
+        except Exception:
+            logger.debug("Telegram send-path recovery sweep failed", exc_info=True)
 
-    task = adapter._send_path_recovery_task = asyncio.get_running_loop().create_task(
-        _sweep(), name=f"telegram-send-path-recovery:{adapter.name}")
+    task = adapter._send_path_recovery_task = asyncio.create_task(
+        sweep(), name=f"telegram-send-path-recovery:{adapter.name}",
+    )
     adapter._background_tasks.add(task)
     task.add_done_callback(adapter._background_tasks.discard)
+
+
+def _ready(adapter) -> bool:
+    return (getattr(adapter, "_running", False) and not adapter._teardown_started
+            and not adapter.send_path_degraded and not adapter.has_fatal_error)

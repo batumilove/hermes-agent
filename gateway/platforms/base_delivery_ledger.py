@@ -105,6 +105,8 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
             if live is not delivery_adapter and callable(redeliver):
                 await redeliver(event.source.platform,
                                 profile=getattr(delivery_adapter, "_owner_profile", None))
+            elif live is delivery_adapter and callable(schedule := getattr(live, "_schedule_send_path_recovery", None)):
+                schedule()
         elif classify_dead_error(error) is None:  # a dead chat is never retried: no timer to wake
             schedule = getattr(adapter.gateway_runner, "_schedule_flood_redelivery", None)
             if callable(schedule):

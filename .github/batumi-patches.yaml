@@ -2830,6 +2830,9 @@ patches:
   - tests/e2e/test_platform_commands.py
   - gateway/run_inbound_finalization.py
   - tests/gateway/test_post_response_media_identity.py
+  - tests/gateway/test_telegram_recovery_topic_notice.py
+  - tests/gateway/test_telegram_send_path_recovery_sweep.py
+  - plugins/platforms/telegram/telegram_send_path_recovery.py
   - hermes_cli/session_recovery.py
   - tests/hermes_cli/test_session_recovery.py
   - tests/hermes_cli/test_session_recovery_post_response.py
@@ -2874,6 +2877,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/contracts/authority/test_delivery_claim_generation_contract.py tests/contracts/authority/test_post_response_contract.py tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - scripts/run_tests.sh tests/gateway/test_post_response_runtime_scope.py
+  - scripts/run_tests.sh tests/gateway/test_telegram_recovery_topic_notice.py tests/gateway/test_telegram_send_path_recovery_sweep.py
   - scripts/run_tests.sh tests/gateway/test_post_response_actions.py tests/gateway/test_post_response_delivery.py
   - scripts/run_tests.sh tests/gateway/test_duplicate_user_message.py tests/gateway/test_first_turn_session_meta_rebaseline.py
     tests/gateway/test_internal_notification_marker.py tests/gateway/test_multiplex_session_db_profile_scope.py

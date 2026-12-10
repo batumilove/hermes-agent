@@ -121,7 +121,7 @@ async def test_live_retry_preserves_receiving_bot_and_exact_database(tmp_path, r
         await async_wait_until(lambda: all(task.done() for task in runner._background_tasks), timeout=5,
                                what="retry timer settled")
         assert sends == [{"chat_id": "chat", "content": RECONNECTED_MARKER + "selected body",
-                          "metadata": {"thread_id": "7"}}]
+                          "metadata": {"thread_id": "7", "strict_topic": True}}]
         selected = db._read_one("SELECT state,attempts,content,adapter_profile FROM delivery_obligations")
         untouched = other._read_one("SELECT state,attempts,content FROM delivery_obligations")
         assert tuple(selected) == ("delivered", 2, "selected body", "receiving-bot")
@@ -192,7 +192,7 @@ async def test_routed_reconnect_and_late_failure_use_current_receiving_bot(datab
     assert routed.is_final_delivery_delivered("same-id")
     assert not root.is_final_delivery_delivered("same-id")
     assert sends == [{"chat_id": "chat", "content": RECONNECTED_MARKER + "routed body",
-                      "metadata": {"thread_id": "7"}}]
+                      "metadata": {"thread_id": "7", "strict_topic": True}}]
 
 
 def _orphan_failed_receipt(db):
