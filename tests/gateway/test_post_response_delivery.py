@@ -31,8 +31,8 @@ from gateway.post_response import FinalResponseHandoff, PostResponseWorker
 class CaptureSlackAdapter(BasePlatformAdapter):
     """Real base-adapter processing with a deterministic Slack network edge."""
 
-    def __init__(self, before_send=None):
-        super().__init__(PlatformConfig(enabled=True, token="test-token"), Platform.SLACK)
+    def __init__(self, before_send=None, *, platform=Platform.SLACK):
+        super().__init__(PlatformConfig(enabled=True, token="test-token"), platform)
         self.before_send = before_send
         self.sent = []
         self.send_started = threading.Event()
@@ -82,11 +82,11 @@ def _event(source, message_id="phase2-message", text="hello"):
 
 def _runner(home: Path, adapter: CaptureSlackAdapter, result=None):
     config = GatewayConfig(
-        platforms={Platform.SLACK: PlatformConfig(enabled=True, token="test-token")},
+        platforms={adapter.platform: PlatformConfig(enabled=True, token="test-token")},
         sessions_dir=home / "sessions",
     )
     runner = GatewayRunner(config)
-    runner.adapters = {Platform.SLACK: adapter}
+    runner.adapters = {adapter.platform: adapter}
     runner._is_user_authorized = lambda _source: True
     runner._run_agent = AsyncMock(
         return_value=result
@@ -149,9 +149,9 @@ def _seed_barrier(db, entry, *, obligation_id="phase2-obligation", actions=None)
         obligation_id=obligation_id,
         session_key=entry.session_key,
         session_lineage=entry.session_id,
-        platform="slack",
-        chat_id="C-phase2",
-        thread_id="T-phase2",
+        platform=entry.origin.platform.value,
+        chat_id=entry.origin.chat_id,
+        thread_id=entry.origin.thread_id,
         content="phase-2 final",
         actions=actions,
     )
@@ -719,6 +719,51 @@ async def test_terminal_barrier_blocks_real_runner_admission_only_for_its_sessio
             ),
             ("C-other", "phase-2 final", "other-next", {"thread_id": "T-other", "notify": True}),
         ]
+    finally:
+        _close_runner(runner)
+
+
+@pytest.mark.asyncio
+async def test_stranded_telegram_reply_requires_recovery_without_replaying(phase2_env):
+    adapter = CaptureSlackAdapter(platform=Platform.TELEGRAM)
+    runner = _runner(phase2_env, adapter)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-100123", chat_type="group",
+                           thread_id="42", user_id="123")
+    other = SessionSource(platform=Platform.TELEGRAM, chat_id="-100123", chat_type="group",
+                          thread_id="43", user_id="123")
+    try:
+        entry = _entry(runner, source)
+        token = runner.session_store.mark_turn_active(entry.session_key)
+        assert token
+        db = runner.session_store._db
+        oid = _seed_barrier(db, entry, actions=[{
+            "action_kind": "finalize_turn",
+            "payload": {"session_key": entry.session_key, "session_id": entry.session_id,
+                        "active_turn_token": token},
+        }])
+        assert db.mark_final_delivery_attempting(oid)
+        assert db.settle_final_delivery(oid, delivered=False, operational_error="send_path_degraded")
+        # Seed the persisted outcome of an exhausted ledger sweep.
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE delivery_obligations SET state='abandoned' WHERE obligation_id=?", (oid,)
+        ))
+        assert _obligation_state(db, oid) == "abandoned"
+
+        await _deliver(adapter, source, message_id="420", text="must wait")
+        runner._run_agent.assert_not_awaited()
+        [(chat_id, notice, _, metadata)] = adapter.sent
+        assert (chat_id, metadata["thread_id"]) == (source.chat_id, "42")
+        assert "recovery required" in notice.lower()
+        assert "contact" in notice.lower() and "administrator" in notice.lower()
+        assert "resend" not in notice.lower()
+        assert _obligation_state(db, oid) == "abandoned"
+        assert db.get_post_response_barrier_diagnostics(oid)[-1]["state"] == "pending"
+        assert _entry(runner, source).active_turn_token == token
+
+        await _deliver(adapter, other, message_id="430", text="may run")
+        runner._run_agent.assert_awaited_once()
+        assert runner._run_agent.await_args.kwargs["session_key"] == build_session_key(other)
+        assert adapter.sent[-1][1] == "phase-2 final"
     finally:
         _close_runner(runner)
 

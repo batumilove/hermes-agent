@@ -516,9 +516,10 @@ class _PollingStallError(RuntimeError):
     """
 
 
+from plugins.platforms.telegram.telegram_send_path_recovery import TelegramSendPathRecoveryMixin, mark_send_path_recovered
 from plugins.platforms.telegram.text_recovery import TelegramTextRecoveryMixin
 
-class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BasePlatformAdapter):
+class TelegramAdapter(TelegramSendPathRecoveryMixin, TelegramTextRecoveryMixin, TelegramHeldInboundMixin, TelegramTopicRoutingMixin, BasePlatformAdapter):
     """Telegram bot adapter: users/groups, MarkdownV2 replies, forum topics, media."""
 
     # Bound for the per-(chat_id, status_key) status-message cache; FIFO half-trim on overflow.
@@ -1721,14 +1722,7 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
             self._polling_conflict_recovery_generation = None
         else:
             self._polling_conflict_count = 0
-        # First proof getUpdates is flowing for this generation: flip a
-        # published "retrying" (degraded connect, reconnect stamp, or the
-        # mid-session recovery below) back to "connected" (#101391).
-        if self._send_path_degraded and getattr(self, "_running", False) and not self.has_fatal_error:
-            self._write_runtime_status_safe(
-                "connected", platform_state="connected", error_code=None, error_message=None,
-            )
-        self._send_path_degraded = False
+        mark_send_path_recovered(self)
         return True
 
     def _observe_polling_request_result(self, request, generation, result):
@@ -3435,7 +3429,8 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramHeldInboundMixin, Teleg
         # await lets them start a new generation.
         current_task = asyncio.current_task()
         lifecycle_tasks = self._collect_live_tasks(
-            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None)], current_task)
+            [getattr(self, "_polling_error_task", None), getattr(self, "_polling_progress_verifier_task", None),
+             getattr(self, "_send_path_recovery_task", None)], current_task)
         for task in lifecycle_tasks:
             task.cancel()
         lifecycle_tasks = [t for t in lifecycle_tasks if asyncio.isfuture(t) or asyncio.iscoroutine(t)]

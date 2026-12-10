@@ -129,6 +129,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 mark_attempting,
                 mark_delivered,
                 mark_failed,
+                mark_recovery_send_cancelled,
                 release_recoverable_claims,
                 release_runtime_claim,
                 is_flood_error,
@@ -177,12 +178,9 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = dict(row.get("routing_metadata") or {})
-            if row.get("thread_id"):
-                metadata["thread_id"] = row["thread_id"]
-            metadata = metadata or None
             # Pre-metadata cron receipts cannot prove whether a Telegram topic
             # was a forum thread or native DM topic. Never guess and risk root
-            # fallback; interactive receipts retain their existing recovery.
+            # fallback. Interactive receipts already carry their exact thread.
             if (platform == Platform.TELEGRAM and row.get("thread_id")
                     and str(row.get("session_key") or "").startswith("cron:")
                     and not (row.get("routing_metadata") or {}).get("strict_topic")):
@@ -191,6 +189,14 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                     expected_attempts=row["attempts"])
                 claimed.remove(row)
                 continue
+
+            if row.get("thread_id"):
+                metadata["thread_id"] = row["thread_id"]
+                if platform == Platform.TELEGRAM and str(row["thread_id"]) != "1":
+                    # Telegram reserves thread 1 for General. For a real topic,
+                    # a Bot API refusal must not retry in the chat root.
+                    metadata["strict_topic"] = True
+            metadata = metadata or None
 
             try:
                 transitioned = await _receipt_ledger_call(self, row,
@@ -230,6 +236,16 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                     content=content,
                     metadata=metadata,
                 )
+            except asyncio.CancelledError:
+                if (platform == Platform.TELEGRAM and row.get("runtime_recovery")
+                        and row.get("db_path") is not None):
+                    # Telegram may have accepted the send. Do not refund it
+                    # with the never-started siblings or let a sweep replay it.
+                    await self._finish_runtime_claim_cleanup(_receipt_ledger_call(
+                        self, row, mark_recovery_send_cancelled, row["obligation_id"],
+                        expected_attempts=row["attempts"],
+                    ))
+                raise
             except Exception as send_err:
                 logger.warning(
                     "obligation %s: redelivery send raised: %s",

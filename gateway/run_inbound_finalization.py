@@ -1,8 +1,10 @@
 """Admission of new turns behind exact durable response finalization."""
 from agent.async_utils import run_sync_in_detached_daemon_thread
+from gateway.config import Platform
 from hermes_state import SessionDB
 import asyncio
 import logging
+import re
 logger = logging.getLogger("gateway.run")
 
 async def _wait_for_ready_finalization(runner, db, entry):
@@ -35,6 +37,21 @@ async def _post_response_gate(self, event, source, is_internal):
             # a delivered/definitively abandoned receipt. Wait for the actual
             # barrier removal; never admit based on delivery state alone.
             if not await _wait_for_ready_finalization(self, db, entry):
+                if source.platform == Platform.TELEGRAM:
+                    obligation_id = await run_sync_in_detached_daemon_thread(
+                        db.stranded_telegram_obligation_id, entry.session_key, entry.session_id,
+                    )
+                    if obligation_id is not None:
+                        # Only surface IDs in the generated ledger-ID format;
+                        # never interpolate arbitrary legacy IDs or payloads.
+                        reference = (f" Recovery reference: {obligation_id}."
+                                     if re.fullmatch(r"[0-9a-f]{24}", obligation_id) else "")
+                        return (
+                            "⚠️ Recovery required: Telegram delivery of the previous reply could not "
+                            "be confirmed and automatic retries have ended. Your new message was not "
+                            "processed. Contact your Hermes administrator to recover this session."
+                            + reference
+                        )
                 return "⏳ This session is finishing its previous response. Please resend shortly."
     except Exception as exc:  # health: allow BLE001 -- Arbitrary scoped store failures must fail closed before model work; suppress sensitive session details.
         logger.warning("Session finalization admission failed (%s)", type(exc).__name__)

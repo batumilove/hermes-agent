@@ -36,13 +36,29 @@ class GatewayDurableDeliveryRecoveryMixin:
         try:
             return await asyncio.shield(pending)
         except asyncio.CancelledError:
-            await asyncio.wait({pending})
-            if not pending.cancelled() and pending.exception() is None and pending.result():
-                rollback = asyncio.create_task(self._rollback_delivery_claims(pending.result()))
-                await asyncio.wait({rollback})
-                if not rollback.cancelled() and rollback.exception() is not None:
-                    logger.error("Cancelled runtime delivery rollback failed (%s)", type(rollback.exception()).__name__)
+            async def restore_committed_claims():
+                await asyncio.wait({pending})
+                if not pending.cancelled() and pending.exception() is None and pending.result():
+                    await self._rollback_delivery_claims(pending.result())
+
+            await self._finish_runtime_claim_cleanup(restore_committed_claims())
             raise
+
+    async def _finish_runtime_claim_cleanup(self, cleanup):
+        async def finish():
+            try:
+                await cleanup
+            except Exception:
+                logger.exception("Runtime delivery claim cleanup failed")
+
+        # Disconnect has a bounded wait and may issue a second cancellation.
+        # The rollback must finish independently of that wait.
+        task = asyncio.create_task(finish())
+        tasks = getattr(self, "_background_tasks", None)
+        if tasks is not None:
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        await asyncio.shield(task)
 
     async def _schedule_final_response_redelivery(self, handoff, error):
         from gateway.config import Platform
@@ -57,7 +73,12 @@ class GatewayDurableDeliveryRecoveryMixin:
                 await self._redeliver_failed_obligations_for_platform(
                     platform, profile=handoff.delivery_adapter_profile, db_path=handoff.post_response_db_path,
                 )
-            return  # Otherwise the next reconnect owns this category, not a timer.
+            elif platform == Platform.TELEGRAM and callable(
+                schedule := getattr(live, "_schedule_send_path_recovery", None)
+            ):
+                # The same adapter may heal and sweep before this receipt commits.
+                schedule(db_path=handoff.post_response_db_path)
+            return  # A still-degraded adapter is handled by its next heal edge.
         self._schedule_flood_redelivery(
             handoff.delivery_platform, profile=handoff.delivery_adapter_profile,
             db_path=handoff.post_response_db_path,

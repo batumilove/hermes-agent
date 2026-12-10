@@ -429,17 +429,24 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
             return 0
         if not claimed:
             return 0
-        # Clear before any send so the reconnect path cannot both redeliver AND resume the same turn.
-        sendable = await self._clear_resume_pending_for_claimed_obligations(claimed, require_success=True)
-        sendable_ids = {row["obligation_id"] for row in sendable}
-        for row in claimed:
-            if row["obligation_id"] not in sendable_ids:
-                await self._release_runtime_claim_quiet(
-                    row["obligation_id"], "failed to release runtime delivery claim %s",
-                    error=row.get("last_error") or "send_path_degraded",
-                    **({"db_path": row["db_path"]} if row.get("db_path") is not None else {}),
-                )
-        return await self._redeliver_claimed_obligations(sendable)
+        try:
+            # Clear before any send so reconnect cannot both redeliver and resume the same turn.
+            sendable = await self._clear_resume_pending_for_claimed_obligations(claimed, require_success=True)
+            sendable_ids = {row["obligation_id"] for row in sendable}
+            for row in list(claimed):
+                if row["obligation_id"] not in sendable_ids:
+                    # Transfer custody to the shielded release, not two competing DB writes.
+                    claimed.remove(row)
+                    await self._finish_runtime_claim_cleanup(self._release_runtime_claim_quiet(
+                        row["obligation_id"], "failed to release runtime delivery claim %s",
+                        error=row.get("last_error") or "send_path_degraded", db_path=row.get("db_path"),
+                    ))
+            # The sender removes each row from this same list before starting I/O.
+            return await self._redeliver_claimed_obligations(claimed)
+        except asyncio.CancelledError:
+            if claimed:
+                await self._finish_runtime_claim_cleanup(self._rollback_delivery_claims(claimed))
+            raise
 
     def _resume_pending_candidates(self, platform=None) -> Optional[list]:
         """Snapshot resume-pending entries (optionally scoped to ``platform``); None when

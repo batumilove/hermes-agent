@@ -388,6 +388,12 @@ def mark_failed(obligation_id: str, error: str = "", *, db_path=None, expected_a
     return _update_state(obligation_id, state, error=error, db_path=db_path, expected_attempts=expected_attempts)
 
 
+def mark_recovery_send_cancelled(obligation_id: str, *, db_path, expected_attempts: int) -> bool:
+    """Keep an interrupted send out of automatic retries without finalizing the turn."""
+    return _update_state(obligation_id, "abandoned", error="recovery_send_cancelled",
+                         db_path=db_path, expected_attempts=expected_attempts)
+
+
 def release_runtime_claim(obligation_id: str, error: str = "", *, db_path=None) -> bool:
     """Return an unsent runtime claim to ``failed`` without spending an attempt.
 

@@ -96,10 +96,14 @@ async def _send_claim(runner, db_path, claim):
         async with _async_profile_runtime_scope(Path(db_path).parent):
             adapter = _adapter(runner, receipt)
             if _admitted(runner) and adapter is not None:
+                thread_id = receipt['thread_id']
+                metadata = {'thread_id': thread_id} if thread_id else None
+                if metadata and receipt['platform'] == Platform.TELEGRAM.value and str(thread_id) != '1':
+                    metadata['strict_topic'] = True
                 result = await adapter.send(
                     chat_id=receipt['chat_id'],
                     content='♻️ Operator-requested retry — possible duplicate:\n\n' + receipt['content'],
-                    metadata={'thread_id': receipt['thread_id']} if receipt['thread_id'] else None)
+                    metadata=metadata)
                 delivered = result is not None and getattr(result, 'success', False) is True
     finally:
         # Only an unwound send may retire its execution. If the closing fence
