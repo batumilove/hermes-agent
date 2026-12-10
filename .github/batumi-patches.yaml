@@ -3632,3 +3632,57 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_fork_overlay.py
   retirement: Remove when the official catalog plugin provides equivalent authenticated and bounded
     webhook ingress and quota behavior with reviewed install/update and tamper-refusal contracts.
+- id: deploy-cron-drain-retry-and-delivery-alert
+  kind: core
+  rationale: Retry recurring fires that were refused before submission during a drain, and
+    notify the owner when a completed cron result cannot reach its delivery target.
+  paths:
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py
+  retirement: Remove when upstream retries drain-refused fires and reports undelivered results
+    with equivalent deduplication and regression coverage.
+- id: deploy-full-update-backup-cap
+  kind: core
+  rationale: Estimate the size of a full update backup before archiving so oversized backups
+    do not hold the update fence for an unbounded period.
+  paths:
+  - hermes_cli/update_cmd_maint.py
+  - tests/hermes_cli/test_update_full_backup_cap.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_update_full_backup_cap.py
+  retirement: Remove when upstream enforces a configurable full-backup size cap before archiving.
+- id: deploy-skill-write-admission-fence
+  kind: core
+  rationale: Bind skill writes to the persisted admission epoch and check repair ownership
+    inside the transaction that mutates the skill store.
+  paths:
+  - docs/skill-write-admission-fence.md
+  - tests/tools/test_skill_write_fence.py
+  - tools/skill_manager_batch.py
+  - tools/skill_manager_tool.py
+  - tools/skill_write_fence.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_skill_write_fence.py
+  retirement: Remove when upstream enforces equivalent ownership and epoch checks on skill writes.
+- id: gateway-independent-bounded-stderr
+  kind: core
+  rationale: Keep gateway stderr writes and formatting off the event loop using an
+    independent bounded console queue, without blocking file logging or lifecycle
+    operations behind stalled stderr. Preserve bounded console close and natural
+    process exit; file I/O shutdown bounds are deliberately outside this patch.
+    Offline tests require the existing repository venv and candidate source cwd;
+    no live gateway, credentials, dependency installation or restart is required.
+  paths:
+  - gateway/run_bootstrap.py
+  - hermes_logging.py
+  - tests/test_gateway_logging_nonblocking.py
+  - tests/test_hermes_logging.py
+  tests:
+  - scripts/run_tests.sh tests/test_gateway_logging_nonblocking.py tests/test_hermes_logging.py tests/test_log_isolation.py tests/gateway/test_multiplex_log_routing.py tests/hermes_cli/test_profile_delete_log_handlers.py tests/hermes_cli/test_web_logs_async.py
+  retirement: Remove when upstream provides equivalent independent bounded stderr
+    production and close, stalled-stream file/lifecycle isolation and natural-exit
+    regression coverage without changing file logging ownership.

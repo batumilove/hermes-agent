@@ -195,3 +195,24 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     assert held == [True, True, True, False]
     # But a rung whose limit was edited down to the count does retire the job: send its notice.
     assert not ur.will_retry(dict(runs[1], repeat={"times": 1, "completed": 1}))
+
+
+def test_gateway_unavailable_counts_as_never_reached_the_model():
+    """A gateway refusal before dial (``GatewayUnavailableError``: draining while an update
+    holds the install, still starting, inaccessible) never reached the model, so it rides the
+    same spend-neutral ladder; a run that had already made a model call does not, and
+    unrelated failures stay off it."""
+    from hermes_cli.gateway_client import GatewayUnavailableError
+
+    draining = GatewayUnavailableError("Gateway draining: update_paused", "draining", "update_paused")
+    assert ur.is_model_unreachable_failure(draining) is True
+    assert ur.is_model_unreachable_failure(draining, None) is True
+    wrapped = RuntimeError("Job 'x' failed")
+    wrapped.__cause__ = draining
+    assert ur.is_model_unreachable_failure(wrapped) is True
+
+    class _Spent:
+        session_api_calls = 1
+
+    assert ur.is_model_unreachable_failure(draining, _Spent()) is False
+    assert ur.is_model_unreachable_failure(RuntimeError("boom")) is False
