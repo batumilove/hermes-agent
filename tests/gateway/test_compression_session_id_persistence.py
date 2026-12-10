@@ -1,6 +1,6 @@
 """Behavioral coverage for compression-driven gateway route rebinding."""
 
-from gateway.session import SessionSource
+from gateway.session import SessionSource, SessionStore
 from gateway.config import Platform
 
 from tests.gateway.test_compression_failure_session_sync import (
@@ -13,6 +13,9 @@ from tests.gateway.test_compression_failure_session_sync import (
 
 
 class _RejectingSessionStore(_SessionStore):
+    # Exercise the current adoption API's real delegation to the route CAS.
+    adopt_compression_child = SessionStore.adopt_compression_child
+
     def __init__(self):
         super().__init__()
         self.rebind_calls = []

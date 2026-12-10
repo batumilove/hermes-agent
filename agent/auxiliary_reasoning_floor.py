@@ -16,6 +16,8 @@ opposite of what a thinking-off caller asked for).
 """
 from __future__ import annotations
 
+from agent.error_classifier import is_reasoning_required_rejection
+
 import logging
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
@@ -124,3 +126,13 @@ def known_reasoning_floor(
         task or "call", _route_key(provider, base_url) or "provider", model or "model", REASONING_FLOOR_EFFORT,
     )
     return floor_reasoning_config(reasoning_config)
+
+
+def _is_reasoning_required_rejection(exc: Exception) -> bool:
+    """Provider 400 refusing to switch reasoning OFF ("Reasoning is mandatory for this endpoint and cannot
+    be disabled"): the field is understood, only the disable is refused, so the rung steps the effort up to
+    the floor instead of dropping the field (agent/auxiliary_reasoning_floor.py)."""
+    status = getattr(exc, "status_code", None)
+    if status is not None and status not in {400, 422}:
+        return False
+    return is_reasoning_required_rejection(str(exc))

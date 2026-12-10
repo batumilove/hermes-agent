@@ -1,49 +1,28 @@
-"""Real SQLite contention contracts; standalone stdlib harness, no runtime imports.
+"""Real SQLite contention contracts against the current execution ledger.
 
-Run directly with source root argv[1]. Dependencies unrelated to ledger SQL are
-stubbed before loading the exact source file. All databases are temporary.
+All databases are temporary; only observability and process identity are stubbed.
 """
-import contextlib
-import importlib.util
 import pathlib
 import sqlite3
-import sys
 import tempfile
-import threading
 import time
-import types
 import unittest
-from datetime import UTC, datetime
+from unittest.mock import patch
 
-from typing import Any
-
-ROOT = pathlib.Path(sys.argv.pop(1))
-
-def stub(name, **attrs):
-    mod = types.ModuleType(name)
-    mod.__dict__.update(attrs)
-    sys.modules[name] = mod
-    return mod
-
-stub('cron', __path__=[str(ROOT / 'cron')])
-stub('hermes_constants', get_hermes_home=lambda: pathlib.Path('/nonexistent-test-home'))
-stub('hermes_time', now=lambda: datetime.now(UTC))
-stub('cron.constants', CLAIM_TTL_INACTIVITY_HEADROOM=3)
-stub('hermes_cli.observability.shared_metrics_gateway', record_cron_finish=lambda **kw: None)
-stub('cron.jobs', _ensure_cron_dir=lambda p: p.mkdir(parents=True, exist_ok=True))
-stub('hermes_state_wal', apply_wal_with_fallback=lambda conn, **kw: conn.execute('PRAGMA journal_mode=WAL'))
-spec = importlib.util.spec_from_file_location('cron.executions', ROOT / 'cron/executions.py')
-assert spec is not None and spec.loader is not None
-e: Any = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = e
-spec.loader.exec_module(e)
-e._emit_execution_state = lambda *a, **kw: None
-e._process_start_time = lambda pid: 123
+from cron import executions as e
 
 class AdoptionContention(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        e.EXECUTIONS_FILE = pathlib.Path(self.temp.name) / 'executions.db'
+        self.addCleanup(self.temp.cleanup)
+        for name, value in (
+            ('EXECUTIONS_FILE', pathlib.Path(self.temp.name) / 'executions.db'),
+            ('_emit_execution_state', lambda *a, **kw: None),
+            ('_process_start_time', lambda pid: 123),
+        ):
+            override = patch.object(e, name, value)
+            override.start()
+            self.addCleanup(override.stop)
         conn = e._connect()
         conn.execute("INSERT INTO executions(id,job_id,source,process_id,pid,status,claimed_at,handoff_pending,handoff_started_at) VALUES ('x','test','test','parent',1,'claimed','now',1,?)", (time.time(),))
         conn.commit()
@@ -63,9 +42,6 @@ class AdoptionContention(unittest.TestCase):
         e._connect = self.original_connect
         self.temp.cleanup()
     def adopt(self, seconds=.4):
-        import inspect
-        if 'deadline' not in inspect.signature(e.adopt_claimed_execution).parameters:
-            return e.adopt_claimed_execution('x')
         return e.adopt_claimed_execution('x', deadline=time.monotonic()+seconds)
     def test_release_within_budget_adopts_once(self):
         # Release only after a failed real SQLite attempt, not a scheduling sleep.

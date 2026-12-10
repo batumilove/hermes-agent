@@ -671,7 +671,7 @@ async def _peer_fin_cancel_wave_case() -> dict[str, Any]:
 
 
 async def _peer_fin_idle_case() -> dict[str, Any]:
-    """A fully consumed response must not strand an idle CLOSE_WAIT socket."""
+    """Retiring an idle generation must reclaim its peer-closed socket."""
     runtime = _RealRuntime()
     await runtime.initialize()
     server = await _ProtocolServer("peer_fin_idle").start()
@@ -680,6 +680,9 @@ async def _peer_fin_idle_case() -> dict[str, Any]:
         await asyncio.wait_for(server.started.wait(), timeout=5.0)
         server.allow_peer_fin.set()
         await asyncio.wait_for(server.peer_fin_sent.wait(), timeout=5.0)
+        # Upstream #107880 keeps idle sockets for reuse; a drain now owns the
+        # old zero-keepalive guarantee that no peer-closed socket is stranded.
+        await runtime.transport.aclose()
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(server.client_eof.wait(), timeout=1.0)
         await _drain(port=server.port)

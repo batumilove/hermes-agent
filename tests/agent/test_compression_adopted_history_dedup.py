@@ -2,8 +2,10 @@ from tests.agent import compression_fixtures
 _fixed_context_window = compression_fixtures._fixed_context_window
 """Retained behavioral fork regression."""
 from pathlib import Path
-from hermes_state import SessionDB
-from tests.agent.test_compression_concurrent_fork import _build_agent_with_db
+from tests.agent.compression_fixtures import _build_agent_with_db
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 def test_aborted_compression_does_not_reappend_adopted_durable_history(
     tmp_path: Path,
@@ -16,13 +18,13 @@ def test_aborted_compression_does_not_reappend_adopted_durable_history(
     A later error-path persist must recognize every adopted row as already
     durable instead of appending the whole transcript again.
     """
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = storage_handle(tmp_path)
     session_id = "PRE_LEASE_ABORT_DEDUP"
-    db.create_session(session_id, source="telegram")
-    db.append_message(session_id, "user", "old durable")
+    seed_session(db, session_id, "telegram")
+    seed_messages(db, session_id, {"role": "user", "content": "old durable"})
 
     stale_snapshot = [{"role": "user", "content": "old durable"}]
-    db.append_message(session_id, "assistant", "late committed before lease")
+    seed_messages(db, session_id, {"role": "assistant", "content": "late committed before lease"})
     agent = _build_agent_with_db(db, session_id)
 
     def _abort_summary(messages, **_kwargs):
@@ -44,7 +46,7 @@ def test_aborted_compression_does_not_reappend_adopted_durable_history(
     # Mirrors conversation_loop's error exit after an aborted compression.
     agent._persist_session(returned, stale_snapshot)
 
-    durable = db.get_messages_as_conversation(session_id)
+    durable = conversation(db, session_id)
     assert [message["content"] for message in durable] == [
         "old durable",
         "late committed before lease",

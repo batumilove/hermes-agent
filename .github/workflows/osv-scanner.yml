@@ -1,6 +1,6 @@
 name: OSV-Scanner
 
-# Scans lockfiles (uv.lock, package-lock.json) against the OSV vulnerability
+# Scans lockfiles (uv.lock, pnpm-lock.yaml, package-lock.json) against the OSV vulnerability
 # database. Runs on every PR/push (via the ci.yaml orchestrator's workflow_call)
 # and on a weekly schedule against main.
 #
@@ -10,7 +10,7 @@ name: OSV-Scanner
 # (full SHA / exact version) is preserved; only the notification signal
 # is added.
 #
-# Complements the supply-chain-audit.yml workflow (which scans for malicious
+# Complements the supply-chain steps of repo-guards.yml (which scan for malicious
 # code patterns in PR diffs) by covering the orthogonal "currently-pinned
 # dep became known-vulnerable" case.
 #
@@ -66,21 +66,20 @@ jobs:
             nix/node-gyp-11-4-0-package-lock.json \
             .osv-lockfiles/node-gyp-11-4-0/package-lock.json
 
-      - name: Set up pinned website runtime
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # 7.0.0
+      - name: Set up the locked derivative verification toolchain
+        uses: ./.github/actions/setup-pm
         with:
-          node-version: 26.12.1
+          toolchain: all
+          extras: '[]'
 
-      - name: Clean install derivative with lifecycle scripts suppressed
-        run: |
-          set -euo pipefail
-          npm install --global npm@12.1.0 --ignore-scripts --audit=false --fund=false
-          test "$(node --version)" = v26.12.1
-          test "$(npm --version)" = 12.1.0
-          npm --prefix website ci --ignore-scripts --audit=false --fund=false
+      - name: Clean install surviving derivative consumers with lifecycle scripts suppressed
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter "{./tests-js}..."
 
-      - name: Validate installed derivative and stage original upstream identity
-        run: python3 scripts/ci/svgr_upstream_tracking.py stage --installed
+      - name: Verify installed braces consumers
+        run: pnpm --dir tests-js exec vitest run braces-depth-guard.test.mjs
+
+      - name: Validate historical derivative custody and stage original upstream identity
+        run: '"$HERMES_PYTHON" scripts/ci/svgr_upstream_tracking.py stage --installed'
 
       - name: Prepare scanner tools and output
         run: |
@@ -130,8 +129,8 @@ jobs:
             --format=json \
             --lockfile=.osv-lockfiles/hermes/uv.lock \
             --lockfile=pm/uv.lock \
-            --lockfile=package-lock.json \
-            --lockfile=website/package-lock.json \
+            --lockfile=pnpm-lock.yaml \
+            --lockfile=apps/docs/package-lock.json \
             --lockfile=plugins/platforms/photon/sidecar/package-lock.json \
             --lockfile=scripts/whatsapp-bridge/package-lock.json \
             --lockfile=.osv-lockfiles/node-gyp-11-4-0/package-lock.json

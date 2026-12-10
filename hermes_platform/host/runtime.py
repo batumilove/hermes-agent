@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 
 
-def is_termux() -> bool:
+def is_termux(environ: Mapping[str, str] | None = None) -> bool:
     """Return whether this process runs inside Termux."""
-    prefix = os.getenv("PREFIX", "")
-    return bool(os.getenv("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
+    environ = os.environ if environ is None else environ
+    prefix = environ.get("PREFIX", "")
+    return bool(environ.get("TERMUX_VERSION") or "com.termux/files/usr" in prefix)
 
 
 _wsl_detected: bool | None = None
@@ -50,11 +52,20 @@ def _proc_file_has_marker(path: str, markers: tuple[str, ...]) -> bool:
     return any(marker in content for marker in markers)
 
 
-def _detect_container() -> bool:
+def is_container_in(environ: Mapping[str, str]) -> bool:
+    """``is_container()`` with *environ* in place of ``os.environ`` for its one variable marker, uncached: for a
+    caller that must not let variables published after start-up (a home's ``.env``) decide the answer."""
+    return _detect_container(environ)
+
+
+def _detect_container(environ: Mapping[str, str] | None = None) -> bool:
+    return bool((os.environ if environ is None else environ).get("KUBERNETES_SERVICE_HOST")) or _container_files_present()
+
+
+def _container_files_present() -> bool:
     if (
         os.path.exists("/.dockerenv")
         or os.path.exists("/run/.containerenv")
-        or os.environ.get("KUBERNETES_SERVICE_HOST")
         or _proc_file_has_marker("/proc/1/cgroup", ("docker", "podman", "/lxc/", "kubepods", "containerd", "crio"))
     ):
         return True

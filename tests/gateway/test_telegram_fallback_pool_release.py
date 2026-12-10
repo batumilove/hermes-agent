@@ -149,10 +149,10 @@ async def test_failed_primary_pool_is_discarded_and_closed(monkeypatch):
 
 
 def test_caller_limits_win_over_pool_default(monkeypatch):
-    """Caller concurrency and expiry override the pool defaults.
+    """Caller concurrency, keepalive and expiry override the pool defaults.
 
-    Idle keepalive remains disabled so an inactive fallback route cannot retain
-    a peer-closed socket indefinitely.
+    Polling keepalive is selected by build_ptb_requests for the host: forcing
+    zero here would defeat socket reuse and exhaust macOS ephemeral ports.
     """
     import asyncio
 
@@ -172,10 +172,10 @@ def test_caller_limits_win_over_pool_default(monkeypatch):
     transport = tnet.TelegramFallbackTransport(
         ["149.154.167.220"], limits=custom_limits
     )
-    # Primary preserves caller concurrency/expiry but disables idle sockets.
+    # Primary and lazy fallback generations preserve the caller's limits.
     primary_limits = kwargs_log[0]["limits"]
     assert primary_limits.max_connections == custom_limits.max_connections
-    assert primary_limits.max_keepalive_connections == 0
+    assert primary_limits.max_keepalive_connections == custom_limits.max_keepalive_connections
     assert primary_limits.keepalive_expiry == custom_limits.keepalive_expiry
 
     # Lazily-built fallback pool must also carry the caller's limits.
@@ -183,7 +183,7 @@ def test_caller_limits_win_over_pool_default(monkeypatch):
     assert len(kwargs_log) == 2
     assert all(
         kw["limits"].max_connections == custom_limits.max_connections
-        and kw["limits"].max_keepalive_connections == 0
+        and kw["limits"].max_keepalive_connections == custom_limits.max_keepalive_connections
         and kw["limits"].keepalive_expiry == custom_limits.keepalive_expiry
         for kw in kwargs_log
     )

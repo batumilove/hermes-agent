@@ -91,9 +91,9 @@ async def test_heartbeat_writer_starts_before_platforms_and_writes_file(
     try:
         runner._background_tasks = {runner._loop_heartbeat_task}
         with (
-            patch("tools.async_delegation.active_count", return_value=0),
-            patch("tools.process_registry.process_registry.has_any_active", return_value=False),
-            patch("tools.process_registry.process_registry.pending_watchers", []),
+            patch("agent.subagents.background.active_count", return_value=0),
+            patch("terminal_backends.process_registry.process_registry.has_any_active", return_value=False),
+            patch("terminal_backends.process_registry.process_registry.pending_watchers", []),
         ):
             assert runner._scale_to_zero_has_live_background_work() is False
             runner._background_tasks.add(ordinary)

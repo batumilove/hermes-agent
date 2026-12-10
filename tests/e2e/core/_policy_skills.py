@@ -31,7 +31,8 @@ def _verified_members(fixture: Path) -> dict[str, bytes]:
             blob = b"blob " + str(len(data)).encode("ascii") + b"\0" + data
             if (len(data) != proof["bytes"]
                     or hashlib.sha256(data).hexdigest() != proof["sha256"]
-                    or hashlib.sha1(blob).hexdigest() != proof["git_blob"]):
+                    # Git blob identity uses SHA-1 alongside the pinned SHA-256 proofs.
+                    or hashlib.sha1(blob, usedforsecurity=False).hexdigest() != proof["git_blob"]):
                 raise ValueError(f"worker policy asset differs from its source blob: {name}")
             members[name] = data
     return members

@@ -5,20 +5,45 @@ from scripts.releases import lanes as lane_set
 
 
 def test_the_default_builds_linux_and_both_macos_architectures():
-    assert lane_set.DEFAULT == set(lane_set.NAMES) - lane_set.UNSUPPORTED_LANES
+    assert lane_set.DEFAULT == set(lane_set.NAMES) - lane_set.UNSUPPORTED_LANES - lane_set.DIAGNOSTIC_LANES
     assert lane_set.select() == lane_set.DEFAULT
+    assert "linux" in lane_set.CANARY
+    assert "termux" not in lane_set.CANARY
+    assert "windows-store" not in lane_set.CANARY
+    with pytest.raises(ValueError, match="Unsupported release lanes in this fork: windows-store"):
+        lane_set.select(policy="canary", with_=["windows-store"])
+    with pytest.raises(ValueError, match="Unsupported release lanes in this fork: termux"):
+        lane_set.select(policy="canary", with_=["termux"])
+    assert not lane_set.has_bundles(["linux"])
+    assert lane_set.DIAGNOSTIC_CALLS.isdisjoint(lane_set.CANDIDATE_CALLS)
 
 
 @pytest.mark.parametrize("kwargs,expected", [
-    # The request that motivated lanes: only the Windows bundles and the image, no tests.
+    # Unsupported hosts are now refused; historical job/claim readers below retain their coverage.
     ({"only": ["windows", "docker"]}, {"windows", "docker"}),
     ({"with_": ["macos-intel", "termux"]}, set(lane_set.DEFAULT) | {"termux"}),
+    ({"with_": ["termux", "linux"]}, set(lane_set.DEFAULT) | {"termux", "linux"}),
     ({"without": ["macos-arm64", "upgrade"]}, set(lane_set.DEFAULT) - {"macos-arm64", "upgrade"}),
     ({"only": ["windows"], "with_": ["smoke"], "without": ["windows"]}, {"smoke"}),
     ({"only": []}, set()),
+    ({"only": ["macos-arm64", "docker"]}, {"macos-arm64", "docker"}),
+    ({"with_": ["macos-intel", "linux"]}, set(lane_set.DEFAULT) | {"linux"}),
+    ({"with_": ["linux"]}, set(lane_set.DEFAULT) | {"linux"}),
 ])
 def test_select_edits_the_default_or_replaces_it(kwargs, expected):
-    assert lane_set.select(**kwargs) == expected
+    unsupported = expected & lane_set.UNSUPPORTED_LANES
+    if unsupported:
+        with pytest.raises(ValueError, match="Unsupported release lanes in this fork: " + ", ".join(sorted(unsupported))):
+            lane_set.select(**kwargs)
+    else:
+        assert lane_set.select(**kwargs) == expected
+
+
+@pytest.mark.parametrize("lane", sorted(lane_set.UNSUPPORTED_LANES))
+@pytest.mark.parametrize("option", ["only", "with_"])
+def test_new_claims_refuse_every_unsupported_lane(lane, option):
+    with pytest.raises(ValueError, match=f"Unsupported release lanes in this fork: {lane}$"):
+        lane_set.select(**{option: [lane]})
 
 
 def test_select_refuses_unknown_and_contradictory_lanes():
@@ -45,7 +70,7 @@ def test_every_job_names_real_lanes():
 def test_a_job_runs_only_when_every_lane_it_needs_is_on():
     windows_only = lane_set.jobs_to_run(["windows", "docker"])
     assert {job for job, runs in windows_only.items() if runs} == {
-        "docker", "publish-docker", "candidates-win32-arm64", "candidates-win32-x64",
+        "archive-inputs", "docker", "publish-docker", "candidates-win32-arm64", "candidates-win32-x64",
         "candidates-win32-bundle", "candidate-manifest", "publish-bundles"}
     # A test lane for something that is not built is inert.
     assert not lane_set.jobs_to_run(["upgrade", "macos-intel"])["transitions-darwin-arm64"]
@@ -57,7 +82,7 @@ def test_a_job_runs_only_when_every_lane_it_needs_is_on():
 
 
 def test_each_windows_lane_alone_builds_its_own_package_with_the_shared_jobs():
-    shared = {"candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle",
+    shared = {"archive-inputs", "candidates-win32-arm64", "candidates-win32-x64", "candidates-win32-bundle",
               "candidate-manifest", "publish-bundles"}
     for lanes in (["windows"], ["windows-store"]):
         assert {job for job, runs in lane_set.jobs_to_run(lanes).items() if runs} == shared

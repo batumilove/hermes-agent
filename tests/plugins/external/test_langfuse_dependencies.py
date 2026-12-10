@@ -16,6 +16,9 @@ class TestManagedDependencySelection:
         assert (catalog["repo"], catalog["sha"], catalog["subdir"]) == (
             source["repository"], source["commit"], source["subdir"],
         )
+        manifest = yaml.safe_load((PLUGIN_DIR / "plugin.yaml").read_text())
+        assert source["commit"] == "e4bebe24b33aabd1680aec8409b6d79699b3a8d0"
+        assert manifest["version"] == catalog["version"] == source["version"] == "2.1.0"
         for name, expected in source["files"].items():
             assert hashlib.sha256((PLUGIN_DIR / name).read_bytes()).hexdigest() == expected
         declaration = read_python_declaration(PLUGIN_DIR)

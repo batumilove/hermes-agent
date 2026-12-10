@@ -10,6 +10,7 @@ import pytest
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
+from tests.fixtures.storage_seed import seed_session
 
 OVERRIDE = {"model": "nous/hermes-4", "provider": "nous"}
 
@@ -31,7 +32,7 @@ def _pinned_key(store):
 
 def test_switch_session_keeps_model_override_on_the_route(store):
     key = _pinned_key(store)
-    store._db.create_session("other_session_id", source="telegram")
+    seed_session(store.persistence, "other_session_id", "telegram")
     switched = store.switch_session(key, "other_session_id")
     assert switched is not None and switched.session_id == "other_session_id"
     assert switched.model_override == OVERRIDE

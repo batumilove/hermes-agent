@@ -4,7 +4,7 @@ import pytest
 
 from gateway.run_bootstrap import _reserve_waiting_out_browse_reconcile
 from gateway.runtime_ownership import OwnershipConflict, ProfileOwnership
-from hermes_state_reconcile import BROWSE_RECONCILE_PURPOSE
+from persistence.core.admin import BROWSE_RECONCILE_PURPOSE
 
 
 @pytest.mark.platforms("posix")

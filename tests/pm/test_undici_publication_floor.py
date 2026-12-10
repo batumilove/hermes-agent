@@ -18,6 +18,14 @@ class UndiciPublicationFloor(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         lock = json.loads((root / "pm/lock.json").read_text(encoding="utf-8-sig"))
         artifacts = lock["packages"]["npm"]["artifacts"]["any"]
+        if isinstance(artifacts, dict):
+            # The reviewed npm 12.2.2 artifact includes Undici 6.29.1 itself
+            # (upstream 34d2d16bd9); bind that evidence to the actual bytes.
+            self.assertEqual(lock["packages"]["npm"]["version"], "12.2.2")
+            self.assertEqual(artifacts["url"], "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz")
+            self.assertEqual(artifacts["sha256"],
+                             "07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c")
+            return
         overlays = [row for row in artifacts if "/undici/-/" in row["url"]]
         self.assertEqual(len(overlays), 1)
         self.assertEqual(overlays[0]["url"], expected)

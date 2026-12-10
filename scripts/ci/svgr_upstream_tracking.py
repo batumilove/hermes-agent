@@ -34,6 +34,9 @@ def stage(root, installed=False):
     manifest = json.loads((source / 'package.json').read_text(encoding="utf-8-sig"))
     require(manifest['name'] == '@hermes-security/svgr-plugin-svgo' and manifest['version'] == '8.1.0-hermes.1', 'directory identity drift')
     require('deepmerge' not in manifest['dependencies'], 'unused dependency returned')
+    if not (root / 'website/package.json').exists():
+        _retired_website(root, installed)
+        return _projection(root)
     lock = json.loads((root / 'website/package-lock.json').read_text(encoding="utf-8-sig"))
     package_json = json.loads((root / 'website/package.json').read_text(encoding="utf-8-sig"))
     if NAME not in package_json['dependencies']:
@@ -62,6 +65,70 @@ def stage(root, installed=False):
         for name, digest in SOURCE['patched_sha256'].items():
             require(hashlib.sha256((slot / name).read_bytes()).hexdigest() == digest, 'installed payload hash drift')
     return _projection(root)
+
+def _without_retired_consumers(value):
+    """Check graph identities and file references, including overrides and aliases."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _without_retired_consumers(key)
+            _without_retired_consumers(item)
+    elif isinstance(value, list):
+        for item in value:
+            _without_retired_consumers(item)
+    elif isinstance(value, str):
+        require(not any(name in value for name in (
+            '@svgr/', '@hermes-security/svgr-plugin-svgo',
+            '@docusaurus/preset-classic', 'svgr-plugin-svgo',
+        )), 'retired SVGR consumer or reference returned')
+        require(value != 'deepmerge' and not value.startswith((
+            'deepmerge@', 'node_modules/deepmerge',
+        )), 'removed dependency returned')
+
+
+def _retired_website(root, installed):
+    # PyYAML is a pinned application dependency, supplied by setup-pm in CI.
+    import yaml
+
+    for name in ('package.json', 'package-lock.json'):
+        path = root / 'website' / name
+        require(not path.exists() and not path.is_symlink(), 'retired website lock or manifest remains')
+    docs = json.loads((root / 'apps/docs/package.json').read_text(encoding="utf-8-sig"))
+    docs_lock = json.loads((root / 'apps/docs/package-lock.json').read_text(encoding="utf-8-sig"))
+    _without_retired_consumers(docs)
+    _without_retired_consumers(docs_lock)
+    for field in ('dependencies', 'devDependencies', 'optionalDependencies'):
+        require(docs.get(field, {}) == docs_lock['packages'][''].get(field, {}),
+                'docs root lock dependency drift')
+    for name in ('pnpm-workspace.yaml', 'pnpm-lock.yaml'):
+        graph = yaml.safe_load((root / name).read_text(encoding="utf-8-sig"))
+        require(isinstance(graph, dict), 'invalid workspace graph')
+        _without_retired_consumers(graph)
+    importers = graph.get('importers')
+    require(isinstance(importers, dict) and '.' in importers, 'missing workspace importers')
+    for importer in importers:
+        path = root / importer / 'package.json'
+        require(path.resolve().is_relative_to(root), 'workspace importer escape')
+        _without_retired_consumers(json.loads(path.read_text(encoding="utf-8-sig")))
+    if installed:
+        forbidden = (NAME, '@svgr/webpack', '@svgr/core',
+                     '@hermes-security/svgr-plugin-svgo', '@docusaurus/preset-classic', 'deepmerge')
+        # Include workspace slots and pnpm's content-addressed package tree.
+        modules = [root / 'website/node_modules', root / 'apps/docs/node_modules',
+                   root / 'node_modules']
+        modules.extend(root.glob('*/node_modules'))
+        modules.extend(root.glob('apps/*/node_modules'))
+        modules.extend(root.glob('ui-tui/packages/*/node_modules'))
+        store = root / 'node_modules/.pnpm'
+        if store.is_dir():
+            for entry in store.iterdir():
+                _without_retired_consumers(entry.name.replace('+', '/'))
+                modules.append(entry / 'node_modules')
+        for directory in modules:
+            for name in forbidden:
+                slot = directory / name
+                require(not slot.exists() and not slot.is_symlink(),
+                        'removed dependency remains installed')
+
 
 def _projection(root):
     destination = root / '.osv-lockfiles/svgr-upstream/package-lock.json'

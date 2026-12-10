@@ -62,6 +62,7 @@ def child(out: Path) -> None:
     base_url = f"http://127.0.0.1:{server.server_port}/v1"
     cli = HermesCLI(model="fixture", provider="openai-compat", api_key="fixture", base_url=base_url)
     agent = AIAgent(model="fixture", provider="openai-compat", api_key="fixture", base_url=base_url, enabled_toolsets=[], quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False)
+    assert agent.context_compressor is not None
     agent.context_compressor._config_context_length = 100_000
     agent.context_compressor._resolved_context_length = 100_000
     agent._disable_streaming = True
@@ -97,6 +98,7 @@ def child(out: Path) -> None:
     (out / "payloads.json").write_text(json.dumps(results, indent=2))
     server.omit_usage = True
     unmetered = AIAgent(model="fixture", provider="openai-compat", api_key="fixture", base_url=base_url, enabled_toolsets=[], quiet_mode=True, skip_context_files=True, skip_memory=True, save_trajectories=False)
+    assert unmetered.context_compressor is not None
     unmetered.context_compressor._config_context_length = 100_000
     unmetered.context_compressor._resolved_context_length = 100_000
     unmetered.context_compressor.maybe_seed_preflight_display_tokens(1234)

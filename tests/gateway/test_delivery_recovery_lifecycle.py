@@ -12,7 +12,8 @@ from gateway import delivery_recovery_consumer as consumer
 from gateway.config import Platform
 from gateway.post_response import PostResponseWorker
 from hermes_constants import get_hermes_home
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.delivery_recovery_fixtures import decide, runner_for, state, until
 
 pytest_plugins = ['tests.gateway.delivery_recovery_fixtures']
@@ -27,6 +28,7 @@ async def test_registered_databases_progress_while_another_profiles_send_is_stuc
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('HERMES_HOME', str(home))
     dbs = {}
+    handles = []
     calls = []
     entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
     runner = None
@@ -36,7 +38,9 @@ async def test_registered_databases_progress_while_another_profiles_send_is_stuc
             profile_home = home if profile == 'default' else home / 'profiles' / profile
             profile_home.mkdir(parents=True, exist_ok=True)
             (profile_home / '.env').write_text(f'OPENAI_API_KEY=synthetic-{profile}\n')
-            db = dbs[profile] = SessionDB(db_path=profile_home / 'state.db')
+            persistence = open_persistence(profile_scope(home=profile_home))
+            handles.append(persistence)
+            db = dbs[profile] = raw_holder(persistence)
             db.create_final_delivery_and_barrier(
                 obligation_id='oid', session_key=f'agent:{profile}:route', session_lineage='lineage',
                 platform='slack', chat_id='synthetic-chat', thread_id=None, content='saved answer',
@@ -64,8 +68,8 @@ async def test_registered_databases_progress_while_another_profiles_send_is_stuc
         runner._profile_adapters = {name: {Platform.SLACK: adapter(name)} for name in ('a', 'b')}
         class Store:
             @property
-            def _db(self):
-                return next(db for db in dbs.values() if db.db_path.parent == get_hermes_home())
+            def persistence(self):
+                return next(handle for handle in handles if handle.scope.profile_dir == get_hermes_home())
             def clear_turn_active(self, *args):
                 return False
             def peek_active_turn_token(self, *args):
@@ -91,8 +95,8 @@ async def test_registered_databases_progress_while_another_profiles_send_is_stuc
             await until(worker._recovery.is_idle)
         if runner is not None:
             runner._shutdown_executor(drain_timeout=2)
-        for db in dbs.values():
-            db.close()
+        for handle in handles:
+            handle.close()
 
 
 @pytest.mark.asyncio
@@ -169,7 +173,8 @@ def test_tombstoned_profile_database_refuses_inspection_and_request(tmp_path, mo
     home.mkdir(parents=True)
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('HERMES_HOME', str(root))
-    db = SessionDB(db_path=home / 'state.db')
+    persistence = open_persistence(profile_scope(home=home))
+    db = raw_holder(persistence)
     try:
         mark_named_profile_deleted(home)
         with pytest.raises(FileNotFoundError, match='Named profile home'):
@@ -178,4 +183,4 @@ def test_tombstoned_profile_database_refuses_inspection_and_request(tmp_path, mo
             recovery.request_retry(db.db_path, 'oid', fingerprint='0' * 64,
                 acknowledge_possible_duplicate=True, operator='synthetic-operator')
     finally:
-        db.close()
+        persistence.close()

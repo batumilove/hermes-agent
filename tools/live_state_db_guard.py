@@ -18,6 +18,15 @@ import shlex
 from pathlib import Path
 from typing import Callable
 
+from approval.detection.patterns import (
+    _command_detection_variants,
+    _deobfuscate_shell_word_for_detection,
+    _iter_shell_command_word_spans,
+)
+from gateway import status, systemd_scope
+from hermes_constants import get_hermes_home
+from terminal_backends.config import _docker_volume_uses_host_path
+
 
 logger = logging.getLogger(__name__)
 
@@ -38,17 +47,13 @@ _SCRIPT_RUNNER_NAMES = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
 def gateway_is_live(hermes_home: Path) -> bool:
     """Return whether this process or the shared status layer sees a live gateway."""
     try:
-        from tools.process_registry import _is_supervised_gateway_process
-
-        if _is_supervised_gateway_process():
+        if systemd_scope._is_supervised_gateway_process():
             return True
     except (ImportError, OSError, RuntimeError):
         logger.debug("Supervised gateway identity check failed", exc_info=True)
 
     try:
-        from gateway.status import resolve_gateway_liveness
-
-        liveness = resolve_gateway_liveness(
+        liveness = status.resolve_gateway_liveness(
             profile_dir=hermes_home,
             use_cache=False,
         )
@@ -64,12 +69,6 @@ def gateway_is_live(hermes_home: Path) -> bool:
 def _command_executables(command: str) -> set[str]:
     """Return executable basenames at shell command positions and in -c payloads."""
     try:
-        from tools.approval_detection import (
-            _command_detection_variants,
-            _deobfuscate_shell_word_for_detection,
-            _iter_shell_command_word_spans,
-        )
-
         names: set[str] = set()
         for variant in _command_detection_variants(command):
             for _start, _end, word in _iter_shell_command_word_spans(variant):
@@ -170,10 +169,6 @@ def _interpreter_source(name: str, args: list[str], cwd: Path) -> tuple[str, str
 
 
 def _variant_sources(variant: str, cwd: Path) -> list[tuple[str, str]]:
-    from tools.approval_detection import (
-        _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans,
-    )
-
     try:
         words = shlex.split(variant, posix=os.name != "nt")
     except ValueError:
@@ -199,8 +194,6 @@ def _variant_sources(variant: str, cwd: Path) -> list[tuple[str, str]]:
 
 def _referenced_sources(command: str, cwd: Path, *, _depth: int = 0) -> list[tuple[str, str]]:
     """Read bounded local Python/shell sources, including nested carriers."""
-    from tools.approval_detection import _command_detection_variants
-
     sources = dict.fromkeys(
         source for variant in _command_detection_variants(command)
         for source in _variant_sources(variant, cwd)
@@ -260,8 +253,6 @@ def check_live_state_db_command(
         return False, None
 
     if hermes_home is None:
-        from hermes_constants import get_hermes_home
-
         profile_home = Path(get_hermes_home()).expanduser()
     else:
         profile_home = Path(hermes_home).expanduser()
@@ -304,3 +295,41 @@ def check_live_state_db_command(
     if not gateway_is_live(profile_home):
         return False, None
     return True, _BLOCK_MESSAGE
+
+
+def _docker_live_state_db_aliases(
+    config: dict, *, target: Path, host_cwd: str | None
+) -> tuple[str, ...]:
+    """Return container paths that resolve to the host's live state database."""
+    if config.get("env_type") != "docker":
+        return ()
+
+    mounts: list[tuple[str, str]] = []
+    workspace_explicitly_mounted = False
+    for volume_spec in config.get("docker_volumes", []):
+        if not isinstance(volume_spec, str):
+            continue
+        match = re.fullmatch(r"(.+):(/[^:]*)(?::[^:]*)?", volume_spec.strip())
+        if match is None or not _docker_volume_uses_host_path(match.group(1)):
+            continue
+        source, destination = match.group(1), match.group(2)
+        mounts.append((source, destination))
+        if destination == "/workspace":
+            workspace_explicitly_mounted = True
+
+    if host_cwd and not workspace_explicitly_mounted:
+        mounts.append((host_cwd, "/workspace"))
+
+    resolved_target = target.expanduser().resolve(strict=False)
+    aliases: list[str] = []
+    for source, destination in mounts:
+        source_path = Path(source).expanduser().resolve(strict=False)
+        try:
+            relative = resolved_target.relative_to(source_path)
+        except ValueError:
+            continue
+        alias = Path(destination) if relative == Path(".") else Path(destination) / relative
+        rendered = str(alias)
+        if rendered not in aliases:
+            aliases.append(rendered)
+    return tuple(aliases)

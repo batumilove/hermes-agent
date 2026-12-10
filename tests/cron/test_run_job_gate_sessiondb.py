@@ -5,8 +5,12 @@ return before the execution borrows that store; an agent run must acquire and
 release exactly one reference to the owner's existing store.
 """
 
+from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-from tests.cron.test_cleanup_timeout import _owner_execution
+
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
 
 import pytest
 
@@ -41,30 +45,46 @@ def _stub_runtime_provider():
         yield
 
 
+@contextmanager
+def _owner_execution(home, job):
+    from gateway import session_cron
+
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        seed_session(store, "gate-session", "cron")
+        owner = SimpleNamespace(persistence=store)
+        token = session_cron._execution.set((owner, "gate-session", job["id"], None))
+        try:
+            yield store
+        finally:
+            session_cron._execution.reset(token)
+
+
+def _track_store(constructed, owner_store, *args, **kwargs):
+    store = open_persistence(*args, **kwargs)
+    assert owner_store.serves_same_store(store)
+    store.close = MagicMock(wraps=store.close)
+    constructed.append(store)
+    return store
+
+
 class TestGateShortCircuitsNeverAcquireSessionDB:
     """Early gates run before acquisition, so no borrowed reference is stranded."""
 
     def _run(self, job, tmp_path):
         constructed = []
-        owner_db = MagicMock()
-        owner_db.db_path = tmp_path / "state.db"
 
-        def _track(*args, **kwargs):
-            db = owner_db
-            constructed.append(db)
-            return db
-
-        with patch("cron.scheduler._hermes_home", tmp_path), \
+        with _owner_execution(tmp_path, job) as owner_db, \
+             patch("cron.scheduler._hermes_home", tmp_path), \
              patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
              patch("hermes_cli.env_loader.load_hermes_dotenv"), \
              patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", side_effect=_track), \
+             patch("persistence_assembly.open_persistence",
+                   side_effect=lambda *a, **kw: _track_store(constructed, owner_db, *a, **kw)), \
              patch("run_agent.AIAgent") as agent_cls:
             agent_cls.return_value.run_conversation.return_value = {
                 "final_response": "ok"
             }
-            with _owner_execution(owner_db, job):
-                result = run_job(job)
+            result = run_job(job)
         return result, constructed
 
     def test_wake_gate_silent_skip_never_acquires_session_db(
@@ -153,27 +173,21 @@ class TestAgentPathStillOwnsSessionDB:
         job = _make_job("agent-path")
         job.pop("script")
         constructed = []
-        owner_db = MagicMock()
-        owner_db.db_path = tmp_path / "state.db"
 
-        def _track(*args, **kwargs):
-            db = owner_db
-            db.get_compression_tip.return_value = None
-            constructed.append(db)
-            return db
-
-        with patch("cron.scheduler._hermes_home", tmp_path), \
+        with _owner_execution(tmp_path, job) as owner_db, \
+             patch("cron.scheduler._hermes_home", tmp_path), \
              patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
              patch("hermes_cli.env_loader.load_hermes_dotenv"), \
              patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-             patch("hermes_state_registry.acquire", side_effect=_track), \
+             patch("persistence_assembly.open_persistence",
+                   side_effect=lambda *a, **kw: _track_store(constructed, owner_db, *a, **kw)), \
              patch("run_agent.AIAgent") as agent_cls:
             agent = MagicMock()
             agent.run_conversation.return_value = {"final_response": "ok"}
             agent_cls.return_value = agent
 
-            with _owner_execution(owner_db, job):
-                success, _doc, final, _err = run_job(job)
+            success, _doc, final, _err = run_job(job)
+            owner_db.require_open()
 
         assert success is True
         assert final == "ok"
