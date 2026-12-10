@@ -131,6 +131,8 @@ def pause_captured_gateways(request: dict) -> dict | None:
         raise TakeoverPauseBlocked("historical gateway native control identity is unavailable")
     captured = (request.get("receipt") or {}).get("started_at")
     try:
+        if not isinstance(captured, str):
+            raise TypeError("receipt timestamp must be a string")
         when = datetime.fromisoformat(captured)
         if when.tzinfo is None:
             raise ValueError("receipt timestamp is not timezone-aware")
