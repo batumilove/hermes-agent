@@ -1,0 +1,60 @@
+name: CI runner retry
+
+# Re-run a CI run whose only failures are infrastructure cancellations. On
+# 2026-12-08/09 GitHub's hosted runners were degraded in two ways: macOS-only jobs
+# were never assigned a hosted arm64 runner ("The job was not acquired by Runner of
+# type hosted even after multiple attempts"), and jobs on ordinary runners sat in
+# their checkout step until the job time limit cancelled them ("The job has
+# exceeded the maximum execution time"). Either cancellation failed the required
+# "All required checks pass" check, and each blocked merge waited for a person to
+# press "re-run failed jobs".
+#
+# ``workflow_run`` fires here once the CI run has completed, so ``gh run rerun``
+# is accepted. It always reads the script from the default branch, never from
+# the pull request head. It makes a write token safe here.
+#
+# The decision is scripts/ci/ci_runner_retry.py: only those two signatures are
+# retried, a run a newer CI run has superseded is left alone, and
+# ``run_attempt < 4`` bounds the retries. A real test, lint or build failure, and
+# a cancellation for any other reason, are never retried.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+# One retry decision per CI run. Never cancel it: an interrupted decision
+# must not leave a starved run unreviewed.
+concurrency:
+  group: ci-runner-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Re-run infrastructure-cancelled jobs
+    # ``cancelled`` means a newer push superseded the run; that run retries itself.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Re-run failed jobs when only infrastructure cancellations failed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # The CI run to inspect — not this run (GITHUB_RUN_ID is this run).
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 scripts/ci/ci_runner_retry.py

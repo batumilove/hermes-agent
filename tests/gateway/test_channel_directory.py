@@ -57,7 +57,7 @@ class TestBuildChannelDirectoryWrites:
         })
         previous = json.loads(cache_file.read_text())
 
-        import utils
+        import utils.files
 
         def broken_dump(data, fp, *args, **kwargs):
             fp.write('{"updated_at":')
@@ -66,7 +66,7 @@ class TestBuildChannelDirectoryWrites:
 
         # Fault the canonical writer's serializer (the seam the directory writes through), not
         # json.dump — the helper serializes to a str first, so a stdlib patch never fires.
-        monkeypatch.setattr(utils, "_dump_json", broken_dump)
+        monkeypatch.setattr(utils.files, "_dump_json", broken_dump)
 
         with patch("gateway.channel_directory.DIRECTORY_PATH", cache_file):
             asyncio.run(build_channel_directory({}))
@@ -189,7 +189,7 @@ class TestBuildFromSessions:
 
     def test_database_discovery_uses_routing_only_projection(self):
         db = MagicMock()
-        db.list_gateway_routing_origins.return_value = [{
+        db.sessions.list_gateway_routing_origins.return_value = [{
             "origin_json": json.dumps({"chat_id": "123", "chat_name": "Alice"}),
             "chat_id": "123",
             "thread_id": None,
@@ -197,14 +197,16 @@ class TestBuildFromSessions:
             "chat_type": "dm",
         }]
 
-        with patch("hermes_state.SessionDB", return_value=db):
+        reader = MagicMock()
+        reader.__enter__.return_value = db
+        with patch("persistence_assembly.open_persistence_reader", return_value=reader):
             entries = _build_from_sessions_db("telegram")
 
-        db.list_gateway_routing_origins.assert_called_once_with(
+        db.sessions.list_gateway_routing_origins.assert_called_once_with(
             platform="telegram", active_only=False
         )
-        db.list_gateway_sessions.assert_not_called()
-        db.close.assert_called_once_with()
+        db.sessions.list_gateway_sessions.assert_not_called()
+        reader.__exit__.assert_called_once_with(None, None, None)
         assert entries == [{
             "id": "123",
             "name": "Alice",

@@ -119,7 +119,7 @@ def test_existing_mutex_writer_prevents_begin_and_preserves_state(profile):
 
 def test_old_staged_full_rewrite_cannot_get_a_fresh_epoch(profile, monkeypatch):
     target = create(profile)
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     monkeypatch.setattr(wa, "evaluate_gate", lambda subsystem: wa.GateDecision(stage=True, message="test"))
     staged = dispatch(action="edit", name="fence-example", content=SKILL.format(name="fence-example") + "Old payload.")
     pending = wa.get_pending(wa.SKILLS, staged["pending_id"])
@@ -136,7 +136,7 @@ def test_new_staged_payload_is_bound_and_replay_without_intervening_fence_works(
     target = create(profile)
     started = begin(profile)
     end(profile, started)
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     monkeypatch.setattr(wa, "evaluate_gate", lambda subsystem: wa.GateDecision(stage=True, message="test"))
     staged = dispatch(action="patch", name="fence-example", old_string="Original.", new_string="Reviewed.")
     pending = wa.get_pending(wa.SKILLS, staged["pending_id"])
@@ -223,7 +223,7 @@ def test_stage_binding_cannot_cross_profiles(profile, tmp_path, monkeypatch, pri
     if prior_fence:
         started = begin(profile)
         end(profile, started)
-    from tools import write_approval as wa
+    from approval import write_approval as wa
     monkeypatch.setattr(wa, "evaluate_gate", lambda subsystem: wa.GateDecision(stage=True, message="test"))
     staged = dispatch(action="patch", name="fence-example", old_string="Original.", new_string="Bad.")
     payload = wa.get_pending(wa.SKILLS, staged["pending_id"])["payload"]

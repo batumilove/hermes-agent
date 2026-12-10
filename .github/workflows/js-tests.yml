@@ -8,6 +8,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      base_sha:
+        description: Pre-push base SHA for diff-scoped lint checks on multi-commit pushes. Empty keeps HEAD^1.
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -15,17 +19,20 @@ permissions:
 jobs:
   check:
     name: JS & TS checks (${{ matrix.lane }})
+    # Four isolated UI partitions; every discovered non-UI check executes once.
+    # Keep all results: failure in one lane must not cancel coverage in another.
     strategy:
       fail-fast: false
       matrix:
         lane: [other, '1', '2', '3', '4']
-    # Four isolated UI partitions; dynamic non-UI checks execute once.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ inputs.commit }}
+          # Parent commit (HEAD^1) lets diff-scoped oxlint warning checks compare PR/push diffs.
+          fetch-depth: 2
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm
@@ -39,29 +46,29 @@ jobs:
 
       - name: Install zsh and a virtual display for Electron
         if: runner.os == 'Linux'
+        # Refresh the package index first, like every other apt step here: a
+        # runner image without a populated list can't resolve zsh/libnotify4.
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y zsh xvfb \
             libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
 
-      # setup-pm caches npm downloads, not the installed workspace tree.
-      # The job then extracts the full workspace node_modules
+      # setup-pm caches pnpm's store, not the installed workspace tree.
+      # The job then links the full workspace node_modules
       # again and runs the native postinstalls again. Electron's binary is
       # prepared explicitly below. This caches the installed tree itself, keyed on the
-      # lockfile and local dependency sources, and skips ``npm ci`` on an exact hit.
-      # There are no restore-keys: a partial hit leaves a stale tree, so anything other
-      # than an exact input match reinstalls from the start. Vendored file dependencies
-      # are copied into node_modules, so their source bytes must invalidate the tree.
+      # lockfile and vendored dependency sources; exact hits skip ``pnpm install``.
+      # There are no restore-keys: partial hits would retain a stale tree.
+      # Source bytes must invalidate dependencies copied from vendor/npm.
       #
-      # This install runs only scripts admitted by the reviewed exact-version
-      # policy; strict mode rejects missing trusted lockfile identities.
-      # The cache version excludes older trees with blocked postinstalls.
-      # This install runs WITH scripts, so the tree holds the postinstall
-      # artifacts. The postinstall of electron unpacks its binary into
-      # node_modules/electron/dist, which is inside the cached tree.
+      # pnpm-workspace.yaml admits exact-version dependency builds and rejects
+      # unreviewed lifecycle scripts (strictDepBuilds). Use a new cache namespace
+      # so trees from before that policy cannot bypass the cold install.
+      # Electron's binary is prepared explicitly below, inside the cached tree.
       #
       # The ~/.cache/electron download cache stays out of the key on purpose.
-      # ``npm ci`` is skipped on a hit, so nothing reads that cache. It only
+      # ``pnpm install`` is skipped on a hit, so nothing reads that cache. It only
       # makes the archive larger.
       - name: Restore node_modules
         id: node-modules-cache
@@ -74,7 +81,7 @@ jobs:
             ui-tui/packages/*/node_modules
             tests-js/node_modules
             web/node_modules
-          key: node-modules-scripts-v2-${{ runner.os }}-${{ runner.arch }}-node${{ steps.node.outputs.node-version }}-npm${{ steps.node.outputs.npm-version }}-${{ hashFiles('package-lock.json', 'package.json', '.npmrc', 'pm/lock.json', 'vendor/npm/**') }}
+          key: node-modules-scripts-v3-${{ runner.os }}-${{ runner.arch }}-node${{ steps.node.outputs.node-version }}-pnpm${{ steps.node.outputs.pnpm-version }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', '.npmrc', 'pm/lock.json', 'vendor/npm/**') }}
 
       # Vitest records each file's duration and result under
       # node_modules/.vite/vitest and orders the next run from it, longest first.
@@ -85,39 +92,76 @@ jobs:
       - name: Drop vitest run history from the restored tree
         run: rm -rf node_modules/.vite/vitest apps/*/node_modules/.vite/vitest ui-tui/node_modules/.vite/vitest ui-tui/packages/*/node_modules/.vite/vitest tests-js/node_modules/.vite/vitest web/node_modules/.vite/vitest
 
+      # No --trust-lockfile: this install is the gate that checks every locked
+      # version against pnpm-workspace.yaml's release-age policy.
       - uses: ./.github/actions/retry
         if: steps.node-modules-cache.outputs.cache-hit != 'true'
         with:
-          command: npm ci --ignore-scripts=false --strict-allow-scripts
+          command: just js-install
 
-      - name: Install the locked website test inputs
-        # website is a separate graph; tests-js exercises its installed consumers.
+      # Workspace manifests outside the key must still match the lockfile.
+      # Verify every package.json and the release-age policy without touching
+      # node_modules.
+      - name: Check the lockfile against the manifests and policy
+        if: steps.node-modules-cache.outputs.cache-hit == 'true'
+        run: pnpm install --frozen-lockfile --lockfile-only
+
+      # tests-js/pnpm-workspace-policy.test.mjs reads pnpm-workspace.yaml after the install above; an
+      # install that rewrites it (an exclude prune, say) would hide what was committed, and the
+      # clean-checkout step at the end only warns.
+      - name: Check the install kept pnpm-workspace.yaml as committed
+        run: git diff --exit-code -- pnpm-workspace.yaml
+
+      - name: Install the locked docs test inputs
+        # The docs app has its own npm graph; retained consumer checks need it.
+        if: matrix.lane == 'other'
         uses: ./.github/actions/retry
         with:
           command: npm ci --ignore-scripts --no-fund --no-audit
-          working-directory: website
+          working-directory: apps/docs
 
       - name: Prepare locked Electron runtime before parallel checks
         uses: ./.github/actions/retry
         with:
-          command: node scripts/build/electron-runtime.mjs --source .
+          command: just electron-runtime
 
       # The WhatsApp bridge is a standalone npm package, outside the root
       # workspaces, so run-workspace-checks never sees it. Two of its suites
       # import @whiskeysockets/baileys, so install its own lockfile first;
-      # --ignore-scripts because the tests need no native build.
+      # --ignore-scripts because the tests need no native build. Only the
+      # non-UI lane runs these standalone suites.
       - name: Install WhatsApp bridge dependencies
         if: matrix.lane == 'other'
         uses: ./.github/actions/retry
         with:
-          command: npm ci --ignore-scripts --no-audit --no-fund --prefix scripts/whatsapp-bridge
+          command: just js-install-whatsapp-bridge
       - name: Run WhatsApp bridge node tests
         if: matrix.lane == 'other'
-        run: node --test scripts/whatsapp-bridge/*.test.mjs
+        run: just test-whatsapp-bridge
 
+      - name: Fetch push base commit for diff-scoped lint checks
+        id: lint-base
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+              echo "base=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Could not fetch push base commit ${BASE_SHA}; falling back to HEAD^1"
+              echo "base=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "base=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Discover from pnpm's current workspace graph. New check:* scripts run
+      # automatically; exact-once receipts reject missing or overlapping UI files.
       - name: Protected sharding contracts
         run: node --test .github/scripts/ui-sharding.test.mjs .github/scripts/ui-discovery.test.mjs
       - name: Run discovered lane
+        env:
+          OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: node .github/scripts/run-ui-lane.mjs '${{ matrix.lane }}'
       - name: Upload lane receipt
         if: always()

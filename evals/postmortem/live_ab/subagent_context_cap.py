@@ -1,4 +1,4 @@
-"""Live: build a real child through delegate_tool's spawn path (real imports, temp HERMES_HOME) and read the
+"""Live: build a real child through agent/subagents/spawn.py's spawn path (real imports, temp HERMES_HOME) and read the
 trigger it resolves on a 1M-window model. Run against main and the branch."""
 import os, sys, tempfile, shutil
 root = sys.argv[1]
@@ -8,7 +8,7 @@ os.environ["HERMES_HOME"] = home
 os.environ["HERMES_STREAM_RETRIES"] = "0"
 try:
     from run_agent import AIAgent
-    import tools.delegate_tool as dt
+    import agent.subagents.spawn as dt
     parent = AIAgent(api_key="k", base_url="https://example.com/v1", provider="test-provider",
                      model="anthropic/claude-fable-5.1", quiet_mode=True, skip_context_files=True, skip_memory=True)
     # find the child-construction function by name
@@ -26,6 +26,8 @@ try:
     child = f(**kwargs)
     child = child[0] if isinstance(child, tuple) else child
     cc = child.context_compressor
+    assert cc is not None
+    assert parent.context_compressor is not None
     print(f"window={cc.context_length:,} threshold_percent={cc.threshold_percent} trigger={cc.threshold_tokens:,} cap={cc.threshold_tokens_cap}")
     print(f"parent trigger={parent.context_compressor.threshold_tokens:,}")
 finally:

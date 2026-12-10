@@ -12,6 +12,7 @@ from gateway import delivery_recovery as recovery
 from gateway import delivery_recovery_consumer as consumer
 from gateway import delivery_ledger as ledger
 from gateway.post_response import PostResponseWorker
+from persistence_assembly import open_persistence, profile_scope
 
 
 def rows(db, table):
@@ -45,8 +46,8 @@ async def test_real_completed_recovery_prune_does_not_poison_later_short_page(ca
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
     token = set_hermes_home_override(str(case.db_path.parent))
     try:
-        with ledger._transaction(db_path=case.db_path) as conn:
-            ledger._prune_unlocked(conn, 10**12)
+        with open_persistence(profile_scope(home=case.db_path.parent)) as store:
+            store.coordination.prune_delivery_obligations(now=10**12)
     finally:
         reset_hermes_home_override(token)
     assert rows(case, 'delivery_obligations') == []

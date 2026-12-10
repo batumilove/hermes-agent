@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import sysconfig
+from collections.abc import Mapping
 
 from hermes_platform.host.facts import native_arch, os_family
 from hermes_platform.host.runtime import is_termux
@@ -19,11 +20,11 @@ def supports_host(*, system: str, arch: str, android: bool = False) -> bool:
     return system in {"linux", "darwin"} and arch in {"amd64", "arm64"} and not android
 
 
-def require_supported_host() -> None:
-    """Refuse unsupported hosts before application startup changes user state."""
+def require_supported_host(*, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse unsupported hosts, using launch variables when dotenv has already loaded."""
     if not supports_host(
         system=os_family(), arch=native_arch(),
-        android=(is_termux() or bool(sysconfig.get_config_var("ANDROID_API_LEVEL"))
+        android=(is_termux(environ) or bool(sysconfig.get_config_var("ANDROID_API_LEVEL"))
                  or "android" in platform.release().lower()),
     ):
         raise SystemExit(SUPPORT_MESSAGE)

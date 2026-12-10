@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.session_lost_and_found import map_lost_and_found_rows
 from hermes_cli.session_recovery import recover_session_database
-from hermes_state import SessionDB
+from persistence.sqlite.admin._lost_and_found import map_lost_and_found_rows
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_session
 
 # Verbatim messages DDL from fork 2c31abf2bcb4a6fa0abc868f707ec09a053cb1f0,
 # hermes_state_common.py. Keep independent of the recovery history under test.
@@ -156,7 +157,8 @@ def _page_records(path: Path, root: int) -> list[tuple[int, tuple]]:
 def test_fork_physical_records_recover_by_column_identity(
     tmp_path: Path, upgrade: bool, timestamp: float, legacy: bool,
 ) -> None:
-    source = tmp_path / "fork.db"
+    source = tmp_path / "fork" / "state.db"
+    source.parent.mkdir()
     with sqlite3.connect(source) as conn:
         conn.execute(_PRE_FORK_MESSAGES_SQL if legacy else _FORK_MESSAGES_SQL)
         if legacy:
@@ -167,8 +169,8 @@ def test_fork_physical_records_recover_by_column_identity(
         _insert_message(conn, timestamp)
     if upgrade:
         # Invoke the real current migration; do not manufacture the resulting order.
-        with SessionDB(source) as db:
-            db.create_session(_SESSION, source="cli")
+        with open_persistence(profile_scope(home=source.parent)) as store:
+            seed_session(store, _SESSION, "cli")
         with sqlite3.connect(source) as conn:
             _insert_message(conn, timestamp)
     with sqlite3.connect(source) as conn:
@@ -184,9 +186,10 @@ def test_fork_physical_records_recover_by_column_identity(
     assert names[23 if legacy else 8] == "_side_effect_evidence_succeeded"
     assert type(records[0][1][8 if legacy else 9]) is (int if timestamp.is_integer() else float)
 
-    target = tmp_path / "recovered.db"
-    with SessionDB(target) as db:
-        db.create_session(_SESSION, source="cli")
+    target = tmp_path / "recovered" / "state.db"
+    target.parent.mkdir()
+    with open_persistence(profile_scope(home=target.parent)) as store:
+        seed_session(store, _SESSION, "cli")
     with sqlite3.connect(":memory:") as lf, sqlite3.connect(target, isolation_level=None) as dest:
         width = max(len(cells) for _, cells in records)
         lf.execute("CREATE TABLE lost_and_found (rootpgno, pgno, nfield, id, "

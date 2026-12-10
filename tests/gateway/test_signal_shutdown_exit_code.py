@@ -15,6 +15,7 @@ import pytest
 import gateway.run as gateway_run
 from gateway.config import GatewayConfig
 from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
+from tests.waiting import async_wait_until
 
 
 class _SignalShutdownRunner(gateway_run.GatewayRunner):
@@ -75,9 +76,10 @@ def _patch_gateway_run(monkeypatch, tmp_path):
     monkeypatch.setattr("gateway.run.os.getpid", lambda: 12345)
     # Signal/exit policy is the subject here; real daemon startup and identity
     # release are exercised by the bootstrap lifecycle tests.
-    from gateway import run_runtime, run_bootstrap
-    for name in ("initialize_gateway_runtime", "start_gateway_runtime_api", "drain_gateway_runtime"):
+    from gateway import run_runtime, run_bootstrap, run_runtime_listener
+    for name in ("initialize_gateway_runtime", "drain_gateway_runtime"):
         monkeypatch.setattr(run_runtime, name, AsyncMock())
+    monkeypatch.setattr(run_runtime_listener, "start_gateway_runtime_api", AsyncMock())
     monkeypatch.setattr(run_runtime, "publish_gateway_runtime_ready", lambda runner: None)
     monkeypatch.setattr(run_runtime, "wait_gateway_runtime", lambda runner: runner.wait_for_shutdown())
     monkeypatch.setattr(run_bootstrap, "_start_gateway_start_control_socket", AsyncMock(return_value=AsyncMock()))
@@ -113,11 +115,10 @@ def _register_signal_handler(monkeypatch):
 
 
 async def _run_until_handler_registered(registered_handlers):
-    """Busy-wait until SIGTERM handler is registered."""
-    for _ in range(100):
-        await asyncio.sleep(0.01)
-        if signal.SIGTERM in registered_handlers:
-            break
+    """Wait for startup to register SIGTERM, including cold module initialization."""
+    await async_wait_until(
+        lambda: signal.SIGTERM in registered_handlers, what="SIGTERM handler registration"
+    )
     assert signal.SIGTERM in registered_handlers, "SIGTERM handler was not registered"
 
 

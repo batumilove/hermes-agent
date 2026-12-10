@@ -137,10 +137,10 @@ async def test_recursive_three_turn_chain_then_human(profiles, monkeypatch, diag
         assert [row[0] for row in adapter.wire] == expected
         # Adapter delivery wakes durable post-response work. Human admission
         # remains fenced until that work settles, even though send completed.
-        db = runner.session_store._db
+        coordination = runner.session_store.persistence.coordination
         entry = runner.session_store.lookup_by_session_key(key)
         await run_sync_in_detached_daemon_thread(
-            wait_until, lambda: not db.has_post_response_barrier(key, entry.session_id),
+            wait_until, lambda: not coordination.has_post_response_barrier(key, entry.session_id),
             what="final response actions settled before the next human turn",
         )
         await adapter._process_message_background(events[3], key)
@@ -202,7 +202,7 @@ async def test_turn_error_preserves_diagnostic_bridge_and_failed_outcome(
             assert adapter.wire == []
         else:
             assert len(adapter.wire) == 1
-            assert ("same source failure" in adapter.wire[0][0]) is (setting is not True)
+            assert "same source failure" not in adapter.wire[0][0]
         assert not adapter._active_sessions
     finally:
         logger.removeHandler(bridge)

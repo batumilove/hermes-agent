@@ -596,7 +596,7 @@ class TransferVerifier:
         now = self._clock()
         issued = payload.get("issued_at")
         if (payload.get("schema") != _TRANSFER_SCHEMA or payload.get("kind") != _TRANSFER_KIND
-                or type(issued) not in (int, float) or not math.isfinite(issued)
+                or (type(issued) is not int and type(issued) is not float) or not math.isfinite(issued)
                 or issued > now + _MAX_CLOCK_SKEW_SECONDS or now - issued > self._freshness):
             return None
         proof = payload.get("proof")

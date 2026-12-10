@@ -7,7 +7,7 @@ import logging
 
 from agent.i18n import t
 from agent.turn_failure_copy import SITE_FAILURE_CODES
-from gateway.run_turn import is_context_overflow_failure_result
+from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 
 logger = logging.getLogger(__name__)
 

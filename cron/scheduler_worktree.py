@@ -8,6 +8,8 @@ import subprocess
 import threading
 import time
 
+from hermes_cli._startup_fast import project_root_str
+
 logger = logging.getLogger("cron.scheduler")
 
 
@@ -23,7 +25,7 @@ def _worktree_maintenance_repos() -> list[str]:
 
     # Hermes source checkout (git installs only; wheel installs have no .git).
     with contextlib.suppress(Exception):
-        install_root = Path(__file__).resolve().parent.parent
+        install_root = Path(project_root_str())
         if (install_root / ".git").exists():
             repos.add(str(install_root))
 

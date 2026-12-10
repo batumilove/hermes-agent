@@ -84,8 +84,8 @@ def scan_import(tmp_path, request):
     for name in ("fork_check_base.py", "fork_provenance.py"):
         shutil.copyfile(ROOT / "scripts" / name, repo / "scripts" / name)
     (repo / "scripts/ci").mkdir()
-    shutil.copyfile(ROOT / "scripts/ci/reviewed_supply_chain_fixtures.py",
-                    repo / "scripts/ci/reviewed_supply_chain_fixtures.py")
+    for name in ("reviewed_supply_chain_fixtures.py", "scan_supply_chain.py"):
+        shutil.copyfile(ROOT / "scripts/ci" / name, repo / "scripts/ci" / name)
     (repo / "hermes_cli").mkdir()
     for name in ("__init__.py", "fork_provenance.py"):
         shutil.copyfile(ROOT / "hermes_cli" / name, repo / "hermes_cli" / name)
@@ -93,13 +93,14 @@ def scan_import(tmp_path, request):
 
 
 def _run_scan(repo, base, head, tmp_path):
-    workflow = yaml.safe_load((ROOT / ".github/workflows/supply-chain-audit.yml").read_text(encoding="utf-8-sig"))
-    scan = next(step["run"] for step in workflow["jobs"]["scan"]["steps"] if step.get("id") == "scan")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/repo-guards.yml").read_text(encoding="utf-8-sig"))
+    scan = next(step["run"] for step in workflow["jobs"]["guards"]["steps"] if step.get("id") == "scan")
     scan = scan.replace("${{ github.event.pull_request.base.sha }}", base)
     scan = scan.replace("${{ github.event.pull_request.head.sha }}", head)
     output = tmp_path / "scan-output"
     output.unlink(missing_ok=True)
-    environment = dict(os.environ, GITHUB_REPOSITORY="fixture/test", GITHUB_OUTPUT=str(output))
+    environment = dict(os.environ, GITHUB_REPOSITORY="fixture/test", GITHUB_OUTPUT=str(output),
+                       RUNNER_TEMP=str(tmp_path))
     result = subprocess.run(["bash", "-c", scan], cwd=repo, env=environment,
                             capture_output=True, text=True, check=False, timeout=30)
     return result, output.read_text(encoding="utf-8") if output.exists() else ""

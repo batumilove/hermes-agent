@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self, TextIO, cast
+from typing import Self, TextIO, TypedDict, cast
 
 # Live boards mint task IDs as ``t_`` + ``secrets.token_hex(4)`` (8 hex
 # chars); historical/test fixtures use ``token_hex(8)`` (16 chars).  Both
@@ -564,6 +564,18 @@ def _validate_launch_identity(
     )
 
 
+class LaunchIdentity(TypedDict):
+    """Validated identity fields forwarded unchanged between launch transitions."""
+
+    board: BoardIdentity
+    task_id: str
+    run_generation: int
+    dispatcher_owner_generation: int
+    policy_generation: int
+    route_generation: int
+    claim_token: str
+
+
 def _identity_values(board: BoardIdentity, task_id: str, run_generation: int) -> tuple[object, ...]:
     return (board.board_uuid, board.device, board.inode, task_id, run_generation)
 
@@ -573,7 +585,10 @@ def _row_to_record(row: sqlite3.Row | tuple[object, ...]) -> LaunchRecord:
     if len(values) != 12:
         raise LaunchProtocolError("stored launch row has an invalid shape")
     try:
-        board = BoardIdentity(values[0], values[1], values[2])  # type: ignore[arg-type]
+        board_uuid, device, inode = values[:3]
+        if not isinstance(board_uuid, str) or not isinstance(device, int) or not isinstance(inode, int):
+            raise BoardIdentityError("stored board identity has invalid types")
+        board = BoardIdentity(board_uuid, device, inode)
     except (BoardIdentityError, TypeError) as exc:
         raise LaunchProtocolError("stored launch row has an invalid board identity") from exc
     identity = _validate_launch_identity(

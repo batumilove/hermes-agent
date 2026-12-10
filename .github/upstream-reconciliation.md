@@ -1,3 +1,49 @@
+# Official upstream reconciliation, 2026-12-10
+
+This batch advances the accepted upstream base from `c55af2c93b9d` to
+`a484ba0bd9e78bde069e9218bfb9c39374ccec5f` across 23,579 commits.
+The linear review branch starts from `batumi/live` at `6c8f3be679b5`. Its
+version-2 receipt identifies the immutable source tree and the official
+upstream parent. Keep the source branch reachable after the review lands.
+
+The blocking type and code-health checks share the comparison selected from the
+verified import receipt and independently fetched official history. A sync is
+compared with its official commit. Once the target contains the import, ordinary
+pull requests use the target branch as their baseline.
+
+## Runtime and dependency changes
+
+- Gateway delivery receipts, post-response barriers, and routing use the scoped
+  persistence coordination repository. Recovery opens the owning profile's store.
+  The hot-path lock budget covers writer admission; a cold store still uses the
+  upstream initialization budget.
+- Upstream moved terminal backends, subagents, MCP, outbound delivery, and
+  standalone cron delivery. The fork's guard and recovery paths now use those
+  modules. Telegram strict-topic sends keep the selected topic across retries.
+  Telegram uses the raw session key for ordered topic recovery, and Mattermost
+  checks the profile's persisted session before hydrating thread history.
+  Both use the gateway's session-key builder. WhatsApp setup and the adapter
+  share the credential-file check. The module boundary baseline records these
+  three retained imports individually.
+- Identical tool-call retries now send steering feedback on every surface.
+  Unattended runs previously stopped on that condition. Ordinary restarts
+  wait for idle, and update pauses go through the service owner.
+- Feishu uses the official 2.0.1 plugin at `a2cd37a61a88`. The fork retains
+  its webhook protections as a separately verified installation patch. The
+  plugin source and the fork patch have distinct provenance.
+- The official Langfuse catalog plugin is 2.1.0 at `e4bebe24b33a`. Its
+  refreshed fixture records the exact source bytes and pins SDK 4.15.2. Packaged
+  plugin admission retains the live branch’s installed provenance module and
+  its regression test in an isolated PM workspace.
+- The pnpm workspace carries the fork's patched dependencies. The current
+  documentation site lives in `apps/docs`. Historical SVGR inputs remain
+  available for custody checks. Photon's standalone npm graph retains the
+  fork's css-what 8.1.0 fix.
+- Linux and macOS are the supported build and install targets. Upstream's
+  split release workflows carry the fork's free-runner policy and signed
+  bundle update coverage for Apple Silicon and Intel. The live branch's
+  bounded CI retry workflow is included.
+
 # Official upstream reconciliation, 2026-10-24
 
 The current import reaches `5894e750c3dba980d43b25aa29e3958149ba2c61`,
@@ -79,9 +125,21 @@ and preserves both histories. The review branch imports that exact source tree
 as one commit whose parent is the current live head, followed by a metadata-only
 provenance commit.
 
-The verified GitHub ruleset `19142865` requires linear history and the status
-context `All required checks pass`; pull requests permit squash or rebase.
-Protection remains unchanged. Version 2 provenance records exactly
+The `batumi/live` GitHub ruleset `19142865` requires both GitHub Actions'
+`All required checks pass` (`integration_id: 15368`) and `Sandchest`
+(`integration_id: 5643482`) as of 2026-12-08. Pull requests must be up to date
+with the base branch and have resolved review threads. The ruleset requires
+linear history and permits squash or rebase merges.
+
+Every path that differs from the accepted upstream tree needs an owner: list it
+under a record in `.github/batumi-patches.yaml` (`id`, `kind`, `rationale`,
+`paths`, `tests`, `retirement`). Fork-only files count, and so does a new test
+file. The hosted shadow `policy` job runs `python3 scripts/check_fork_delta.py`
+against the accepted upstream base and fails on an "Unexplained paths" line.
+`scripts/check` does not run that validator; run the command locally before
+pushing a new path.
+
+Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
 The projected tree removes **only** `.github/upstream-sync-provenance.json`.
 The source must contain the recorded upstream base in its ancestry and base
@@ -609,11 +667,50 @@ exact initial import and its upstream base must advance.
 
 ### Promoting accepted canonical source to main
 
-The fork's main alignment is not a new upstream import. For pull requests targeting
-`main` in `batumilove/hermes-agent`, catalog and import comparison workflows fetch
-`batumi/live` independently from the fixed fork repository. The optional canonical
-promotion proof requires that commit to be an ancestor and the complete candidate
-tree to equal its tree. Official ancestry, immutable import proof and exact official
-catalog equality remain mandatory. Any extra source change, catalog drift or unrelated
-same-tree commit refuses promotion. Other repositories and target branches retain
-the strict initial-import checks; PR labels and receipt fields cannot select this path.
+The fork's main alignment is not a new upstream import. For a pull request targeting
+`main` in `batumilove/hermes-agent` and for the push that lands it, the blob-size,
+lint and supply-chain workflows fetch `batumi/live` independently from the fixed fork
+repository. The canonical promotion proof requires that commit to be an ancestor and
+the complete candidate tree to equal its tree. Official ancestry, immutable import
+proof and exact official catalog equality remain mandatory. Any extra source change,
+catalog drift or unrelated same-tree commit refuses promotion. Other repositories and
+target branches retain the strict initial-import checks; PR labels and receipt fields
+cannot select this path.
+
+The workflows read the proof decision from a `PROMOTE` step environment value that is
+true only for a push to `main` or a pull request targeting it. `GITHUB_BASE_REF` is
+empty outside pull requests, so a condition keyed on it alone left every alignment's
+push run failing with "initial import head differs from import_tree" (main runs
+`41578794288` and `48117195526`) although the identical tree had passed its pull
+request. A stable release run is a `workflow_dispatch`: it never claims a promotion
+and keeps the ordinary comparison, and the stable-release threading guard requires
+that gate on any read of the triggering ref.
+`tests/scripts/test_canonical_promotion_push.py` replays the blob-size step for each
+of those events.
+
+### Deploying accepted runtime fixes to the Hermes VM
+
+`hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
+That branch is curated: every runtime fix accepted on `batumi/live` is mirrored onto
+it by cherry-pick, it additionally carries VM-only hot-fixes, and `upstream/main` is
+deliberately not merged into it. Documentation, CI and ownership-only commits are not
+mirrored.
+
+1. Find what is missing. For each commit in
+   `origin/deploy/hermes-vm-20261106..origin/batumi/live` that touches runtime code,
+   check that its added lines are present on the deploy tip.
+2. Mirror it. Cut a branch from `origin/deploy/hermes-vm-20261106`, `git cherry-pick -x`
+   the live commit, and keep every file blob-identical to live except
+   `.github/batumi-patches.yaml`, where the ownership record auto-merges. Open a pull
+   request against `deploy/hermes-vm-20261106`, run the touched tests and
+   `python scripts/check`, and merge.
+3. Update the VM. From the runtime checkout run
+   `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
+   refused on this checkout. The updater drains in-flight turns (up to 705 seconds,
+   then a forced restart), auto-stashes and restores local edits, and restarts the
+   gateway, plus the dashboard when the frontend changed.
+4. Verify. The update receipt under `~/.hermes/logs/update_receipts/` is `success`,
+   `hermes lifecycle-lease inspect` reports `status: absent`, `hermes-gateway.service`
+   is active with no unexpected restarts, `.restart_pending.json` is cleared, and
+   `git rev-parse HEAD` equals the deploy tip.
+5. Align `main` with `batumi/live` whenever live moved, as described above.
