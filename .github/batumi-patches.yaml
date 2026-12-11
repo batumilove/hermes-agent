@@ -3691,3 +3691,18 @@ patches:
   retirement: Remove when upstream provides equivalent independent bounded stderr
     production and close, stalled-stream file/lifecycle isolation and natural-exit
     regression coverage without changing file logging ownership.
+- id: antigravity-cli-and-gemini-provider-guidance
+  kind: skill
+  rationale: Document how to verify an Antigravity CLI turn and choose the correct
+    Google sign-in for delegated work or for Gemini as the Hermes provider.
+  paths:
+  - apps/docs/content/en/guides/google-gemini.md
+  - apps/docs/content/en/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-antigravity-cli.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/SKILL.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/references/cli-docs.md
+  - skills/autonomous-ai-agents/hermes-agent/references/providers-and-models.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_generate_skill_docs.py tests/skills/test_authoring_standards.py
+  - just docs-check
+  retirement: Remove when upstream documents CLI JSON response verification,
+    target-host sign-in and the separate Google provider setup for forks.
