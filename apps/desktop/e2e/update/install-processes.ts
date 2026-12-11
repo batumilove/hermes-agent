@@ -9,10 +9,10 @@ export function packagedProcesses(directory: string): ProcInfo[] {
 
   return fs.readdirSync('/proc').flatMap(entry => {
     const pid = Number(entry)
-    if (!Number.isInteger(pid) || pid === process.pid) return []
+    if (!Number.isInteger(pid) || pid === process.pid) {return []}
 
     try {
-      if (!fs.readlinkSync(`/proc/${pid}/exe`).startsWith(prefix)) return []
+      if (!fs.readlinkSync(`/proc/${pid}/exe`).startsWith(prefix)) {return []}
       const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ').trim()
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8')
       const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])

@@ -5,16 +5,20 @@ import sqlite3
 
 import pytest
 
-from hermes_cli.session_lost_and_found import _copy_direct_tables
 from hermes_cli.session_recovery import recover_session_database
-from hermes_state import SessionDB
+from persistence.sqlite.admin._lost_and_found import _copy_direct_tables
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 
 
 @pytest.mark.parametrize("mode", ["copy", "lost_and_found"])
 def test_recovery_preserves_ordered_owed_actions_and_receiving_bot(tmp_path, mode):
-    source = tmp_path / "source.db"
-    output = tmp_path / "recovered.db"
-    with SessionDB(source) as db:
+    source = tmp_path / "source" / "state.db"
+    output = tmp_path / "recovered" / "state.db"
+    source.parent.mkdir()
+    output.parent.mkdir()
+    with open_persistence(profile_scope(home=source.parent)) as store:
+        db = raw_holder(store)
         barrier = db.create_final_delivery_and_barrier(
             obligation_id="receipt", session_key="session", session_lineage="lineage",
             platform="telegram", chat_id="chat", thread_id=None, content="final",
@@ -30,8 +34,8 @@ def test_recovery_preserves_ordered_owed_actions_and_receiving_bot(tmp_path, mod
         assert report["copy"]["gateway_post_response_actions"]["copied_rows"] == 2
         assert report["verified"] and report["complete"]
     else:
-        with SessionDB(output):
-            pass
+        with open_persistence(profile_scope(home=output.parent)) as store:
+            raw_holder(store)
         reader = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)
         writer = sqlite3.connect(output, isolation_level=None)
         try:
@@ -41,7 +45,8 @@ def test_recovery_preserves_ordered_owed_actions_and_receiving_bot(tmp_path, mod
             reader.close()
             writer.close()
 
-    with SessionDB(output) as recovered:
+    with open_persistence(profile_scope(home=output.parent)) as store:
+        recovered = raw_holder(store)
         assert recovered.has_post_response_barrier("session", "lineage")
         receipt = recovered._read_one(
             "SELECT adapter_profile FROM delivery_obligations WHERE obligation_id='receipt'"

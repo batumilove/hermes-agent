@@ -11,7 +11,7 @@ def _plugin(home, name, manifest=""):
     path.mkdir(parents=True)
     (path / "plugin.yaml").write_text(f"name: {name}\n{manifest}")
     (path / "pyproject.toml").write_text(
-        f'[project]\nname = "hermes-plugin-{name}"\nversion = "1.0.0"\ndependencies = ["httpx>=0.28,<1"]\n')
+        f'[project]\nname = "hermes-plugin-{name}"\nversion = "1.0.0"\ndependencies = ["fork-admission-fixture>=1,<2"]\n')
     return path
 
 

@@ -6,6 +6,20 @@ import pytest
 from hermes_cli import plugins_manifest as manifests
 
 
+@pytest.mark.parametrize("package", ["hermes_cli", "hermes_agent/hermes_cli"])
+def test_receipt_root_follows_executing_install_not_profile_or_cwd(tmp_path, monkeypatch, package):
+    from hermes_cli import _startup_fast, upstream_compatibility as compat
+
+    install = tmp_path / "install"
+    (install / "hermes_agent/compat").mkdir(parents=True)
+    home = tmp_path / "profile"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(_startup_fast, "__file__", str(install / package / "_startup_fast.py"))
+    assert compat._executing_repo() == install
+
+
 def test_imported_release_admits_without_relabeling(monkeypatch, tmp_path):
     from hermes_cli import upstream_compatibility as compat
     from hermes_cli.version_info import VersionInfo

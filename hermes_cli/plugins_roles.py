@@ -3,8 +3,12 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from functools import wraps
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -13,7 +17,7 @@ class PluginRoleContextMixin:
     """Host capability surface for a plugin context."""
 
     @property
-    def runtime_role(self) -> str:
+    def runtime_role(self: PluginContext) -> str:
         """Return the host surface role for this plugin context.
 
         This is a stable capability bit for plugins that need to distinguish
@@ -37,7 +41,7 @@ class PluginRoleContextMixin:
         return "unknown"
 
     @property
-    def can_claim_provider_telemetry_writer(self) -> bool:
+    def can_claim_provider_telemetry_writer(self: PluginContext) -> bool:
         """True when this context is allowed to own request telemetry writing.
 
         Passive dashboard supervisors load plugins but never produce API requests,
@@ -47,7 +51,7 @@ class PluginRoleContextMixin:
         return self.runtime_role in {"cli", "gateway"}
 
     def register_environment_backend(
-        self,
+        self: PluginContext,
         name: str,
         factory: Callable,
         *,
@@ -59,7 +63,7 @@ class PluginRoleContextMixin:
         ``tools.terminal_tool._create_environment``. Built-in backend names
         and names already claimed by another plugin are rejected.
         """
-        from tools.environments.registry import register_environment_backend
+        from terminal_backends.registry import register_environment_backend
 
         if self._load_abandoned:
             return
@@ -68,8 +72,12 @@ class PluginRoleContextMixin:
             factory,
             containerized=containerized,
         )
-        from tools.environments.registry import unregister_environment_backend
-        self._track("environment_backend", name, lambda: unregister_environment_backend(name, factory=factory))
+        from terminal_backends.registry import unregister_environment_backend
+
+        def release() -> None:
+            unregister_environment_backend(name, factory=factory)
+
+        self._track("environment_backend", name, release)
         logger.debug(
             "Plugin %s registered environment backend: %s",
             self.manifest.name,
@@ -81,12 +89,12 @@ class PluginRoleManagerMixin:
     """Track transitions from passive discovery to a request-producing host."""
 
     @property
-    def _cli_ref(self) -> Any:
+    def _cli_ref(self: PluginManager) -> Any:
         """CLI reference used to infer ``cli`` role when no explicit role is set."""
         return self._cli_ref_internal
 
     @_cli_ref.setter
-    def _cli_ref(self, value: Any) -> None:
+    def _cli_ref(self: PluginManager, value: Any) -> None:
         self._cli_ref_internal = value
         self._maybe_mark_role_transition_to_claiming()
 
@@ -95,7 +103,7 @@ class PluginRoleManagerMixin:
         """Return True when *role* may own the provider telemetry writer."""
         return role in {"cli", "gateway"}
 
-    def _effective_role(self) -> str:
+    def _effective_role(self: PluginManager) -> str:
         """Return the role plugins would observe from this manager right now.
 
         Mirrors :attr:`PluginContext.runtime_role` so transitions are evaluated
@@ -115,7 +123,7 @@ class PluginRoleManagerMixin:
                 return "dashboard"
         return "unknown"
 
-    def _maybe_mark_role_transition_to_claiming(self) -> None:
+    def _maybe_mark_role_transition_to_claiming(self: PluginManager) -> None:
         """Set the re-discovery flag when the effective role becomes claiming.
 
         Called when ``_runtime_role`` or ``_cli_ref`` changes after discovery.
@@ -134,7 +142,7 @@ class PluginRoleManagerMixin:
         ):
             self._role_transitioned_to_claiming = True
 
-    def set_runtime_role(self, role: str) -> None:
+    def set_runtime_role(self: PluginManager, role: str) -> None:
         """Declare the host surface role before plugin discovery.
 
         Passive supervisors (e.g. the dashboard) should not set this to a
@@ -148,8 +156,6 @@ class PluginRoleManagerMixin:
         """
         self._runtime_role = str(role or "").strip().lower()
         self._maybe_mark_role_transition_to_claiming()
-
-
 
 def _ignore_after_abandoned_load(method):
     """Turn a registrar into a no-op once the context's load timed out: the abandoned worker thread may

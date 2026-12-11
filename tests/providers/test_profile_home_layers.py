@@ -37,6 +37,7 @@ def _install(home: Path, name: str) -> None:
 def homes(tmp_path, monkeypatch):
     import providers
 
+    providers.list_providers()  # discovery must populate the registry before its snapshot is copied
     launch = tmp_path / "launch"
     secondary = tmp_path / "profiles" / "scaleup"
     launch.mkdir()

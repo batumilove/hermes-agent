@@ -1,12 +1,20 @@
 """Durable startup delivery claim ownership and crash-ambiguity send transitions."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import asyncio
 import logging
 from agent.async_utils import run_sync_in_detached_daemon_thread
 from gateway.config import Platform
 from gateway.delivery_failure import delivery_failure_token
 from gateway.run_delivery_recovery import GatewayDurableDeliveryRecoveryMixin
+
+if TYPE_CHECKING:
+    from typing import Callable
+    from gateway.session import AsyncSessionStore
+    from gateway.platforms.base import BasePlatformAdapter
+    from pathlib import Path
 
 logger = logging.getLogger("gateway.run")
 
@@ -18,7 +26,27 @@ async def _receipt_ledger_call(runner, row, operation, *args, **kwargs):
     return await runner._run_delivery_ledger_sync(operation, *args, **kwargs)
 
 
+def _recovery_metadata(platform, row):
+    metadata = dict(row.get("routing_metadata") or {})
+    thread_id = row.get("thread_id")
+    if thread_id:
+        metadata["thread_id"] = thread_id
+        if platform == Platform.TELEGRAM and str(thread_id) != "1":
+            # Thread 1 is General. Recovery for real topics must never fall back to root.
+            metadata["strict_topic"] = True
+    return metadata or None
+
+
 class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
+    if TYPE_CHECKING:
+        async def _arm_flood_timers_for_waiting_rows(self, *, db_path: Path | None = None) -> None: ...
+        def _authorization_adapter(self, platform: Platform | None, profile: str | None = None) -> BasePlatformAdapter | None: ...
+        @staticmethod
+        def _late_failure_callback(message: str, *, level: int = logging.WARNING) -> Callable[[asyncio.Task], None]: ...
+        adapters: dict[Platform, BasePlatformAdapter]
+        @property
+        def async_session_store(self) -> AsyncSessionStore: ...
+
     async def _claim_pending_obligations(self) -> list:
         """Claim recoverable delivery-ledger rows and clear their
         ``resume_pending`` flags. Pure DB work — no network sends.
@@ -54,7 +82,9 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             # claim spends one of the row's three redelivery attempts.
             profile_adapters = getattr(self, "_profile_adapters", None) or {}
             platform_value = lambda platform: getattr(platform, "value", str(platform))
-            targets = {(platform_value(platform), "default") for platform in self.adapters}
+            targets: set[tuple[str, str | None]] = {
+                (platform_value(platform), "default") for platform in self.adapters
+            }
             if not profile_adapters:
                 targets.update((platform_value(platform), None) for platform in self.adapters)
             for profile, adapters in profile_adapters.items():
@@ -115,6 +145,19 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             logger.debug("delivery ledger sweep failed", exc_info=True)
             return []
 
+    async def _cancel_runtime_send(self, platform, row, claimed):
+        if not row.get("runtime_recovery"):
+            return
+        if platform != Platform.TELEGRAM:
+            claimed.append(row)  # Other platforms retain their runtime retry contract.
+            return
+        from gateway.delivery_ledger import mark_recovery_send_cancelled
+
+        # Telegram may have accepted the send. Only its never-started siblings can be refunded.
+        await self._finish_runtime_claim_cleanup(_receipt_ledger_call(
+            self, row, mark_recovery_send_cancelled, row["obligation_id"], expected_attempts=row["attempts"],
+        ))
+
     async def _redeliver_claimed_obligations(self, claimed: list) -> int:
         """Redeliver final responses for rows already claimed (and
         resume-cleared) by :meth:`_claim_pending_obligations`.
@@ -129,7 +172,6 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 mark_attempting,
                 mark_delivered,
                 mark_failed,
-                mark_recovery_send_cancelled,
                 release_recoverable_claims,
                 release_runtime_claim,
                 is_flood_error,
@@ -177,7 +219,6 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = dict(row.get("routing_metadata") or {})
             # Pre-metadata cron receipts cannot prove whether a Telegram topic
             # was a forum thread or native DM topic. Never guess and risk root
             # fallback. Interactive receipts already carry their exact thread.
@@ -190,13 +231,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 claimed.remove(row)
                 continue
 
-            if row.get("thread_id"):
-                metadata["thread_id"] = row["thread_id"]
-                if platform == Platform.TELEGRAM and str(row["thread_id"]) != "1":
-                    # Telegram reserves thread 1 for General. For a real topic,
-                    # a Bot API refusal must not retry in the chat root.
-                    metadata["strict_topic"] = True
-            metadata = metadata or None
+            metadata = _recovery_metadata(platform, row)
 
             try:
                 transitioned = await _receipt_ledger_call(self, row,
@@ -237,14 +272,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                     metadata=metadata,
                 )
             except asyncio.CancelledError:
-                if (platform == Platform.TELEGRAM and row.get("runtime_recovery")
-                        and row.get("db_path") is not None):
-                    # Telegram may have accepted the send. Do not refund it
-                    # with the never-started siblings or let a sweep replay it.
-                    await self._finish_runtime_claim_cleanup(_receipt_ledger_call(
-                        self, row, mark_recovery_send_cancelled, row["obligation_id"],
-                        expected_attempts=row["attempts"],
-                    ))
+                await self._cancel_runtime_send(platform, row, claimed)
                 raise
             except Exception as send_err:
                 logger.warning(

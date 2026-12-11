@@ -12,7 +12,7 @@ import time
 
 def fingerprint(pid):
     try:
-        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        fields = Path(f'/proc/{pid}/stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()
         if fields[0] == 'Z':
             return None
         return int(fields[19])
@@ -28,7 +28,7 @@ def main():
     # Never trust PID alone.
     for path in [home / 'gateway_state.json', *home.glob('profiles/*/gateway_state.json')]:
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding='utf-8'))
             if record.get('kind') != 'hermes-gateway':
                 continue
             pid, ticks = int(record['pid']), int(record['start_time'])

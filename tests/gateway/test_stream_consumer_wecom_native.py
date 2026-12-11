@@ -206,6 +206,8 @@ class TestNativeStreamingThrottling:
     @pytest.mark.asyncio
     async def test_tiny_increments_are_sent_immediately(self):
         """No throttling — each distinct cumulative text produces a frame."""
+        from tests.waiting import async_wait_until
+
         adapter = _make_native_streaming_adapter()
         cfg = StreamConsumerConfig(
             chat_type="dm", cursor="",
@@ -214,23 +216,27 @@ class TestNativeStreamingThrottling:
         consumer = GatewayStreamConsumer(adapter, "chat-1", cfg)
 
         task = asyncio.create_task(consumer.run())
-        await asyncio.sleep(0.02)  # let seed frame fire
-        # Many 1-char deltas — fire-and-forget sends every change.
-        for ch in "abcdefghij":  # 10 chars total
-            consumer.on_delta(ch)
-            await asyncio.sleep(0.015)
-        consumer.finish()
-        await task
+        try:
+            await async_wait_until(lambda: adapter.frames, what="native seed frame")
+            # A lone "a" is held as a possible secret prefix; "ab" is settled.
+            # Wait for each frame so a busy loop cannot batch later 1-char deltas.
+            expected = ""
+            for delta in ["ab", *"cdefghij"]:
+                expected += delta
+                consumer.on_delta(delta)
+                await async_wait_until(
+                    lambda: any(not frame["finalize"] and frame["text"] == expected
+                                for frame in adapter.frames),
+                    what=f"native frame for {expected!r}",
+                )
+        finally:
+            consumer.finish()
+            await task
 
-        # Every distinct cumulative text should produce a frame (no throttle).
+        # Settled text keeps producing interim frames, even for one-character growth.
         non_finalize_content_frames = [
             f for f in adapter.frames if not f["finalize"] and f["text"]
         ]
-        # With fire-and-forget, every drain-loop iteration that sees new
-        # accumulated text pushes immediately. Due to asyncio batching,
-        # multiple on_delta() calls between awaits collapse into one drain,
-        # so we won't get exactly 10 frames — but we should get significantly
-        # more than the old throttled behavior (which allowed at most 1).
         assert len(non_finalize_content_frames) >= 3, (
             f"fire-and-forget should send most deltas: got {len(non_finalize_content_frames)} mid frames"
         )

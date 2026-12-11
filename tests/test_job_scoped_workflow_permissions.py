@@ -15,10 +15,12 @@ def test_ci_grants_write_permissions_only_to_the_jobs_that_need_them() -> None:
     workflow = _workflow("ci.yaml")
 
     assert workflow["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["supply-chain"]["permissions"] == {
-        "contents": "read",
-        "pull-requests": "write",
-    }
+    guards = _workflow("repo-guards.yml")
+    assert workflow["jobs"]["repo-guards"]["uses"] == "./.github/workflows/repo-guards.yml"
+    # Supply-chain checks now publish artifacts; direct PR-comment write access is superseded.
+    assert workflow["jobs"]["repo-guards"].get("permissions", workflow["permissions"]) == {"contents": "read"}
+    assert guards["permissions"] == {"contents": "read"}
+    assert guards["jobs"]["guards"].get("permissions", guards["permissions"]) == {"contents": "read"}
     assert workflow["jobs"]["osv-scanner"]["permissions"] == {
         "actions": "read",
         "contents": "read",

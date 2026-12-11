@@ -15,7 +15,8 @@ from gateway import delivery_ledger as ledger
 from gateway.delivery_ledger import RECONNECTED_MARKER, pending_retries
 from gateway.platforms.base import SendResult
 from gateway.run import GatewayRunner
-from hermes_state import SessionDB
+from persistence_assembly import close_stores_under, open_persistence, profile_scope
+from tests.fixtures.storage_holder import raw_holder
 from tests.waiting import async_wait_until
 
 
@@ -49,7 +50,8 @@ def _receipt(db, *, profile="receiving-bot", content="private response"):
     ("chat not found", True), ("bot blocked", True), ("flood_control:nan secret", False),
 ])
 def test_failed_outcome_retains_safe_classification_and_terminal_authority(tmp_path, token, terminal):
-    with SessionDB(tmp_path / "state.db") as db:
+    with open_persistence(profile_scope(home=tmp_path)) as persistence:
+        db = raw_holder(persistence)
         barrier = _receipt(db)
         assert db.settle_final_delivery("same-id", delivered=False, error="private transport secret",
                                         operational_error=token, expected_attempts=1)
@@ -65,7 +67,8 @@ def test_failed_outcome_retains_safe_classification_and_terminal_authority(tmp_p
 
 
 def test_stale_settlement_cannot_overwrite_newer_attempt_or_owner(tmp_path):
-    with SessionDB(tmp_path / "state.db") as db:
+    with open_persistence(profile_scope(home=tmp_path)) as persistence:
+        db = raw_holder(persistence)
         _receipt(db)
         assert not db.settle_final_delivery("same-id", delivered=True, expected_attempts=2)
         db._execute_write(lambda conn: conn.execute(
@@ -80,8 +83,9 @@ def test_stale_settlement_cannot_overwrite_newer_attempt_or_owner(tmp_path):
 @pytest.mark.parametrize("routed", [False, True], ids=["default-db", "routed-db"])
 async def test_live_retry_preserves_receiving_bot_and_exact_database(tmp_path, routed):
     (tmp_path / "home" / "profiles" / "runtime").mkdir(parents=True)
-    root = SessionDB(tmp_path / "home" / "state.db")
-    satellite = SessionDB(tmp_path / "home" / "profiles" / "runtime" / "state.db")
+    root_store = open_persistence(profile_scope(home=tmp_path / "home"))
+    satellite_store = open_persistence(profile_scope(home=tmp_path / "home" / "profiles" / "runtime"))
+    root, satellite = raw_holder(root_store), raw_holder(satellite_store)
     db, other = (satellite, root) if routed else (root, satellite)
     runner = object.__new__(GatewayRunner)
     runner._running = True
@@ -117,7 +121,7 @@ async def test_live_retry_preserves_receiving_bot_and_exact_database(tmp_path, r
         await async_wait_until(lambda: all(task.done() for task in runner._background_tasks), timeout=5,
                                what="retry timer settled")
         assert sends == [{"chat_id": "chat", "content": RECONNECTED_MARKER + "selected body",
-                          "metadata": {"thread_id": "7"}}]
+                          "metadata": {"thread_id": "7", "strict_topic": True}}]
         selected = db._read_one("SELECT state,attempts,content,adapter_profile FROM delivery_obligations")
         untouched = other._read_one("SELECT state,attempts,content FROM delivery_obligations")
         assert tuple(selected) == ("delivered", 2, "selected body", "receiving-bot")
@@ -134,16 +138,16 @@ async def test_live_retry_preserves_receiving_bot_and_exact_database(tmp_path, r
         if runner._background_tasks:
             import asyncio
             await asyncio.gather(*runner._background_tasks, return_exceptions=True)
-        root.close()
-        satellite.close()
+        root_store.close()
+        satellite_store.close()
 
 
 @pytest.fixture
 def databases(tmp_path):
     (tmp_path / "home" / "profiles" / "runtime").mkdir(parents=True)
-    with SessionDB(tmp_path / "home" / "state.db") as root, SessionDB(
-            tmp_path / "home" / "profiles" / "runtime" / "state.db") as routed:
-        yield root, routed
+    with open_persistence(profile_scope(home=tmp_path / "home")) as root_store, open_persistence(
+            profile_scope(home=tmp_path / "home" / "profiles" / "runtime")) as routed_store:
+        yield raw_holder(root_store), raw_holder(routed_store)
 
 
 def _recovery_runner(databases, adapter):
@@ -188,7 +192,7 @@ async def test_routed_reconnect_and_late_failure_use_current_receiving_bot(datab
     assert routed.is_final_delivery_delivered("same-id")
     assert not root.is_final_delivery_delivered("same-id")
     assert sends == [{"chat_id": "chat", "content": RECONNECTED_MARKER + "routed body",
-                      "metadata": {"thread_id": "7"}}]
+                      "metadata": {"thread_id": "7", "strict_topic": True}}]
 
 
 def _orphan_failed_receipt(db):
@@ -284,12 +288,14 @@ def test_durable_initial_send_keeps_the_last_unknown_attempt_for_restart(databas
 def test_scoped_recovery_never_recreates_a_removed_database(databases, remove_home):
     _, db = databases
     path = db.db_path
-    db.close()
+    close_stores_under(path.parent)
     if remove_home:
         shutil.rmtree(path.parent)
     else:
         path.unlink()
-    with pytest.raises((FileNotFoundError, sqlite3.OperationalError)):
+    # The scoped opener refuses before SQLite can create the missing file.
+    reason = "Named profile home" if remove_home else "Scoped delivery requires an existing state.db"
+    with pytest.raises(OSError, match=reason):
         pending_retries(db_path=path)
     assert not path.exists()
     assert path.parent.exists() is (not remove_home)
@@ -302,7 +308,7 @@ async def test_scoped_cancelled_ledger_write_remains_in_shutdown_census(database
     _receipt(db)
     entered, release = threading.Event(), threading.Event()
     original = ledger.mark_delivered
-    monkeypatch.setattr(ledger, "_db_path", lambda: db.db_path)
+    monkeypatch.setattr(ledger, "_scope", lambda: profile_scope(home=db.db_path.parent))
 
     def settle(*args, **kwargs):
         entered.set()
@@ -386,7 +392,7 @@ def test_multi_database_rollback_attempts_later_stores_after_first_is_removed(da
     routed_before = _claim_state(routed)
     claims = ledger.sweep_recoverable(db_path=root.db_path) + ledger.sweep_recoverable(db_path=routed.db_path)
     assert len(claims) == 2
-    root.close()
+    close_stores_under(root.db_path.parent)
     root.db_path.unlink()
     with pytest.raises((OSError, sqlite3.Error)):
         ledger.release_recoverable_claims(claims)

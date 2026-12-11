@@ -97,7 +97,8 @@ def apply_overlay(staged: Path, version: str, target: str) -> None:
     _metadata(root, "npm", version)
     for overlay in _OVERLAYS:
         _replace_dependency(staged, root, overlay)
-    retry_held((staged / _PAYLOAD).rmdir)
+    if (staged / _PAYLOAD).exists():
+        retry_held((staged / _PAYLOAD).rmdir)
     (staged / _RECEIPT).write_text(json.dumps({
         "npm_version": version, "overlays": [overlay.receipt() for overlay in _OVERLAYS],
     }, sort_keys=True) + "\n", encoding="utf-8")
@@ -105,8 +106,15 @@ def apply_overlay(staged: Path, version: str, target: str) -> None:
 
 def _replace_dependency(staged: Path, root: Path, overlay: _Overlay) -> None:
     incoming = staged / _PAYLOAD / overlay.name / "package"
-    _validate_payload(incoming, overlay)
     destination = root / "node_modules" / overlay.name
+    if not (staged / _PAYLOAD / overlay.name).exists():
+        # npm 12.2.2 already bundles both reviewed versions. Historical pins
+        # still use the separate archives; missing archives never admit an older bundle.
+        _validate_payload(destination, overlay)
+        if sorted(root.glob(f"node_modules/**/{overlay.name}/package.json")) != [destination / "package.json"]:
+            raise InstallError("npm", f"unsupported nested {overlay.name} layout; review the npm overlay")
+        return
+    _validate_payload(incoming, overlay)
     bundled = _metadata(destination, overlay.name)
     incoming_metadata = _metadata(incoming, overlay.name, overlay.version)
     if incoming_metadata.get("dependencies") != bundled.get("dependencies"):

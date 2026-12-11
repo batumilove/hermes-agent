@@ -20,6 +20,15 @@ import zipfile
 import pytest
 
 
+def windows_account(sid: str) -> str:
+    """How ``icacls`` names a well-known *sid* on this machine: ``BUILTIN\\Users`` is
+    ``VORDEFINIERT\\Benutzer`` on German Windows, so ACL assertions compare against this."""
+    import win32security
+
+    name, domain, _ = win32security.LookupAccountSid(None, win32security.ConvertStringSidToSid(sid))
+    return f"{domain}\\{name}"
+
+
 def _wheel(directory: Path, name: str, version: str = "1.0", requirements=(), extra=None) -> Path:
     """Build a wheel whose bytes depend only on its arguments.
 
@@ -53,6 +62,13 @@ def host_distlib() -> Path:
     candidates = [candidate for site in sites
                   for candidate in (site / "distlib", site / "pip" / "_vendor" / "distlib")]
     return next(candidate for candidate in candidates if (candidate / "scripts.py").is_file())
+
+
+def stage_distlib(entry: Path, target: str) -> None:
+    """Give a seeded Python entry the same authenticated launcher supplier PM retains."""
+    library = entry / "Lib" if target.startswith("win32") else entry / "lib" / "python3.14"
+    shutil.copytree(host_distlib(), library / "site-packages" / "distlib",
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
 
 
 def installing_member(plugin: Path, name: str, wheels: Path, *, requires_python: str = ">=3.11") -> None:

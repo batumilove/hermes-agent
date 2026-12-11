@@ -6,6 +6,10 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+# Allow a just-refused send to finish recording its receipt before the edge sweep.
+_SWEEP_SETTLE_SECONDS = 1.0
+
+
 class TelegramSendPathRecoveryMixin:
     def _schedule_send_path_recovery(self, *, db_path=None) -> None:
         schedule_send_path_recovery(self, db_path=db_path)
@@ -20,7 +24,7 @@ def mark_send_path_recovered(adapter) -> None:
             "connected", platform_state="connected", error_code=None, error_message=None,
         )
         schedule_send_path_recovery(adapter)
-        replay = getattr(getattr(adapter, "gateway_runner", None), "_schedule_planned_restart_replay", None)
+        replay = getattr(getattr(adapter, "gateway_runner", None), "_schedule_restart_notice_replay", None)
         if callable(replay):
             replay()
 
@@ -43,6 +47,7 @@ def schedule_send_path_recovery(adapter, *, db_path=None) -> None:
 
     async def sweep():
         try:
+            await asyncio.sleep(_SWEEP_SETTLE_SECONDS)
             while pending and _ready(adapter):
                 # A polling edge sees registered DBs, but a late receipt also
                 # names its exact scope (which need not be in that snapshot).

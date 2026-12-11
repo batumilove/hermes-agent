@@ -1,0 +1,21 @@
+{
+  "source_repository": "https://github.com/NousResearch/hermes-official-plugins",
+  "source_version": "2.0.1",
+  "source_commit": "a2cd37a61a887b9f82125be046bb7e096e349610",
+  "patch": "webhook.patch",
+  "patch_sha256": "0c612ba71b8edeb16f4866524971f2ff272ad318c1133f4c297a7151070f559e",
+  "files": {
+    "adapter.py": {
+      "input_sha256": "d106f98df7181bd8807f769149caff78989b83111f7c81325bba5c70a5d7d69a",
+      "output_sha256": "d0fb1e1493783f314e98f67a25dfdeefac7eaaa0df1be683aa7c55340be494cb"
+    },
+    "webhook_security.py": {
+      "input_sha256": null,
+      "output_sha256": "4ef28c67927849873c2776061bb3f5d8b33e085f1ef9406bd202d53e16710a33"
+    },
+    "tests/test_webhook_callbacks.py": {
+      "input_sha256": null,
+      "output_sha256": "f41a72eba92b3707ff88a0fb0178d87d66964c048157250436365f9ad1706a08"
+    }
+  }
+}

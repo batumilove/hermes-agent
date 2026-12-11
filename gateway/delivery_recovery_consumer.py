@@ -5,6 +5,7 @@ from functools import partial
 from pathlib import Path
 import sqlite3
 
+from agent.runtime_scope import bind_state, scope_for_profile
 from gateway import delivery_recovery as recovery
 from gateway.config import Platform
 
@@ -139,14 +140,13 @@ async def _claim_request(runner, db_path, request_id):
 
 async def consume_requests(runner, db_path):
     """One bounded page on the owning loop; no replay without a fresh decision."""
-    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
-
     if asyncio.get_running_loop() is not getattr(runner, '_gateway_loop', None):
         raise ValueError('recovery must run on the owning gateway event loop')
     if not _admitted(runner):
         return
-    token = set_hermes_home_override(Path(db_path).parent)
-    try:
+    # Receipt polling needs its owning home, without reading secrets or terminal policy.
+    # Actual sends bind the complete prepared profile in _send_claim.
+    with bind_state(scope_for_profile(Path(db_path).parent), secrets={}, terminal=False):
         if await _reconcile_completed(runner, db_path):
             return
         cursors = getattr(runner, '_delivery_recovery_cursors', None)
@@ -160,5 +160,3 @@ async def consume_requests(runner, db_path):
             await _consume_request(runner, db_path, request)
             if any(path == key for path, _ in getattr(runner, '_delivery_recovery_completed', {})):
                 return
-    finally:
-        reset_hermes_home_override(token)

@@ -30,6 +30,7 @@ _PLUGIN = textwrap.dedent(
 def layer_env(tmp_path, monkeypatch):
     import providers
 
+    providers.list_providers()  # discovery must populate the registry before its snapshot is copied
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))

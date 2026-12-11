@@ -142,8 +142,6 @@ def collect_gateway_work(
     units: list[dict[str, Any]] = []
     omissions: list[str] = []
     running_agents = list(getattr(runner, "_running_agents", {}).items())
-    running_ts = getattr(runner, "_running_agents_ts", {})
-    generations = getattr(runner, "_session_run_generation", {})
     for session_key, agent in running_agents:
         pending = agent is pending_sentinel
         unit: dict[str, Any] = {
@@ -154,10 +152,12 @@ def collect_gateway_work(
             "work_class": "user_turn_admission" if pending else "user_turn",
             "drain_blocking": True,
         }
-        if session_key in running_ts:
-            unit["started_monotonic"] = running_ts[session_key]
-        if session_key in generations:
-            unit["run_generation"] = generations[session_key]
+        state = runner._peek_session_state(session_key)
+        if state is not None:
+            if state.turn.started_ts:
+                # Keep the schema-v1 name; the former dictionary also held wall-clock time.
+                unit["started_monotonic"] = state.turn.started_ts
+            unit["run_generation"] = state.persistent.run_generation
         if not pending:
             session_id = getattr(agent, "session_id", None)
             if session_id:

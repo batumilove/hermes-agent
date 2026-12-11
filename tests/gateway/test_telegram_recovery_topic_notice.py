@@ -13,8 +13,10 @@ from gateway.config import Platform, PlatformConfig
 from gateway.session import SessionSource, build_session_key
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.gateway.test_post_response_delivery import (
-    CaptureSlackAdapter, _close_runner, _deliver, _entry, _obligation_state, _runner, phase2_env,
+    CaptureSlackAdapter, _close_runner, _deliver, _entry, _obligation_state, _receipt_holder, _runner, _seed_barrier,
+    phase2_env as _phase2_fixture,
 )
+from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.waiting import async_wait_until
 
 
@@ -30,7 +32,7 @@ async def telegram_recovery(phase2_env):
                            thread_id="42", user_id="123")
     entry = _entry(runner, source)
     token = runner.session_store.mark_turn_active(entry.session_key)
-    db = runner.session_store._db
+    db = _receipt_holder(runner.session_store)
     oid = delivery_ledger.compute_obligation_id(entry.session_key, "420", "saved final")
     db.create_final_delivery_and_barrier(
         obligation_id=oid, session_key=entry.session_key, session_lineage=entry.session_id,
@@ -174,3 +176,48 @@ async def test_confirmed_operator_recovery_reopens_same_topic(telegram_recovery)
     runner._run_agent.assert_awaited_once()
     assert runner._run_agent.await_args.kwargs["session_key"] == build_session_key(source)
     assert adapter._bot.send_message.await_args.kwargs["message_thread_id"] == 42
+
+
+@pytest.mark.asyncio
+async def test_stranded_telegram_reply_requires_recovery_without_replaying(phase2_env):
+    adapter = CaptureSlackAdapter(platform=Platform.TELEGRAM)
+    runner = _runner(phase2_env, adapter)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-100123", chat_type="group",
+                           thread_id="42", user_id="123")
+    other = SessionSource(platform=Platform.TELEGRAM, chat_id="-100123", chat_type="group",
+                          thread_id="43", user_id="123")
+    try:
+        entry = _entry(runner, source)
+        token = runner.session_store.mark_turn_active(entry.session_key)
+        assert token
+        db = _receipt_holder(runner.session_store)
+        oid = _seed_barrier(db, entry, actions=[{
+            "action_kind": "finalize_turn",
+            "payload": {"session_key": entry.session_key, "session_id": entry.session_id,
+                        "active_turn_token": token},
+        }])
+        assert db.mark_final_delivery_attempting(oid)
+        assert db.settle_final_delivery(oid, delivered=False, operational_error="send_path_degraded")
+        # Seed the persisted outcome of an exhausted ledger sweep.
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE delivery_obligations SET state='abandoned' WHERE obligation_id=?", (oid,)
+        ))
+        assert _obligation_state(db, oid) == "abandoned"
+
+        await _deliver(adapter, source, message_id="420", text="must wait")
+        runner._run_agent.assert_not_awaited()
+        [(chat_id, notice, _, metadata)] = adapter.sent
+        assert (chat_id, metadata["thread_id"]) == (source.chat_id, "42")
+        assert "recovery required" in notice.lower()
+        assert "contact" in notice.lower() and "administrator" in notice.lower()
+        assert "resend" not in notice.lower()
+        assert _obligation_state(db, oid) == "abandoned"
+        assert db.get_post_response_barrier_diagnostics(oid)[-1]["state"] == "pending"
+        assert _entry(runner, source).active_turn_token == token
+
+        await _deliver(adapter, other, message_id="430", text="may run")
+        runner._run_agent.assert_awaited_once()
+        assert runner._run_agent.await_args.kwargs["session_key"] == build_session_key(other)
+        assert adapter.sent[-1][1] == "phase-2 final"
+    finally:
+        _close_runner(runner)

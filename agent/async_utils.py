@@ -218,9 +218,11 @@ async def run_sync_in_detached_serial_daemon_thread(
             future.set_exception(exc)
 
     def _deliver(ok: bool, value: Any) -> None:
-        callback: Callable[[Any], None] = _deliver_result if ok else _deliver_error
         try:
-            loop.call_soon_threadsafe(callback, value)
+            if ok:
+                loop.call_soon_threadsafe(_deliver_result, value)
+            else:
+                loop.call_soon_threadsafe(_deliver_error, value)
         except RuntimeError:
             pass
 
@@ -279,13 +281,11 @@ async def run_sync_in_detached_daemon_thread(
         try:
             outcome = bound()
         except BaseException as exc:  # health: allow BLE001 -- Worker boundary forwards arbitrary failures unchanged to the awaiting future.
-            callback: Callable[[Any], None] = _deliver_error
-            value: Any = exc
+            callback: Callable[[], None] = functools.partial(_deliver_error, exc)
         else:
-            callback = _deliver_result
-            value = outcome
+            callback = functools.partial(_deliver_result, outcome)
         try:
-            loop.call_soon_threadsafe(callback, value)
+            loop.call_soon_threadsafe(callback)
         except RuntimeError:
             # The loop closed after cancellation; no waiter remains.
             pass

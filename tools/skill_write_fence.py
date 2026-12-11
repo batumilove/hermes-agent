@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
+import argparse
 import hashlib
 import inspect
 import json
@@ -46,9 +47,16 @@ def _home():
     return Path(get_hermes_home()).resolve()
 
 
+def _skill_manager():
+    # Resolve the manager after it registers the write guard; the standalone fence CLI also
+    # needs to import without initializing agent tools before parsing its command.
+    from tools import skill_manager_tool  # health: allow PLC0415 -- operator CLI and registered manager share live locks and alias resolution.
+    return skill_manager_tool
+
+
 def canonical_name(value):
     """Use the physical package directory for supported frontmatter aliases."""
-    from tools import skill_manager_tool as smt
+    smt = _skill_manager()
     found = smt._find_skill(value)
     return Path(found["path"]).name if found else Path(value).name
 
@@ -239,7 +247,7 @@ def replay_binding(payload):
 
 @contextmanager
 def _lock(path, private=False, create=False):
-    import fcntl
+    import fcntl  # health: allow PLC0415 -- only the POSIX operator path uses flock; agent-side admission is portable.
     if path.parent.is_symlink():
         raise FenceError("Unsafe skill fence lock parent")
     fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_CREAT if create else 0), 0o600)
@@ -267,7 +275,7 @@ def _operator_envelope(names):
     s = home.stat()
     if s.st_uid != _uid() or s.st_mode & 0o077:
         raise FenceError("Operator fence requires an owned private profile")
-    from tools import skill_manager_tool as smt
+    smt = _skill_manager()
     directory, _ = _paths()
     directory.mkdir(mode=0o700, exist_ok=True)
     _sync_directory(home)
@@ -309,7 +317,7 @@ def _publish(state):
 
 def _capability_destination(receipt, selected):
     """Keep recovery material out of control state and installable packages."""
-    from tools import skill_manager_tool as smt
+    smt = _skill_manager()
     supplied = Path(receipt)
     if supplied.is_symlink():
         raise FenceError("Fence capability destination must not be a symlink")
@@ -389,7 +397,6 @@ def end(receipt, *, expected_state_sha256, outcome, outcome_sha256):
 
 def main():
     """Public operator CLI; no model tool or gateway startup is introduced."""
-    import argparse
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status")

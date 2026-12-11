@@ -77,7 +77,7 @@ def test_exact_hash_does_not_replace_header_validation(release_repo, monkeypatch
     }
     raw = transforms.get(fault, transforms['tab'])()
     path.write_bytes(raw)
-    receipt = dict(receipt, tag_object=hashlib.sha1(b'tag ' + str(len(raw)).encode() + b'\0' + raw).hexdigest())
+    receipt = dict(receipt, tag_object=hashlib.sha1(b'tag ' + str(len(raw)).encode() + b'\0' + raw, usedforsecurity=False).hexdigest())
     anchor = {k: receipt[k] for k in compat.REVIEWED_RELEASES[0]}
     monkeypatch.setattr(compat, 'REVIEWED_RELEASES', (anchor,))
     (repo / compat.RECEIPT_PATH).write_text(__import__('json').dumps(receipt))

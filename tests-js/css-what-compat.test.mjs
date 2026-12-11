@@ -1,14 +1,16 @@
 /** Exercise the installed selector consumers of the pinned css-what release. */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { load } from 'js-yaml'
 import { expect, test } from 'vitest'
 
 const root = new URL('../', import.meta.url)
-const websiteRequire = createRequire(new URL('website/package.json', root))
-const sidecarRequire = createRequire(new URL('plugins/platforms/photon/sidecar/package.json', root))
-// The JS lanes install the root and website graphs only; the sidecar is exercised when its
-// graph is present: npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
-const sidecarInstalled = existsSync(new URL('plugins/platforms/photon/sidecar/node_modules/cheerio/package.json', root))
+const sidecar = new URL('plugins/platforms/photon/sidecar/', root)
+const sidecarRequire = createRequire(new URL('package.json', sidecar))
+// The root JS lane excludes this independent graph; install it to exercise the real consumers:
+// npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
+const sidecarInstalled = existsSync(new URL('node_modules/cheerio/package.json', sidecar))
 
 const html =
   '<ul class="list"><li><a href="https://a.example/x" title="one">one</a></li>' +
@@ -26,32 +28,35 @@ const selectors = [
   ['ul.list li:last-child a', 1],
 ]
 
-function lockedVersions(scope, name) {
-  const lock = JSON.parse(readFileSync(new URL(`${scope}package-lock.json`, root), 'utf8'))
-  return Object.entries(lock.packages)
-    .filter(([path]) => path.endsWith(`node_modules/${name}`))
-    .map(([, entry]) => entry.version)
-}
-
-test('the website and photon sidecar lock only the patched css-what', () => {
-  for (const scope of ['website/', 'plugins/platforms/photon/sidecar/']) {
-    expect(lockedVersions(scope, 'css-what'), scope).toEqual(['8.1.0'])
+test('active dependency graphs resolve only the patched css-what', () => {
+  // Fumadocs replaces Docusaurus: neither docs nor the product workspace currently consumes
+  // css-what. Check those active locks too so a returning consumer cannot bypass the floor.
+  for (const path of ['pnpm-lock.yaml', 'apps/docs/package-lock.json', 'plugins/platforms/photon/sidecar/package-lock.json']) {
+    const contents = readFileSync(new URL(path, root), 'utf8')
+    const pnpm = path.endsWith('.yaml')
+    const lock = pnpm ? load(contents) : JSON.parse(contents)
+    const versions = Object.entries(lock.packages)
+      .filter(([location]) => pnpm ? location.startsWith('css-what@') : location.endsWith('node_modules/css-what'))
+      .map(([location, entry]) => pnpm ? location.slice('css-what@'.length) : entry.version)
+    if (path.startsWith('plugins/')) expect(versions, path).toEqual(['8.1.0'])
+    for (const version of versions) expect(version, path).toBe('8.1.0')
   }
 })
 
-test('the website build keeps attribute, structural and pseudo selectors', () => {
-  const $ = websiteRequire('cheerio').load(html)
+test.skipIf(!sidecarInstalled)('the photon sidecar keeps attribute, structural and pseudo selectors', () => {
+  const cheerioPath = realpathSync(sidecarRequire.resolve('cheerio'))
+  expect(cheerioPath.startsWith(fileURLToPath(new URL('node_modules/', sidecar)))).toBe(true)
+  const selectRequire = createRequire(sidecarRequire.resolve('css-select'))
+  expect(selectRequire('css-what/package.json').version).toBe('8.1.0')
+  const $ = sidecarRequire('cheerio').load(html)
   for (const [selector, count] of selectors) expect($(selector), selector).toHaveLength(count)
   expect($('a[title="one"]').attr('href')).toBe('https://a.example/x')
-  const { selectAll } = websiteRequire('css-select')
-  const { parseDocument } = websiteRequire('htmlparser2')
+  const { selectAll } = sidecarRequire('css-select')
+  const { parseDocument } = sidecarRequire('htmlparser2')
   const document = parseDocument(html)
   for (const [selector, count] of selectors) {
     expect(selectAll(selector, document.children), selector).toHaveLength(count)
   }
-  const { optimize } = websiteRequire('svgo')
-  const svg = optimize('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4" fill="#fff"/></svg>')
-  expect(svg.data).toContain('<path')
 })
 
 test.skipIf(!sidecarInstalled)('the photon sidecar reads page metadata with the patched engine', () => {

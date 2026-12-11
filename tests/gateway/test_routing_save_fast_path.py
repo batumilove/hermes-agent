@@ -13,9 +13,10 @@ import json
 import threading
 from datetime import datetime, timedelta
 
-import hermes_state
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
+from persistence.core.errors import StoreUnavailable
+from tests.fixtures.storage_holder import raw_holder
 
 
 def _source(user_id: str = "user-1", chat_id: str = "cli") -> SessionSource:
@@ -29,13 +30,12 @@ def _source(user_id: str = "user-1", chat_id: str = "cli") -> SessionSource:
 
 
 def _make_store(tmp_path, monkeypatch, **config_kwargs) -> SessionStore:
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
     # The routing index is pinned to HERMES_HOME's store (#66887 recovery
     # fix); point it at the test tmp so the ambient and routing stores are
     # the same file, matching the store this harness inspects.
     import hermes_constants
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: str(tmp_path))
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
     return SessionStore(
         sessions_dir=tmp_path / "sessions",
         config=GatewayConfig(**config_kwargs),
@@ -43,7 +43,7 @@ def _make_store(tmp_path, monkeypatch, **config_kwargs) -> SessionStore:
 
 
 def _routing_row(store: SessionStore, session_key: str) -> dict:
-    rows = store._db.load_gateway_routing_entries(scope=store._routing_scope())
+    rows = store.persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
     return json.loads(rows[session_key])
 
 
@@ -62,28 +62,28 @@ class TestChangedValuesAlwaysPersist:
 
         deleted = []
         full_reconciles = []
-        real_delete = store._db.delete_gateway_routing_entries
+        real_delete = store._routing_persistence.routing.delete_routing_entries
 
-        def recording_delete(session_keys, *, scope="", reason="unspecified"):
+        def recording_delete(session_keys, *, routing_scope="", reason="unspecified"):
             deleted.extend(session_keys)
-            return real_delete(session_keys, scope=scope, reason=reason)
+            return real_delete(session_keys, routing_scope=routing_scope, reason=reason)
 
         monkeypatch.setattr(
-            store._db, "delete_gateway_routing_entries", recording_delete
+            store._routing_persistence.routing, "delete_routing_entries", recording_delete
         )
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            store._routing_persistence.routing,
+            "replace_routing_entries",
             lambda *a, **k: full_reconciles.append((a, k)),
         )
 
         assert store.prune_old_entries(max_age_days=90) == 1
         assert deleted == [stale.session_key]
         assert full_reconciles == []
-        rows = store._db.load_gateway_routing_entries(scope=store._routing_scope())
+        rows = store._routing_persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
         assert stale.session_key not in rows
         assert fresh.session_key in rows
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_new_session_uses_point_upsert_not_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -92,16 +92,16 @@ class TestChangedValuesAlwaysPersist:
         store = _make_store(tmp_path, monkeypatch, write_sessions_json=False)
         point_writes = []
         full_reconciles = []
-        real_point = store._db.save_gateway_routing_entry
+        real_point = store._routing_persistence.routing.upsert_routing_entry
 
-        def recording_point(session_key, entry_json, *, scope=""):
+        def recording_point(session_key, entry_json, *, routing_scope=""):
             point_writes.append(session_key)
-            return real_point(session_key, entry_json, scope=scope)
+            return real_point(session_key, entry_json, routing_scope=routing_scope)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", recording_point)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", recording_point)
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            store._routing_persistence.routing,
+            "replace_routing_entries",
             lambda *a, **k: full_reconciles.append((a, k)),
         )
 
@@ -110,7 +110,7 @@ class TestChangedValuesAlwaysPersist:
         assert point_writes == [entry.session_key]
         assert full_reconciles == []
         assert _routing_row(store, entry.session_key)["session_id"] == entry.session_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_force_new_uses_point_upsert_not_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -120,16 +120,16 @@ class TestChangedValuesAlwaysPersist:
         first = store.get_or_create_session(_source())
         point_writes = []
         full_reconciles = []
-        real_point = store._db.save_gateway_routing_entry
+        real_point = store._routing_persistence.routing.upsert_routing_entry
 
-        def recording_point(session_key, entry_json, *, scope=""):
+        def recording_point(session_key, entry_json, *, routing_scope=""):
             point_writes.append(session_key)
-            return real_point(session_key, entry_json, scope=scope)
+            return real_point(session_key, entry_json, routing_scope=routing_scope)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", recording_point)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", recording_point)
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            store._routing_persistence.routing,
+            "replace_routing_entries",
             lambda *a, **k: full_reconciles.append((a, k)),
         )
 
@@ -139,7 +139,7 @@ class TestChangedValuesAlwaysPersist:
         assert point_writes == [fresh.session_key]
         assert full_reconciles == []
         assert _routing_row(store, fresh.session_key)["session_id"] == fresh.session_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_recovered_session_uses_point_upsert_not_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -152,16 +152,16 @@ class TestChangedValuesAlwaysPersist:
         monkeypatch.setattr(store, "_query_recoverable_session", lambda **_k: recovered)
         point_writes = []
         full_reconciles = []
-        real_point = store._db.save_gateway_routing_entry
+        real_point = store._routing_persistence.routing.upsert_routing_entry
 
-        def recording_point(session_key, entry_json, *, scope=""):
+        def recording_point(session_key, entry_json, *, routing_scope=""):
             point_writes.append(session_key)
-            return real_point(session_key, entry_json, scope=scope)
+            return real_point(session_key, entry_json, routing_scope=routing_scope)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", recording_point)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", recording_point)
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            store._routing_persistence.routing,
+            "replace_routing_entries",
             lambda *a, **k: full_reconciles.append((a, k)),
         )
 
@@ -171,7 +171,7 @@ class TestChangedValuesAlwaysPersist:
         assert point_writes == [recovered.session_key]
         assert full_reconciles == []
         assert _routing_row(store, recovered.session_key)["session_id"] == recovered.session_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_compression_tip_heal_uses_point_upsert_not_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -187,16 +187,16 @@ class TestChangedValuesAlwaysPersist:
         )
         point_writes = []
         full_reconciles = []
-        real_point = store._db.save_gateway_routing_entry
+        real_point = store._routing_persistence.routing.upsert_routing_entry
 
-        def recording_point(session_key, entry_json, *, scope=""):
+        def recording_point(session_key, entry_json, *, routing_scope=""):
             point_writes.append(session_key)
-            return real_point(session_key, entry_json, scope=scope)
+            return real_point(session_key, entry_json, routing_scope=routing_scope)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", recording_point)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", recording_point)
         monkeypatch.setattr(
-            store._db,
-            "replace_gateway_routing_entries",
+            store._routing_persistence.routing,
+            "replace_routing_entries",
             lambda *a, **k: full_reconciles.append((a, k)),
         )
 
@@ -206,7 +206,7 @@ class TestChangedValuesAlwaysPersist:
         assert point_writes == [entry.session_key]
         assert full_reconciles == []
         assert _routing_row(store, entry.session_key)["session_id"] == healed_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_update_session_persists_last_prompt_tokens_to_db(
         self, tmp_path, monkeypatch
@@ -218,7 +218,7 @@ class TestChangedValuesAlwaysPersist:
 
         durable = _routing_row(store, entry.session_key)
         assert durable["last_prompt_tokens"] == 54321
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_healthy_path_bump_persists_updated_at_to_db(
         self, tmp_path, monkeypatch
@@ -235,7 +235,7 @@ class TestChangedValuesAlwaysPersist:
         assert after >= before
         # The row reflects the in-memory bump, not a stale copy.
         assert after == again.updated_at.isoformat()
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_fast_path_survives_restart_across_stores(
         self, tmp_path, monkeypatch
@@ -243,13 +243,13 @@ class TestChangedValuesAlwaysPersist:
         store = _make_store(tmp_path, monkeypatch)
         entry = store.get_or_create_session(_source())
         store.update_session(entry.session_key, last_prompt_tokens=777)
-        store._db.close()
+        store.close_all_db_handles()
 
         restarted = _make_store(tmp_path, monkeypatch)
         rebound = restarted.get_or_create_session(_source())
         assert rebound.session_id == entry.session_id
         assert rebound.last_prompt_tokens == 777
-        restarted._db.close()
+        restarted.close_all_db_handles()
 
 
 class TestRestartRebindWithoutMirror:
@@ -269,13 +269,13 @@ class TestRestartRebindWithoutMirror:
         again = store.get_or_create_session(_source())
         assert again.session_id == entry.session_id
         assert not sessions_json.exists()
-        store._db.close()
+        store.close_all_db_handles()
 
         restarted = _make_store(tmp_path, monkeypatch)
         rebound = restarted.get_or_create_session(_source())
         assert rebound.session_id == entry.session_id
         assert rebound.last_prompt_tokens == 42
-        restarted._db.close()
+        restarted.close_all_db_handles()
 
     def test_compression_heal_takes_full_path_and_updates_mirror(
         self, tmp_path, monkeypatch
@@ -302,7 +302,7 @@ class TestRestartRebindWithoutMirror:
         sessions_json = tmp_path / "sessions" / "sessions.json"
         data = json.loads(sessions_json.read_text(encoding="utf-8"))
         assert data[entry.session_key]["session_id"] == healed_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_structural_save_still_rewrites_mirror(self, tmp_path, monkeypatch):
         store = _make_store(tmp_path, monkeypatch)
@@ -313,7 +313,7 @@ class TestRestartRebindWithoutMirror:
         sessions_json = tmp_path / "sessions" / "sessions.json"
         data = json.loads(sessions_json.read_text(encoding="utf-8"))
         assert data[fresh.session_key]["session_id"] == fresh.session_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_single_entry_flags_and_metadata_do_not_rewrite_mirror(
         self, tmp_path, monkeypatch
@@ -350,7 +350,7 @@ class TestRestartRebindWithoutMirror:
         assert durable["resume_pending"] is False
         assert durable["resume_reason"] is None
         assert durable["suspended"] is True
-        store._db.close()
+        store.close_all_db_handles()
 
         restarted = _make_store(tmp_path, monkeypatch)
         restarted._ensure_loaded()
@@ -361,7 +361,7 @@ class TestRestartRebindWithoutMirror:
             "provider": "test-provider",
         }
         assert rebound.suspended is True
-        restarted._db.close()
+        restarted.close_all_db_handles()
 
     def test_expiry_finalization_uses_single_entry_fast_path(
         self, tmp_path, monkeypatch
@@ -379,7 +379,7 @@ class TestRestartRebindWithoutMirror:
         durable = _routing_row(store, entry.session_key)
         assert durable["expiry_finalized"] is True
         assert durable.get("model_override") is None
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestStructuralPointRebind:
@@ -393,20 +393,20 @@ class TestStructuralPointRebind:
         target_id = old_id + "_resumed"
         replacements = []
         point_writes = []
-        real_point = store._db.save_gateway_routing_entry
-        real_replace = store._db.replace_gateway_routing_entries
+        real_point = store._routing_persistence.routing.upsert_routing_entry
+        real_replace = store._routing_persistence.routing.replace_routing_entries
 
-        def recording_point(session_key, entry_json, *, scope=""):
+        def recording_point(session_key, entry_json, *, routing_scope=""):
             point_writes.append((session_key, json.loads(entry_json)["session_id"]))
-            return real_point(session_key, entry_json, scope=scope)
+            return real_point(session_key, entry_json, routing_scope=routing_scope)
 
-        def recording_replace(entries, *, scope="", reason=None):
+        def recording_replace(entries, *, routing_scope="", reason=None):
             replacements.append((reason, len(entries)))
-            return real_replace(entries, scope=scope, reason=reason)
+            return real_replace(entries, routing_scope=routing_scope, reason=reason)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", recording_point)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", recording_point)
         monkeypatch.setattr(
-            store._db, "replace_gateway_routing_entries", recording_replace
+            store._routing_persistence.routing, "replace_routing_entries", recording_replace
         )
 
         switched = store.switch_session(entry.session_key, target_id)
@@ -420,13 +420,13 @@ class TestStructuralPointRebind:
             (tmp_path / "sessions" / "sessions.json").read_text(encoding="utf-8")
         )
         assert mirror[entry.session_key]["session_id"] == target_id
-        store._db.close()
+        store.close_all_db_handles()
 
         restarted = _make_store(tmp_path, monkeypatch)
         rebound = restarted.lookup_by_session_key(entry.session_key)
         assert rebound is not None
         assert rebound.session_id == target_id
-        restarted._db.close()
+        restarted.close_all_db_handles()
 
     def test_switch_rolls_back_when_all_state_db_writes_fail(
         self, tmp_path, monkeypatch
@@ -439,18 +439,18 @@ class TestStructuralPointRebind:
         lifecycle_calls = []
 
         def fail_write(*args, **kwargs):
-            raise RuntimeError("state.db unavailable")
+            raise StoreUnavailable("state.db unavailable")
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", fail_write)
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", fail_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", fail_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "replace_routing_entries", fail_write)
         monkeypatch.setattr(
-            store._db,
-            "promote_to_session_reset",
+            store.persistence.sessions,
+            "promote_to_reset",
             lambda *args, **kwargs: lifecycle_calls.append(("end", args)),
         )
         monkeypatch.setattr(
-            store._db,
-            "reopen_session",
+            store.persistence.sessions,
+            "reopen",
             lambda *args, **kwargs: lifecycle_calls.append(("reopen", args)),
         )
 
@@ -461,7 +461,7 @@ class TestStructuralPointRebind:
         mirror = json.loads(mirror_path.read_text(encoding="utf-8"))
         assert mirror[entry.session_key]["session_id"] == old_id
         assert lifecycle_calls == []
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_rebind_updates_db_and_mirror_without_full_reconciliation(
         self, tmp_path, monkeypatch
@@ -471,14 +471,14 @@ class TestStructuralPointRebind:
         old_id = entry.session_id
         new_id = old_id + "_child"
         replacements = []
-        real_replace = store._db.replace_gateway_routing_entries
+        real_replace = store._routing_persistence.routing.replace_routing_entries
 
-        def recording_replace(entries, *, scope="", reason=None):
+        def recording_replace(entries, *, routing_scope="", reason=None):
             replacements.append((reason, len(entries)))
-            return real_replace(entries, scope=scope, reason=reason)
+            return real_replace(entries, routing_scope=routing_scope, reason=reason)
 
         monkeypatch.setattr(
-            store._db, "replace_gateway_routing_entries", recording_replace
+            store._routing_persistence.routing, "replace_routing_entries", recording_replace
         )
 
         assert store.rebind_session_id(entry.session_key, old_id, new_id)
@@ -489,7 +489,7 @@ class TestStructuralPointRebind:
             (tmp_path / "sessions" / "sessions.json").read_text(encoding="utf-8")
         )
         assert mirror[entry.session_key]["session_id"] == new_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_rebind_refreshes_mirror_after_newer_fast_save(
         self, tmp_path, monkeypatch
@@ -500,13 +500,13 @@ class TestStructuralPointRebind:
         old_id = entry.session_id
         new_id = old_id + "_child"
         point_writes = []
-        real_point_save = store._db.save_gateway_routing_entry
+        real_point_save = store._routing_persistence.routing.upsert_routing_entry
 
-        def record_point_save(session_key, entry_json, *, scope=""):
+        def record_point_save(session_key, entry_json, *, routing_scope=""):
             point_writes.append(json.loads(entry_json)["session_id"])
-            return real_point_save(session_key, entry_json, scope=scope)
+            return real_point_save(session_key, entry_json, routing_scope=routing_scope)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", record_point_save)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", record_point_save)
 
         # Simulate a fast save that already persisted this key at a higher
         # revision. With the lock-held rebind, concurrent _save_entry cannot
@@ -523,7 +523,7 @@ class TestStructuralPointRebind:
         real_point_save(
             entry.session_key,
             json.dumps(newer_revision_entry),
-            scope=store._routing_scope(),
+            routing_scope=store._routing_scope(),
         )
         store._fast_persisted_entries = {
             entry.session_key: (10**9, json.dumps(newer_revision_entry)),
@@ -540,7 +540,7 @@ class TestStructuralPointRebind:
         )
         assert mirror[entry.session_key]["session_id"] == new_id
         assert mirror[entry.session_key]["last_prompt_tokens"] == 999
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_rebind_is_compare_and_swap_for_stale_runs(self, tmp_path, monkeypatch):
         store = _make_store(tmp_path, monkeypatch)
@@ -553,7 +553,7 @@ class TestStructuralPointRebind:
 
         assert store._entries[entry.session_key].session_id == current_id
         assert _routing_row(store, entry.session_key)["session_id"] == current_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_rebind_falls_back_to_full_reconciliation_when_point_save_fails(
         self, tmp_path, monkeypatch
@@ -563,18 +563,18 @@ class TestStructuralPointRebind:
         old_id = entry.session_id
         new_id = old_id + "_child"
         replacements = []
-        real_replace = store._db.replace_gateway_routing_entries
+        real_replace = store._routing_persistence.routing.replace_routing_entries
 
         def fail_point_save(*args, **kwargs):
-            raise RuntimeError("point save failed")
+            raise StoreUnavailable("point save failed")
 
-        def recording_replace(entries, *, scope="", reason=None):
+        def recording_replace(entries, *, routing_scope="", reason=None):
             replacements.append((reason, len(entries)))
-            return real_replace(entries, scope=scope, reason=reason)
+            return real_replace(entries, routing_scope=routing_scope, reason=reason)
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", fail_point_save)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", fail_point_save)
         monkeypatch.setattr(
-            store._db, "replace_gateway_routing_entries", recording_replace
+            store._routing_persistence.routing, "replace_routing_entries", recording_replace
         )
 
         assert store.rebind_session_id(entry.session_key, old_id, new_id)
@@ -585,7 +585,7 @@ class TestStructuralPointRebind:
             (tmp_path / "sessions" / "sessions.json").read_text(encoding="utf-8")
         )
         assert mirror[entry.session_key]["session_id"] == new_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_rebind_rolls_back_when_all_state_db_writes_fail(
         self, tmp_path, monkeypatch
@@ -597,11 +597,11 @@ class TestStructuralPointRebind:
         mirror_path = tmp_path / "sessions" / "sessions.json"
 
         def fail_write(*args, **kwargs):
-            raise RuntimeError("state.db unavailable")
+            raise StoreUnavailable("state.db unavailable")
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", fail_write)
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", fail_write)
-        monkeypatch.setattr(store._db, "delete_gateway_routing_entries", fail_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", fail_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "replace_routing_entries", fail_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "delete_routing_entries", fail_write)
 
         assert not store.rebind_session_id(entry.session_key, old_id, new_id)
 
@@ -609,7 +609,7 @@ class TestStructuralPointRebind:
         assert _routing_row(store, entry.session_key)["session_id"] == old_id
         mirror = json.loads(mirror_path.read_text(encoding="utf-8"))
         assert mirror[entry.session_key]["session_id"] == old_id
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_failed_rebind_never_exposes_transient_id_to_point_snapshot(
         self, tmp_path, monkeypatch
@@ -619,8 +619,8 @@ class TestStructuralPointRebind:
         entry = store.get_or_create_session(_source())
         old_id = entry.session_id
         new_id = old_id + "_child"
-        real_point = store._db.save_gateway_routing_entry
-        real_replace = store._db.replace_gateway_routing_entries
+        real_point = store._routing_persistence.routing.upsert_routing_entry
+        real_replace = store._routing_persistence.routing.replace_routing_entries
         real_next_generation = store._next_routing_generation_locked
         rebind_thread = None
         update_thread = None
@@ -632,14 +632,14 @@ class TestStructuralPointRebind:
 
         def point_write(*args, **kwargs):
             if threading.current_thread() is rebind_thread:
-                raise RuntimeError("point save failed")
+                raise StoreUnavailable("point save failed")
             return real_point(*args, **kwargs)
 
         def full_write(*args, **kwargs):
             if threading.current_thread() is rebind_thread:
                 fallback_entered.set()
                 assert allow_rebind_failure.wait(timeout=10.0)
-                raise RuntimeError("full save failed")
+                raise StoreUnavailable("full save failed")
             return real_replace(*args, **kwargs)
 
         def next_generation():
@@ -648,8 +648,8 @@ class TestStructuralPointRebind:
                 update_snapshotted.set()
             return generation
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", point_write)
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", full_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", point_write)
+        monkeypatch.setattr(store._routing_persistence.routing, "replace_routing_entries", full_write)
         monkeypatch.setattr(store, "_next_routing_generation_locked", next_generation)
 
         def rebind():
@@ -680,7 +680,7 @@ class TestStructuralPointRebind:
         durable = _routing_row(store, entry.session_key)
         assert durable["session_id"] == old_id
         assert durable["last_prompt_tokens"] == 123
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestFullRewriteTelemetry:
@@ -690,67 +690,54 @@ class TestFullRewriteTelemetry:
         store = _make_store(tmp_path, monkeypatch)
         store.get_or_create_session(_source())
         seen = []
-        real_replace = store._db.replace_gateway_routing_entries
+        real_replace = store._routing_persistence.routing.replace_routing_entries
 
-        def recording_replace(entries, *, scope="", reason=None):
+        def recording_replace(entries, *, routing_scope="", reason=None):
             seen.append((reason, len(entries)))
-            return real_replace(entries, scope=scope)
+            return real_replace(entries, routing_scope=routing_scope)
 
         monkeypatch.setattr(
-            store._db, "replace_gateway_routing_entries", recording_replace
+            store._routing_persistence.routing, "replace_routing_entries", recording_replace
         )
 
         assert store.suspend_recently_active(max_age_seconds=120) == 1
 
         assert seen == [("suspend_recently_active", 1)]
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_db_latency_operation_contains_reason_and_item_count(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, caplog
     ):
         store = _make_store(tmp_path, monkeypatch)
-        captured = []
+        monkeypatch.setattr(
+            raw_holder(store._routing_persistence), "_SLOW_WRITE_WARN_S", 0, raising=False
+        )
 
-        def capture_execute_write(fn, *args, **kwargs):
-            captured.append(kwargs)
-
-        monkeypatch.setattr(store._db, "_execute_write", capture_execute_write)
-
-        store._db.replace_gateway_routing_entries(
+        store._routing_persistence.routing.replace_routing_entries(
             {"route-a": "{}", "route-b": "{}"},
-            scope="test",
+            routing_scope="test",
             reason="prune_old_entries",
         )
 
-        assert captured == [{
-            "operation": "replace_gateway_routing_entries",
-            "items": 2,
-            "reason": "prune_old_entries",
-        }]
-        store._db.close()
+        assert "operation=replace_routing_entries reason=prune_old_entries items=2" in caplog.text
+        store.close_all_db_handles()
 
     def test_exact_delete_latency_contains_reason_and_deleted_count(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, caplog
     ):
         store = _make_store(tmp_path, monkeypatch)
-        captured = []
+        monkeypatch.setattr(
+            raw_holder(store._routing_persistence), "_SLOW_WRITE_WARN_S", 0, raising=False
+        )
 
-        def capture_execute_write(fn, *args, **kwargs):
-            captured.append(kwargs)
-
-        monkeypatch.setattr(store._db, "_execute_write", capture_execute_write)
-        store._db.delete_gateway_routing_entries(
+        store._routing_persistence.routing.delete_routing_entries(
             ["route-a", "route-b"],
-            scope="test",
+            routing_scope="test",
             reason="prune_old_entries",
         )
 
-        assert captured == [{
-            "operation": "delete_gateway_routing_entries",
-            "items": 2,
-            "reason": "prune_old_entries",
-        }]
-        store._db.close()
+        assert "operation=delete_routing_entries reason=prune_old_entries items=2" in caplog.text
+        store.close_all_db_handles()
 
 
 class TestFallbacks:
@@ -768,7 +755,7 @@ class TestFallbacks:
             raise InjectedBaseException("injected point-save abort")
 
         monkeypatch.setattr(
-            store._db, "save_gateway_routing_entry", fail_point_save
+            store._routing_persistence.routing, "upsert_routing_entry", fail_point_save
         )
 
         try:
@@ -779,13 +766,13 @@ class TestFallbacks:
             raise AssertionError("expected injected point-save abort")
 
         assert store._pending_routing_generations == set()
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_no_db_falls_back_to_full_rewrite(self, tmp_path, monkeypatch):
         """DB-less installs keep sessions.json durable every turn."""
         store = _make_store(tmp_path, monkeypatch)
         entry = store.get_or_create_session(_source())
-        store._db.close()
+        store.close_all_db_handles()
         store._db = None
 
         store.update_session(entry.session_key, last_prompt_tokens=99)
@@ -801,9 +788,9 @@ class TestFallbacks:
         entry = store.get_or_create_session(_source())
 
         def boom(*args, **kwargs):
-            raise RuntimeError("disk on fire")
+            raise StoreUnavailable("disk on fire")
 
-        monkeypatch.setattr(store._db, "save_gateway_routing_entry", boom)
+        monkeypatch.setattr(store._routing_persistence.routing, "upsert_routing_entry", boom)
         store.update_session(entry.session_key, last_prompt_tokens=1234)
 
         # The full rewrite carried the change to both stores.
@@ -811,28 +798,29 @@ class TestFallbacks:
         data = json.loads(sessions_json.read_text(encoding="utf-8"))
         assert data[entry.session_key]["last_prompt_tokens"] == 1234
         assert _routing_row(store, entry.session_key)["last_prompt_tokens"] == 1234
-        store._db.close()
+        store.close_all_db_handles()
+
     def test_failed_full_reconciliation_keeps_same_generation_retryable(
         self, tmp_path, monkeypatch
     ):
         """A failed DB rewrite must not mark its snapshot durably complete."""
         store = _make_store(tmp_path, monkeypatch, write_sessions_json=False)
         entry = store.get_or_create_session(_source())
-        real_replace = store._db.replace_gateway_routing_entries
+        real_replace = store._routing_persistence.routing.replace_routing_entries
         with store._lock:
             store._entries[entry.session_key].last_prompt_tokens = 55
             data, generation = store._snapshot_routing_locked()
 
         def fail_replace(*args, **kwargs):
-            raise RuntimeError("full reconciliation failed")
+            raise StoreUnavailable("full reconciliation failed")
 
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", fail_replace)
+        monkeypatch.setattr(store._routing_persistence.routing, "replace_routing_entries", fail_replace)
         store._persist_routing_data(data, generation, reason="failed_full")
-        monkeypatch.setattr(store._db, "replace_gateway_routing_entries", real_replace)
+        monkeypatch.setattr(store._routing_persistence.routing, "replace_routing_entries", real_replace)
         store._persist_routing_data(data, generation, reason="retry_full")
 
         assert _routing_row(store, entry.session_key)["last_prompt_tokens"] == 55
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestPeerRecordConsistency:
@@ -872,7 +860,7 @@ class TestPeerRecordConsistency:
         assert recorded == [
             (original_id, entry.session_key, entry.display_name)
         ]
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class TestGenerationOrdering:
@@ -890,8 +878,8 @@ class TestGenerationOrdering:
 
         calls = []
         monkeypatch.setattr(
-            store._db,
-            "save_gateway_routing_entry",
+            store._routing_persistence.routing,
+            "upsert_routing_entry",
             lambda *a, **k: calls.append((a, k)),
         )
         store._persisted_routing_generation = store._routing_generation + 1
@@ -899,7 +887,7 @@ class TestGenerationOrdering:
         store._save_entry(entry.session_key)
 
         assert calls == []
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_restart_rebind_after_skipped_idempotent_write(
         self, tmp_path, monkeypatch
@@ -914,19 +902,19 @@ class TestGenerationOrdering:
 
         calls = []
         monkeypatch.setattr(
-            store._db,
-            "save_gateway_routing_entry",
+            store._routing_persistence.routing,
+            "upsert_routing_entry",
             lambda *a, **k: calls.append(a),
         )
         store._persisted_routing_generation = store._routing_generation + 1
         store._save_entry(entry.session_key)
         assert calls == []  # the idempotent write was skipped
-        store._db.close()
+        store.close_all_db_handles()
 
         restarted = _make_store(tmp_path, monkeypatch)
         rebound = restarted.get_or_create_session(_source())
         assert rebound.session_id == entry.session_id
-        restarted._db.close()
+        restarted.close_all_db_handles()
 
     def test_upsert_proceeds_at_current_generation(self, tmp_path, monkeypatch):
         store = _make_store(tmp_path, monkeypatch)
@@ -934,8 +922,8 @@ class TestGenerationOrdering:
 
         calls = []
         monkeypatch.setattr(
-            store._db,
-            "save_gateway_routing_entry",
+            store._routing_persistence.routing,
+            "upsert_routing_entry",
             lambda key, entry_json, **k: calls.append((key, entry_json, k)),
         )
 
@@ -945,8 +933,8 @@ class TestGenerationOrdering:
         key, entry_json, kwargs = calls[0]
         assert key == entry.session_key
         assert json.loads(entry_json)["session_id"] == entry.session_id
-        assert kwargs["scope"] == store._routing_scope()
-        store._db.close()
+        assert kwargs["routing_scope"] == store._routing_scope()
+        store.close_all_db_handles()
 
     def test_missing_key_is_a_noop(self, tmp_path, monkeypatch):
         store = _make_store(tmp_path, monkeypatch)
@@ -954,15 +942,15 @@ class TestGenerationOrdering:
 
         calls = []
         monkeypatch.setattr(
-            store._db,
-            "save_gateway_routing_entry",
+            store._routing_persistence.routing,
+            "upsert_routing_entry",
             lambda *a, **k: calls.append(a),
         )
 
         store._save_entry("agent:main:local:nope")
 
         assert calls == []
-        store._db.close()
+        store.close_all_db_handles()
 
 
 class _GatedSaveLock:
@@ -1023,7 +1011,7 @@ class TestDelayedWriteOrdering:
         assert not older.is_alive()
 
         assert _routing_row(store, entry.session_key)["last_prompt_tokens"] == 2
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_delayed_full_rewrite_folds_in_newer_fast_save(
         self, tmp_path, monkeypatch
@@ -1049,7 +1037,7 @@ class TestDelayedWriteOrdering:
         sessions_json = tmp_path / "sessions" / "sessions.json"
         mirror = json.loads(sessions_json.read_text(encoding="utf-8"))
         assert mirror[entry.session_key]["last_prompt_tokens"] == 7
-        store._db.close()
+        store.close_all_db_handles()
 
     def test_delayed_fast_save_skips_after_newer_full_rewrite(
         self, tmp_path, monkeypatch
@@ -1063,14 +1051,14 @@ class TestDelayedWriteOrdering:
         entry = store.get_or_create_session(_source())
 
         upserts = []
-        real_saver = store._db.save_gateway_routing_entry
+        real_saver = store._routing_persistence.routing.upsert_routing_entry
 
         def counting_saver(session_key, entry_json, **kwargs):
             upserts.append(session_key)
             real_saver(session_key, entry_json, **kwargs)
 
         monkeypatch.setattr(
-            store._db, "save_gateway_routing_entry", counting_saver
+            store._routing_persistence.routing, "upsert_routing_entry", counting_saver
         )
         gate = _GatedSaveLock(store._save_lock)
         store._save_lock = gate
@@ -1094,7 +1082,7 @@ class TestDelayedWriteOrdering:
 
         assert upserts == []  # the delayed UPSERT was skipped
         assert _routing_row(store, entry.session_key)["last_prompt_tokens"] == 2
-        store._db.close()
+        store.close_all_db_handles()
 
 
     def test_prune_preserves_older_parked_point_save(
@@ -1126,10 +1114,10 @@ class TestDelayedWriteOrdering:
             older.join(timeout=5)
         assert not older.is_alive()
 
-        rows = store._db.load_gateway_routing_entries(scope=store._routing_scope())
+        rows = store._routing_persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
         assert stale.session_key not in rows
         assert json.loads(rows[fresh.session_key])["last_prompt_tokens"] == 17
-        store._db.close()
+        store.close_all_db_handles()
 
 
 def test_newer_point_write_does_not_suppress_older_full_deletion(
@@ -1179,10 +1167,10 @@ def test_newer_point_write_does_not_suppress_older_full_deletion(
         reason="older_full_delete",
     )
 
-    rows = store._db.load_gateway_routing_entries(scope=store._routing_scope())
+    rows = store._routing_persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
     assert first.session_key not in rows
     assert json.loads(rows[second.session_key])["last_prompt_tokens"] == 42
-    store._db.close()
+    store.close_all_db_handles()
 
 
 def test_exact_delete_tombstone_blocks_older_full_snapshot(tmp_path, monkeypatch):
@@ -1208,10 +1196,10 @@ def test_exact_delete_tombstone_blocks_older_full_snapshot(tmp_path, monkeypatch
         reason="delayed_older_full",
     )
 
-    rows = store._db.load_gateway_routing_entries(scope=store._routing_scope())
+    rows = store._routing_persistence.routing.load_routing_entries(routing_scope=store._routing_scope())
     assert stale.session_key not in rows
     assert fresh.session_key in rows
-    store._db.close()
+    store.close_all_db_handles()
 
 
 def test_delayed_exact_delete_does_not_erase_newer_recreation(tmp_path, monkeypatch):
@@ -1241,4 +1229,4 @@ def test_delayed_exact_delete_does_not_erase_newer_recreation(tmp_path, monkeypa
 
     durable = _routing_row(store, original.session_key)
     assert durable["last_prompt_tokens"] == 77
-    store._db.close()
+    store.close_all_db_handles()
