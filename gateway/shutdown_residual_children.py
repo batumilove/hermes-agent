@@ -66,7 +66,7 @@ def _registry_registered_pids() -> Optional[set]:
     subprocesses: it only reads the in-memory session table.
     """
     try:  # guarded local import — never at module import time
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
     except Exception:
         logger.debug("Residual process registry lookup failed", exc_info=True)
         return None

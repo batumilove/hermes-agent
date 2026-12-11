@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
-from tools.environments.registry import (
+from terminal_backends.registry import (
     get_environment_backend,
     register_environment_backend,
     unregister_environment_backend,

@@ -188,7 +188,7 @@ class TestWebExtractCacheAttribution:
 
         urls = ["https://example.com/failed", "https://example.com/old"]
         with patch("tools.web_result_cache.extract_cache_put") as cache_put, \
-             patch("tools.url_safety.async_is_safe_url", new=AsyncMock(return_value=True)), \
+             patch("utils.url_safety.async_is_safe_url", new=AsyncMock(return_value=True)), \
              patch("tools.website_policy.check_website_access", return_value=None):
             asyncio.run(wte._dispatch_extract(_RedirectProvider(), urls, None))
 
@@ -296,7 +296,7 @@ class TestWebSearchTavily:
         with patch("tools.web_tools._get_backend", return_value="tavily"), \
              patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}), \
              patch("plugins.web.tavily.provider.httpx.post", return_value=mock_response), \
-             patch("tools.interrupt.is_interrupted", return_value=False):
+             patch("tools.context.is_interrupted", return_value=False):
             from tools.web_tools import web_search_tool
             result = json.loads(web_search_tool("test query", limit=3))
             assert result["success"] is True
@@ -311,7 +311,7 @@ class TestWebSearchTavily:
 
         with patch("tools.web_tools._get_backend", return_value="tavily"), \
              patch("plugins.web.tavily.provider.httpx.post", return_value=mock_response) as mock_post, \
-             patch("tools.interrupt.is_interrupted", return_value=False):
+             patch("tools.context.is_interrupted", return_value=False):
             os.environ.pop("TAVILY_API_KEY", None)
             from tools.web_tools import web_search_tool
             result = json.loads(web_search_tool("test query"))

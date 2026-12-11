@@ -2,9 +2,6 @@
 import json
 import sqlite3
 from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_dispatch as kbd, kanban_db_workspace as kbw
-from tests.hermes_cli import test_kanban_db as _kanban_db_tests
-
-kanban_home = _kanban_db_tests.kanban_home
 
 def _row(conn, task_id: str) -> dict:
     r = conn.execute(

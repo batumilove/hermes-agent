@@ -9,7 +9,7 @@ import pytest
 
 from plugins.platforms.buzz import attachments as buzz_attachments
 
-from tests.gateway.test_buzz_adapter import _make_adapter, _buzz_mod
+from tests.gateway.buzz_adapter.fixtures import _make_adapter, _buzz_mod
 
 @pytest.mark.parametrize('value', ['https://test.relay:0', 'wss://test.relay:0', 'test.relay:0'])
 def test_configured_zero_port_is_not_an_origin(value):
@@ -181,7 +181,7 @@ async def test_optional_third_party_host_never_receives_credentials(monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize('status', [200, 401])
 async def test_handler_private_imeta_native_delivery_and_failure_note(monkeypatch, status):
-    from tests.gateway.test_buzz_adapter import CachedMedia, OTHER_PUBKEY, CHANNEL, _event
+    from tests.gateway.buzz_adapter.fixtures import CachedMedia, OTHER_PUBKEY, CHANNEL, _event
     adapter = _make_adapter()
     adapter._private_key = '0' * 63 + '1'
     adapter._user_names[OTHER_PUBKEY] = 'Other'

@@ -239,6 +239,7 @@ class TestRetainedAuxiliaryCredentials:
                 stale_fb,
                 "Hermes-4-405B",
                 "nous",
+                classify_as="nous",
                 task="compression",
                 messages=[{"role": "user", "content": "summarize"}],
                 temperature=None,

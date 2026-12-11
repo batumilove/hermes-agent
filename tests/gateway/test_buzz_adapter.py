@@ -10,135 +10,37 @@ from types import SimpleNamespace
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
-from gateway.config import Platform
-from gateway.platforms.base import MessageEvent, MessageType
-from gateway.session import SessionSource, build_session_key
-from tests.gateway._plugin_adapter_loader import load_plugin_adapter
-
-# Load plugins/platforms/buzz/adapter.py under a unique module name
-# (plugin_adapter_buzz) so it cannot collide with other plugin adapters
-# loaded by sibling tests in the same process.
-_buzz_mod = load_plugin_adapter("buzz")
-
-CachedMedia = _buzz_mod.CachedMedia
-BuzzAdapter = _buzz_mod.BuzzAdapter
-hex_to_npub = _buzz_mod.hex_to_npub
-npub_to_hex = _buzz_mod.npub_to_hex
-_normalize_user_ref = _buzz_mod._normalize_user_ref
-_cli_error_message = _buzz_mod._cli_error_message
-_MAX_CLI_MESSAGE_CHARS = _buzz_mod._MAX_CLI_MESSAGE_CHARS
-_resolve_private_key = _buzz_mod._resolve_private_key
-_resolve_auth_tag = _buzz_mod._resolve_auth_tag
-_event_reply_parent_id = _buzz_mod._event_reply_parent_id
-check_requirements = _buzz_mod.check_requirements
-validate_config = _buzz_mod.validate_config
-register = _buzz_mod.register
-_env_enablement = _buzz_mod._env_enablement
-_standalone_send = _buzz_mod._standalone_send
-_parse_target_ref = getattr(_buzz_mod, "_parse_target_ref", None)
-
-# Real key pair (Chip's public identity — public information, not a secret)
-SELF_PUBKEY = "9fd5c7ba6d3ef224da78f541e0fcb9c50f72cc63edb19aae76ac6a0474dfa860"
-SELF_NPUB = "npub1nl2u0wnd8mezfknc74q7pl9ec58h9nrrakce4tnk434qgaxl4psqe5twr6"
-OTHER_PUBKEY = "a" * 64
-AGENT_PUBKEY = "b" * 64
-CHANNEL = "ccc2bc1a-7a82-5a8f-8c4e-57a070cbe7cd"
-# Real DM conversation as materialized by a hosted relay: `dms list` returns
-# [] for it (#68871) while `channels list` shows it as name "DM", empty
-# description, indistinguishable from a channel except via message p-tags.
-DM_CHANNEL = "6468cc16-a114-4f23-8b8c-02c1655cbf6b"
-
-_ENV_VARS = (
-    "BUZZ_RELAY_URL",
-    "BUZZ_PRIVATE_KEY",
-    "BUZZ_CHANNELS",
-    "BUZZ_HOME_CHANNEL",
-    "BUZZ_ALLOWED_USERS",
-    "BUZZ_REACTION_ONLY_USERS",
-    "BUZZ_ALLOW_ALL_USERS",
-    "BUZZ_POLL_INTERVAL",
-    "BUZZ_AUTH_TAG",
-    "BUZZ_CLI_PATH",
-    "BUZZ_CREDENTIALS_FILE",
-    "BUZZ_AUTH_TAG",
+from gateway.platforms.base import MessageType
+from tests.gateway.buzz_adapter.fixtures import (
+    _buzz_mod,
+    CachedMedia,
+    BuzzAdapter,
+    hex_to_npub,
+    npub_to_hex,
+    _cli_error_message,
+    _MAX_CLI_MESSAGE_CHARS,
+    _resolve_private_key,
+    _resolve_auth_tag,
+    _event_reply_parent_id,
+    check_requirements,
+    validate_config,
+    register,
+    _env_enablement,
+    _standalone_send,
+    _parse_target_ref,
+    SELF_PUBKEY,
+    SELF_NPUB,
+    OTHER_PUBKEY,
+    AGENT_PUBKEY,
+    CHANNEL,
+    DM_CHANNEL,
+    _clean_env,
+    _event,
+    _make_adapter,
+    _ScriptedCli,
+    _tagged_event,
 )
 
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch, tmp_path):
-    """Keep tests hermetic: no ambient Buzz env vars or real credentials."""
-    for var in _ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(_buzz_mod, "_DEFAULT_CREDENTIALS_DIR", tmp_path / "no-creds")
-    yield
-
-def _event(event_id, pubkey=OTHER_PUBKEY, content="hello", created_at=1000, kind=9):
-    return {
-        "id": event_id,
-        "pubkey": pubkey,
-        "content": content,
-        "created_at": created_at,
-        "kind": kind,
-        "tags": [["h", CHANNEL]],
-    }
-
-def _make_adapter(extra=None):
-    from gateway.config import PlatformConfig
-
-    cfg = PlatformConfig(enabled=True, extra={"relay_url": "https://test.relay", **(extra or {})})
-    adapter = BuzzAdapter(cfg)
-    adapter._self_pubkey = SELF_PUBKEY
-    adapter._self_npub = SELF_NPUB
-    adapter._display_name = "Chip"
-    adapter._private_key = "nsec1test"
-    # GatewayRunner installs this callback before intake starts. Attachment
-    # tests are authorized by default and override the callback at the boundary.
-    adapter.set_authorization_check(lambda *_args: True)
-    return adapter
-
-class _ScriptedCli:
-    """Fake ``_run_cli`` that routes on the buzz subcommand and records calls."""
-
-    def __init__(self):
-        self.responses = {}  # (group, cmd) -> list of (code, stdout, stderr)
-        self.calls = []
-
-    def script(self, group, cmd, payload, code=0, stderr=""):
-        stdout = payload if isinstance(payload, str) else json.dumps(payload)
-        self.responses.setdefault((group, cmd), []).append((code, stdout, stderr))
-
-    async def __call__(self, args, *, input_text=None):
-        self.calls.append((list(args), input_text))
-        queue = self.responses.get((args[0], args[1]), [])
-        if len(queue) > 1:
-            return queue.pop(0)
-        if queue:
-            return queue[0]
-        return 0, "[]", ""
-
-
-async def _hold_typing(_chat_id, interval=2.0, metadata=None, stop_event=None):
-    if stop_event is not None:
-        await stop_event.wait()
-    else:
-        await asyncio.Event().wait()
-
-
-def _message_event():
-    return MessageEvent(
-        text="send the artifact",
-        message_type=MessageType.TEXT,
-        source=SessionSource(platform=Platform("buzz"), chat_id=CHANNEL, chat_type="dm"),
-        message_id="incoming-1",
-    )
-
-
-def _safe_media_file(tmp_path, monkeypatch, name, payload=b"payload"):
-    root = tmp_path / "media-cache"
-    path = root / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
-    monkeypatch.setattr("gateway.platforms.base.MEDIA_DELIVERY_SAFE_ROOTS", (root,))
-    return path.resolve()
 
 
 # ── bech32 / identity helpers ─────────────────────────────────────────────
@@ -178,6 +80,486 @@ class TestBuzzAdapterInit:
             {"id": DM_CHANNEL, "name": "DM", "type": "dm"},
         ]
 
+# ── Multiplex secondary-profile scope (#98738) ─────────────────────────────
+
+@pytest.fixture
+def multiplex_scope():
+    """Install multiplex + a secondary-profile secret scope; restore after."""
+
+    tokens = []
+
+    def install(scope=None):
+        from agent.secret_scope import set_multiplex_active, set_secret_scope
+
+        set_multiplex_active(True)
+        tokens.append(set_secret_scope(scope or {}))
+        return tokens[-1]
+
+    yield install
+
+    from agent.secret_scope import reset_secret_scope, set_multiplex_active
+
+    for token in reversed(tokens):
+        reset_secret_scope(token)
+    set_multiplex_active(False)
+
+@pytest.fixture
+def default_profile_env(monkeypatch):
+    """The default profile's YAML-to-env bridge output in os.environ."""
+    monkeypatch.setenv("BUZZ_RELAY_URL", "https://default.relay")
+    monkeypatch.setenv("BUZZ_CHANNELS", "chan-a,chan-b,chan-c")
+    monkeypatch.setenv("BUZZ_HOME_CHANNEL", "chan-a")
+    monkeypatch.setenv("BUZZ_POLL_INTERVAL", "9")
+    monkeypatch.setenv("BUZZ_CLI_PATH", "/default/bin/buzz")
+    monkeypatch.setenv("BUZZ_TRANSPORT", "poll")
+    monkeypatch.setenv("BUZZ_ALLOWED_USERS", "default-user-npub")
+    monkeypatch.setenv("BUZZ_CREDENTIALS_FILE", "/default/creds.json")
+    monkeypatch.setenv("BUZZ_PRIVATE_KEY", "nsec1default")
+    monkeypatch.setenv("BUZZ_AUTH_TAG", '["auth","default-profile-tag","","x"]')
+
+class TestMultiplexProfileScope:
+
+    def test_secondary_extra_wins_over_default_profile_env(
+        self, multiplex_scope, default_profile_env, tmp_path
+    ):
+        """The secondary profile's PlatformConfig is authoritative (#98738)."""
+        from gateway.config import PlatformConfig
+
+        cli = tmp_path / "buzz"
+        cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        multiplex_scope()
+        cfg = PlatformConfig(
+            enabled=True,
+            extra={
+                "relay_url": "https://profile.relay",
+                "channels": ["pchan"],
+                "home_channel": "pchan",
+                "poll_interval": 2,
+                "cli_path": str(cli),
+                "transport": "websocket",
+                "allowed_users": [SELF_NPUB],
+            },
+        )
+        adapter = BuzzAdapter(cfg)
+        assert adapter.relay_url == "https://profile.relay"
+        assert adapter.channels == ["pchan"]
+        assert adapter.home_channel == "pchan"
+        assert adapter.poll_interval == 2.0
+        assert adapter.cli_path == str(cli)
+        assert adapter.transport == "websocket"
+        assert adapter._allowed_pubkeys == {SELF_PUBKEY}
+
+    def test_secondary_missing_keys_fail_closed(
+        self, multiplex_scope, default_profile_env
+    ):
+        """Keys absent from the profile's config must NOT borrow the default
+        profile's bridged env values — that would connect this adapter to the
+        default profile's relay and watch its channels."""
+        from gateway.config import PlatformConfig
+
+        multiplex_scope()
+        adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={}))
+        assert adapter.relay_url == ""
+        assert adapter.channels == []
+        assert adapter.home_channel == ""
+        assert adapter.poll_interval == _buzz_mod._DEFAULT_POLL_INTERVAL
+        assert adapter.transport == "auto"
+        assert adapter._allowed_pubkeys == set()
+
+    def test_secondary_credentials_file_not_borrowed(
+        self, multiplex_scope, default_profile_env, tmp_path, monkeypatch
+    ):
+        """BUZZ_CREDENTIALS_FILE in env points at the DEFAULT profile's key
+        file; the scoped adapter must not read the default identity's key."""
+        default_creds = tmp_path / "default-creds.json"
+        default_creds.write_text(
+            json.dumps({"nsec": "nsec1default-identity"}), encoding="utf-8"
+        )
+        monkeypatch.setenv("BUZZ_CREDENTIALS_FILE", str(default_creds))
+        multiplex_scope()
+        # Scope has no key: the profile is unconfigured and must fail closed
+        # to "" rather than resolving the default profile's credentials.
+        assert _buzz_mod._resolve_private_key({}) == ""
+
+    def test_default_profile_unscoped_keeps_env_precedence(
+        self, monkeypatch, default_profile_env
+    ):
+        """Multiplex ON but no scope (the DEFAULT profile constructs
+        unscoped): env is its own bridge output and still wins."""
+        from agent.secret_scope import set_multiplex_active
+        from gateway.config import PlatformConfig
+
+        set_multiplex_active(True)
+        try:
+            adapter = BuzzAdapter(
+                PlatformConfig(enabled=True, extra={"relay_url": "https://cfg.relay"})
+            )
+        finally:
+            set_multiplex_active(False)
+        assert adapter.relay_url == "https://default.relay"
+
+    def test_check_requirements_scoped_reads_profile_config(
+        self, multiplex_scope, default_profile_env, tmp_path
+    ):
+        """The gate must consult the profile's own config.yaml + secret scope,
+        not the default profile's env values."""
+        import hermes_yaml as yaml
+        from hermes_constants import (
+            reset_hermes_home_override,
+            set_hermes_home_override,
+        )
+
+        creds = tmp_path / "creds.json"
+        creds.write_text(json.dumps({"nsec": "nsec1profile"}), encoding="utf-8")
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "gateway": {
+                        "platforms": {
+                            "buzz": {
+                                "enabled": True,
+                                "extra": {
+                                    "relay_url": "https://profile.relay",
+                                    "credentials_file": str(creds),
+                                },
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        multiplex_scope()
+        token = set_hermes_home_override(str(tmp_path))
+        try:
+            # The default profile's env relay+key must NOT pass the gate on
+            # their own for a profile without a buzz config...
+            assert check_requirements() is True  # profile config passes
+        finally:
+            reset_hermes_home_override(token)
+
+        # A profile whose config.yaml has no buzz entry fails closed even
+        # though the default profile's env values are present.
+        empty_home = tmp_path / "empty-profile"
+        empty_home.mkdir()
+        multiplex_scope()
+        token = set_hermes_home_override(str(empty_home))
+        try:
+            assert check_requirements() is False
+        finally:
+            reset_hermes_home_override(token)
+
+    def test_check_requirements_scoped_reads_toplevel_platforms_buzz(
+        self, multiplex_scope, default_profile_env, tmp_path
+    ):
+        """Loader parity (#125985): the documented top-level platforms.buzz shape passes the
+        scoped gate, and an unconfigured sibling profile still fails closed (A→B→A)."""
+        import hermes_yaml as yaml
+        from hermes_constants import (
+            reset_hermes_home_override,
+            set_hermes_home_override,
+        )
+
+        home_a = tmp_path / "s6probe-a"
+        home_a.mkdir()
+        creds = home_a / "creds.json"
+        creds.write_text(json.dumps({"nsec": "nsec1profile"}), encoding="utf-8")
+        (home_a / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "platforms": {
+                        "buzz": {
+                            "enabled": True,
+                            "extra": {
+                                "relay_url": "https://profile.relay",
+                                "credentials_file": str(creds),
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        home_b = tmp_path / "s6probe-b"
+        home_b.mkdir()
+
+        for home, expected in ((home_a, True), (home_b, False), (home_a, True)):
+            multiplex_scope()
+            token = set_hermes_home_override(str(home))
+            try:
+                assert check_requirements() is expected
+            finally:
+                reset_hermes_home_override(token)
+
+    def test_env_enablement_scoped_returns_none(self, multiplex_scope, default_profile_env):
+        """Scoped env enablement must not fabricate Buzz for a profile from
+        the default profile's env values."""
+        multiplex_scope()
+        assert _env_enablement() is None
+
+    def test_apply_yaml_config_scoped_skips_env_bridge(
+        self, multiplex_scope, default_profile_env, monkeypatch
+    ):
+        """A secondary profile's YAML values must not be pinned into the
+        process env for every other profile (first-writer-wins)."""
+        for var in ("BUZZ_RELAY_URL", "BUZZ_HOME_CHANNEL", "BUZZ_CHANNELS"):
+            monkeypatch.delenv(var, raising=False)
+        multiplex_scope()
+        _buzz_mod._apply_yaml_config(
+            {},
+            {"extra": {"relay_url": "https://profile.relay", "home_channel": "pchan"}},
+        )
+        import os as _os
+
+        assert "BUZZ_RELAY_URL" not in _os.environ
+        assert "BUZZ_HOME_CHANNEL" not in _os.environ
+        assert "BUZZ_CHANNELS" not in _os.environ
+
+    def test_standalone_send_scoped_uses_profile_extra(
+        self, multiplex_scope, default_profile_env, monkeypatch, tmp_path
+    ):
+        multiplex_scope()
+        from gateway.config import PlatformConfig
+
+        cli = tmp_path / "buzz"
+        cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        calls = {}
+
+        async def fake_exec(cli_path, args, *, relay_url, private_key, auth_tag="", input_text=None, timeout=None):
+            calls["relay"] = relay_url
+            return 0, '{"accepted": true, "event_id": "e1"}', ""
+
+        monkeypatch.setattr(_buzz_mod, "_exec_buzz", fake_exec)
+        monkeypatch.setattr(
+            _buzz_mod, "_resolve_private_key", lambda extra=None: "nsec1profile"
+        )
+        result = asyncio.run(
+            _standalone_send(
+                PlatformConfig(
+                    enabled=True,
+                    extra={"relay_url": "https://profile.relay", "cli_path": str(cli)},
+                ),
+                "chan-x",
+                "hello",
+            )
+        )
+        assert result.get("success") is True
+        assert calls["relay"] == "https://profile.relay"
+
+    def test_secondary_partial_extra_fills_missing_keys_from_defaults(
+        self, multiplex_scope, default_profile_env
+    ):
+        """Partial config: configured keys win, unconfigured keys fall back to
+        their own defaults — never to the default profile's env values."""
+        from gateway.config import PlatformConfig
+
+        multiplex_scope()
+        adapter = BuzzAdapter(
+            PlatformConfig(enabled=True, extra={"relay_url": "https://profile.relay"})
+        )
+        assert adapter.relay_url == "https://profile.relay"
+        assert adapter.channels == []
+        assert adapter.home_channel == ""
+        assert adapter.poll_interval == _buzz_mod._DEFAULT_POLL_INTERVAL
+        assert adapter.transport == "auto"
+        assert adapter._allowed_pubkeys == set()
+
+    def test_ws_auth_tag_not_borrowed_from_default_profile_env(
+        self, multiplex_scope, default_profile_env
+    ):
+        """BUZZ_AUTH_TAG is per-identity NIP-OA owner attestation: a scoped
+        secondary profile without one must not sign its NIP-42 auth event
+        with the default profile's tag from os.environ (#98738)."""
+        import asyncio as _asyncio
+
+        multiplex_scope()
+        adapter = BuzzAdapter.__new__(BuzzAdapter)
+        adapter._private_key = "00" * 31 + "03"
+        adapter._websocket_url = lambda: "wss://relay.example"
+
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def recv(self):
+                if self.sent:
+                    return json.dumps(["OK", self.sent[0][1]["id"], True, "ok"])
+                return json.dumps(["AUTH", "challenge-1"])
+
+            async def send(self, raw):
+                self.sent.append(json.loads(raw))
+
+        ws = _FakeWS()
+        _asyncio.run(adapter._authenticate_websocket(ws))
+        tags = [t for t in ws.sent[0][1]["tags"] if t and t[0] == "auth"]
+        assert tags == []
+
+    def test_ws_auth_tag_scoped_profile_uses_its_own_tag(
+        self, multiplex_scope
+    ):
+        """Positive control: a tag present in the profile's own secret scope
+        IS attached to the NIP-42 auth event."""
+        import asyncio as _asyncio
+
+        profile_tag = json.dumps(["auth", "p" * 64, "", "q" * 128])
+        multiplex_scope({"BUZZ_AUTH_TAG": profile_tag})
+        adapter = BuzzAdapter.__new__(BuzzAdapter)
+        adapter._private_key = "00" * 31 + "03"
+        adapter._websocket_url = lambda: "wss://relay.example"
+
+        class _FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            async def recv(self):
+                if self.sent:
+                    return json.dumps(["OK", self.sent[0][1]["id"], True, "ok"])
+                return json.dumps(["AUTH", "challenge-1"])
+
+            async def send(self, raw):
+                self.sent.append(json.loads(raw))
+
+        ws = _FakeWS()
+        _asyncio.run(adapter._authenticate_websocket(ws))
+        tags = [t for t in ws.sent[0][1]["tags"] if t and t[0] == "auth"]
+        assert tags == [json.loads(profile_tag)]
+
+    def test_ws_auth_tag_unscoped_default_profile_keeps_env(
+        self, default_profile_env
+    ):
+        """The default profile constructs unscoped even under multiplex, so
+        its env-provided auth tag still applies (legacy behavior kept)."""
+        import asyncio as _asyncio
+
+        from agent.secret_scope import set_multiplex_active
+
+        set_multiplex_active(True)
+        try:
+            adapter = BuzzAdapter.__new__(BuzzAdapter)
+            adapter._private_key = "00" * 31 + "03"
+            adapter._websocket_url = lambda: "wss://relay.example"
+
+            class _FakeWS:
+                def __init__(self):
+                    self.sent = []
+
+                async def recv(self):
+                    if self.sent:
+                        return json.dumps(["OK", self.sent[0][1]["id"], True, "ok"])
+                    return json.dumps(["AUTH", "challenge-1"])
+
+                async def send(self, raw):
+                    self.sent.append(json.loads(raw))
+
+            ws = _FakeWS()
+            _asyncio.run(adapter._authenticate_websocket(ws))
+        finally:
+            set_multiplex_active(False)
+        tags = [t for t in ws.sent[0][1]["tags"] if t and t[0] == "auth"]
+        assert tags == [["auth", "default-profile-tag", "", "x"]]
+
+    def test_validate_config_scoped_extra_is_authoritative(
+        self, multiplex_scope, default_profile_env, tmp_path
+    ):
+        """Scoped validation reads the profile's extra, not the default
+        profile's env relay/key: unconfigured fails closed, configured
+        passes via its own credentials file."""
+        creds = tmp_path / "creds.json"
+        creds.write_text(json.dumps({"nsec": "nsec1profile"}), encoding="utf-8")
+        from gateway.config import PlatformConfig
+
+        multiplex_scope()
+        assert validate_config(PlatformConfig(enabled=True, extra={})) is False
+        assert (
+            validate_config(
+                PlatformConfig(
+                    enabled=True,
+                    extra={
+                        "relay_url": "https://profile.relay",
+                        "credentials_file": str(creds),
+                    },
+                )
+            )
+            is True
+        )
+
+    def test_validate_config_unscoped_keeps_env_precedence(
+        self, default_profile_env
+    ):
+        """Single-profile/unscoped: env relay + env key still validate even
+        with an empty extra mapping."""
+        from gateway.config import PlatformConfig
+
+        assert validate_config(PlatformConfig(enabled=True, extra={})) is True
+
+    def test_standalone_send_scoped_target_falls_back_to_profile_home(
+        self, multiplex_scope, default_profile_env, monkeypatch, tmp_path
+    ):
+        """With no explicit chat_id, the scoped standalone send targets the
+        profile's own home_channel — never the default profile's env one."""
+        multiplex_scope()
+        from gateway.config import PlatformConfig
+
+        cli = tmp_path / "buzz"
+        cli.write_text("#!/bin/sh\n", encoding="utf-8")
+        calls = {}
+
+        async def fake_exec(cli_path, args, *, relay_url, private_key, auth_tag="", input_text=None, timeout=None):
+            calls["args"] = args
+            return 0, '{"accepted": true, "event_id": "e1"}', ""
+
+        monkeypatch.setattr(_buzz_mod, "_exec_buzz", fake_exec)
+        monkeypatch.setattr(
+            _buzz_mod, "_resolve_private_key", lambda extra=None: "nsec1profile"
+        )
+        result = asyncio.run(
+            _standalone_send(
+                PlatformConfig(
+                    enabled=True,
+                    extra={
+                        "relay_url": "https://profile.relay",
+                        "cli_path": str(cli),
+                        "home_channel": "pchan",
+                    },
+                ),
+                "",
+                "hello",
+            )
+        )
+        assert result.get("success") is True
+        assert calls["args"][calls["args"].index("--channel") + 1] == "pchan"
+
+    def test_standalone_send_scoped_without_target_fails_closed(
+        self, multiplex_scope, default_profile_env, monkeypatch, tmp_path
+    ):
+        """No chat_id and no profile home_channel: the error is returned —
+        the default profile's env BUZZ_HOME_CHANNEL must not be borrowed."""
+        multiplex_scope()
+        from gateway.config import PlatformConfig
+
+        cli = tmp_path / "buzz"
+        cli.write_text("#!/bin/sh\n", encoding="utf-8")
+
+        async def fake_exec(cli_path, args, *, relay_url, private_key, auth_tag="", input_text=None, timeout=None):
+            raise AssertionError("CLI must not run without a resolved target")
+
+        monkeypatch.setattr(_buzz_mod, "_exec_buzz", fake_exec)
+        monkeypatch.setattr(
+            _buzz_mod, "_resolve_private_key", lambda extra=None: "nsec1profile"
+        )
+        result = asyncio.run(
+            _standalone_send(
+                PlatformConfig(
+                    enabled=True,
+                    extra={"relay_url": "https://profile.relay", "cli_path": str(cli)},
+                ),
+                "",
+                "hello",
+            )
+        )
+        assert result.get("error")
+        assert "success" not in result
 
 # ── CLI error contract ────────────────────────────────────────────────────
 
@@ -1196,26 +1578,6 @@ class TestMentionGating:
 # agent's own message must dispatch even when the text has no @name — Buzz
 # Desktop's natural reply affordance for /approve never types a mention.
 
-def _tagged_event(event_id, channel, *, content, pubkey=OTHER_PUBKEY,
-                  created_at=1000, kind=9, p=None, reply_to=None, root=None):
-    """Event with the tag shapes observed on a live relay (h/p/e tags)."""
-    tags = [["h", channel]]
-    # NIP-10 order as Desktop emits: root first, then reply (when both set).
-    if root:
-        tags.append(["e", root, "", "root"])
-    if reply_to:
-        tags.append(["e", reply_to, "", "reply"])
-    if p:
-        tags.append(["p", p])
-    return {
-        "id": event_id,
-        "pubkey": pubkey,
-        "content": content,
-        "created_at": created_at,
-        "kind": kind,
-        "tags": tags,
-    }
-
 class TestNip10ThreadReplyMentionGate:
     """require_mention + NIP-10 reply-to-own-message (#75826)."""
 
@@ -1429,210 +1791,6 @@ class TestNip10ThreadReplyMentionGate:
 # p-tagged to our own pubkey WITHOUT the text mentioning us, while channel
 # messages only ever p-tag us when the text visibly @mentions us.
 
-class TestDmClassification:
-
-    @pytest.fixture
-    def adapter(self):
-        a = _make_adapter()
-        a._dispatched = []
-
-        async def capture(**kwargs):
-            a._dispatched.append(kwargs)
-
-        a._dispatch_message = capture
-        a._message_handler = AsyncMock()
-        # Metadata exactly as `channels list` returns it on the hosted relay.
-        a._channel_meta = {
-            DM_CHANNEL: {"channel_id": DM_CHANNEL, "name": "DM", "description": ""},
-            CHANNEL: {
-                "channel_id": CHANNEL,
-                "name": "general",
-                "description": "General conversation and community updates.",
-            },
-        }
-        a._channel_names = {DM_CHANNEL: "DM", CHANNEL: "general"}
-        # Both leaked in as group — the bug under test.
-        a._channel_state[DM_CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
-        a._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
-        return a
-
-    async def _poll_with(self, adapter, channel, *events):
-        cli = _ScriptedCli()
-        cli.script("messages", "get", list(events))
-        adapter._run_cli = cli
-        await adapter._poll_channel(channel)
-
-    @pytest.mark.asyncio
-    async def test_unmentioned_ptagged_dm_latches_and_dispatches(self, adapter):
-        """The reported bug: a DM without an @mention must dispatch."""
-        await self._poll_with(
-            adapter, DM_CHANNEL,
-            _tagged_event("e1", DM_CHANNEL, content="here's a test message", p=SELF_PUBKEY),
-        )
-        assert adapter._channel_state[DM_CHANNEL]["chat_type"] == "dm"
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-        assert adapter._dispatched[0]["chat_type"] == "dm"
-
-    @pytest.mark.asyncio
-    async def test_allowlisted_sender_in_dm_metadata_dispatches_without_ptag(self, adapter):
-        """Private-mode DMs remain usable when a relay omits recipient p-tags."""
-        adapter._allowed_pubkeys = {OTHER_PUBKEY}
-        await self._poll_with(
-            adapter,
-            DM_CHANNEL,
-            _tagged_event("e1", DM_CHANNEL, content="hi"),
-        )
-        assert adapter._channel_state[DM_CHANNEL]["chat_type"] == "dm"
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-        assert adapter._dispatched[0]["chat_type"] == "dm"
-
-    @pytest.mark.asyncio
-    async def test_unlisted_sender_without_ptag_stays_mention_gated(self, adapter):
-        """DM-shaped metadata alone must not bypass private access control."""
-        adapter._allowed_pubkeys = {"b" * 64}
-        await self._poll_with(
-            adapter,
-            DM_CHANNEL,
-            _tagged_event("e1", DM_CHANNEL, content="hi"),
-        )
-        assert adapter._channel_state[DM_CHANNEL]["chat_type"] == "group"
-        assert adapter._dispatched == []
-
-    @pytest.mark.asyncio
-    async def test_allow_all_mode_without_ptag_stays_mention_gated(self, adapter):
-        """P-tag-less metadata fallback is restricted to private allow-list mode."""
-        adapter._allowed_pubkeys = set()
-        await self._poll_with(
-            adapter,
-            DM_CHANNEL,
-            _tagged_event("e1", DM_CHANNEL, content="hi"),
-        )
-        assert adapter._channel_state[DM_CHANNEL]["chat_type"] == "group"
-        assert adapter._dispatched == []
-
-    @pytest.mark.asyncio
-    async def test_allowlisted_sender_in_real_channel_stays_mention_gated(self, adapter):
-        """An allow-listed sender cannot turn channel metadata into a DM."""
-        adapter._allowed_pubkeys = {OTHER_PUBKEY}
-        await self._poll_with(
-            adapter,
-            CHANNEL,
-            _tagged_event("e1", CHANNEL, content="hi"),
-        )
-        assert adapter._channel_state[CHANNEL]["chat_type"] == "group"
-        assert adapter._dispatched == []
-
-
-    @pytest.mark.asyncio
-    async def test_general_reply_ptagging_self_stays_channel(self, adapter):
-        """A #general reply to us p-tags our pubkey (observed live) — that
-        must NOT reclassify the channel; mention gating still applies."""
-        await self._poll_with(
-            adapter, CHANNEL,
-            _tagged_event("e1", CHANNEL, content="@chip what's up?",
-                          p=SELF_PUBKEY, reply_to="root-event"),
-        )
-        assert adapter._channel_state[CHANNEL]["chat_type"] == "group"
-        # It carried a mention, so it dispatches — but as a group message.
-        assert [d["chat_type"] for d in adapter._dispatched] == ["group"]
-
-        # And once the mention is absent, the channel gate drops the message
-        # even though the earlier reply p-tagged us.
-        await self._poll_with(
-            adapter, CHANNEL,
-            _tagged_event("e2", CHANNEL, content="thanks everyone", created_at=1001),
-        )
-        assert len(adapter._dispatched) == 1
-
-    @pytest.mark.asyncio
-    async def test_channel_ptag_dispatches_without_latching(self, adapter):
-        """A signed recipient tag wakes a channel without turning it into a DM."""
-        adapter._channel_meta[CHANNEL]["description"] = ""
-        adapter._channel_meta[CHANNEL]["name"] = "announcements"
-        await self._poll_with(
-            adapter, CHANNEL,
-            _tagged_event("e1", CHANNEL, content="fyi everyone", p=SELF_PUBKEY),
-        )
-        assert adapter._channel_state[CHANNEL]["chat_type"] == "group"
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-
-        await self._poll_with(
-            adapter, CHANNEL,
-            _tagged_event(
-                "e2", CHANNEL, content="plain follow-up", created_at=1001, p=None
-            ),
-        )
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-
-    @pytest.mark.asyncio
-    async def test_missing_metadata_never_latches_group_as_dm(self, adapter):
-        adapter._channel_meta.pop(CHANNEL)
-        await self._poll_with(
-            adapter, CHANNEL,
-            _tagged_event("e1", CHANNEL, content="tag-only mention", p=SELF_PUBKEY),
-        )
-        assert adapter._channel_state[CHANNEL]["chat_type"] == "group"
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-        assert adapter._may_reclassify_as_dm(CHANNEL) is False
-
-    @pytest.mark.asyncio
-    async def test_dm_shaped_channel_discovered_when_dms_list_empty(self):
-        """Fallback discovery: with `dms list` broken (returns []), a
-        DM-shaped `channels list` entry gets watched. In watch-all mode a
-        real channel is adopted too (live join, #75107) — but seeded from
-        history, so nothing is replayed."""
-        a = _make_adapter()
-        cli = _ScriptedCli()
-        cli.script("dms", "list", [])
-        cli.script("channels", "list", [
-            {"channel_id": DM_CHANNEL, "name": "DM", "description": "", "created_at": 1},
-            {"channel_id": CHANNEL, "name": "general",
-             "description": "General conversation and community updates.", "created_at": 2},
-        ])
-        a._run_cli = cli
-        await a._discover_dms(seed=False)
-        assert a._channel_state[DM_CHANNEL]["chat_type"] == "dm"
-        assert a._may_reclassify_as_dm(DM_CHANNEL) is True
-        # Watch-all mode: the real channel is live-adopted (seeded, never
-        # reclassified as DM).
-        assert CHANNEL in a._channel_state
-        assert a._channel_state[CHANNEL]["chat_type"] == "group"
-        assert a._may_reclassify_as_dm(CHANNEL) is False
-        # Adoption seeded it via a messages get call (history suppressed).
-        assert any(c[0][:2] == ["messages", "get"] for c in cli.calls)
-
-    @pytest.mark.asyncio
-    async def test_explicit_watch_list_blocks_live_channel_adoption(self):
-        """With an explicit channels: list, discovery must NOT adopt real
-        channels outside that list — the user chose the watch set (#75107
-        scoping)."""
-        a = _make_adapter(extra={"channels": ["some-other-channel"]})
-        cli = _ScriptedCli()
-        cli.script("dms", "list", [])
-        cli.script("channels", "list", [
-            {"channel_id": CHANNEL, "name": "general",
-             "description": "General conversation and community updates.", "created_at": 2},
-        ])
-        a._run_cli = cli
-        await a._discover_dms(seed=False)
-        assert CHANNEL not in a._channel_state
-
-    @pytest.mark.asyncio
-    async def test_dm_metadata_promotes_existing_group_without_recipient_tag(self, adapter):
-        cli = _ScriptedCli()
-        cli.script("dms", "list", [])
-        cli.script("channels", "list", [adapter._channel_meta[DM_CHANNEL]])
-        adapter._run_cli = cli
-        await adapter._discover_dms(seed=False)
-        assert adapter._channel_state[DM_CHANNEL]["chat_type"] == "dm"
-
-        await self._poll_with(
-            adapter, DM_CHANNEL,
-            _tagged_event("e1", DM_CHANNEL, content="no mention and no p tag"),
-        )
-        assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
-        assert adapter._dispatched[0]["chat_type"] == "dm"
-
 class TestThreadRoots:
 
     @pytest.mark.asyncio
@@ -1803,80 +1961,7 @@ class TestBuzzAdapterSend:
         assert args[args.index("--file") + 1] == str(img)
 
     @pytest.mark.asyncio
-    async def test_media_directive_image_uses_file_upload(self, tmp_path, monkeypatch):
-        image = _safe_media_file(tmp_path, monkeypatch, "preview.png", b"\x89PNG fake")
-        adapter = _make_adapter()
-        adapter._keep_typing = _hold_typing
-        cli = _ScriptedCli()
-        cli.script("messages", "send", {"accepted": True, "event_id": "evt-image", "message": ""})
-        adapter._run_cli = cli
-
-        async def handler(_event):
-            return f"Preview attached.\nMEDIA:{image}"
-
-        adapter.set_message_handler(handler)
-        event = _message_event()
-        await adapter._process_message_background(event, build_session_key(event.source))
-
-        upload_calls = [args for args, _stdin in cli.calls if "--file" in args]
-        assert len(upload_calls) == 1
-        assert upload_calls[0][upload_calls[0].index("--file") + 1] == str(image)
-
-    @pytest.mark.asyncio
-    async def test_media_directive_document_uses_file_upload(self, tmp_path, monkeypatch):
-        document = _safe_media_file(tmp_path, monkeypatch, "report.pdf", b"%PDF-1.4 fake")
-        adapter = _make_adapter()
-        adapter._keep_typing = _hold_typing
-        cli = _ScriptedCli()
-        cli.script("messages", "send", {"accepted": True, "event_id": "evt-document", "message": ""})
-        adapter._run_cli = cli
-
-        async def handler(_event):
-            return f"Report attached.\nMEDIA:{document}"
-
-        adapter.set_message_handler(handler)
-        event = _message_event()
-        await adapter._process_message_background(event, build_session_key(event.source))
-
-        upload_calls = [args for args, _stdin in cli.calls if "--file" in args]
-        assert len(upload_calls) == 1
-        assert upload_calls[0][upload_calls[0].index("--file") + 1] == str(document)
-
-    @pytest.mark.asyncio
-    async def test_send_document_targets_metadata_thread(self, tmp_path):
-        document = tmp_path / "report.pdf"
-        document.write_bytes(b"%PDF-1.4 fake")
-        adapter = _make_adapter()
-        cli = _ScriptedCli()
-        cli.script("messages", "send", {"accepted": True, "event_id": "evt-thread", "message": ""})
-        adapter._run_cli = cli
-
-        result = await adapter.send_document(
-            CHANNEL,
-            str(document),
-            metadata={"thread_id": "thread-event"},
-        )
-
-        args, _stdin = cli.calls[0]
-        assert args[args.index("--reply-to") + 1] == "thread-event"
-        assert result.success is True
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("file_name", "media_type"),
-        [
-            ("artifact.html", "text/html"),
-            ("artifact.zip", "application/zip"),
-        ],
-    )
-    async def test_send_document_surfaces_relay_file_type_rejection(
-        self,
-        tmp_path,
-        file_name,
-        media_type,
-    ):
-        document = tmp_path / file_name
-        document.write_bytes(b"unsupported")
+    async def test_send_retries_unresolved_presentation_mention_without_notifying(self):
         adapter = _make_adapter()
         cli = _ScriptedCli()
         cli.script(
@@ -1885,19 +1970,674 @@ class TestBuzzAdapterSend:
             "",
             code=1,
             stderr=(
-                '{"error":"user_error","message":"unsupported file type: '
-                f'{media_type}"}}'
+                "mention '@session' does not match a current channel member; "
+                "retry with --mention <pubkey>"
             ),
+        )
+        cli.script(
+            "messages",
+            "send",
+            {"accepted": True, "event_id": "evt124", "message": ""},
         )
         adapter._run_cli = cli
 
-        result = await adapter.send_document(CHANNEL, str(document), caption="artifact")
+        result = await adapter.send(
+            CHANNEL,
+            "Continue in @session:default/20260809_092321_24aa09.",
+        )
 
-        args, _stdin = cli.calls[0]
-        assert args[args.index("--file") + 1] == str(document)
+        assert result.success is True
+        assert result.message_id == "evt124"
+        # Composed with #83414 mention resolution: resolution probes
+        # (channels members / messages get) precede the sends; assert on the
+        # publish calls only.
+        sends = [c for c in cli.calls if tuple(c[0][:2]) == ("messages", "send")]
+        assert len(sends) == 2
+        assert sends[0][1] == (
+            "Continue in @session:default/20260809_092321_24aa09."
+        )
+        assert sends[1][1] == (
+            "Continue in @\u200bsession:default/20260809_092321_24aa09."
+        )
+
+    @pytest.mark.asyncio
+    async def test_send_does_not_retry_unrelated_cli_failure(self):
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script(
+            "messages",
+            "send",
+            "",
+            code=1,
+            stderr="relay unavailable",
+        )
+        adapter._run_cli = cli
+
+        result = await adapter.send(CHANNEL, "hello @session")
+
         assert result.success is False
-        assert f"unsupported file type: {media_type}" in result.error
+        # Unrelated failures never retry the publish (mention-resolution
+        # probes for "@" content are not sends).
+        sends = [c for c in cli.calls if tuple(c[0][:2]) == ("messages", "send")]
+        assert len(sends) == 1
 
+    @pytest.mark.asyncio
+    async def test_send_image_retries_unresolved_presentation_mention(self, tmp_path):
+        img = tmp_path / "shot.png"
+        img.write_bytes(b"\x89PNG fake")
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script(
+            "messages",
+            "send",
+            "",
+            code=1,
+            stderr=(
+                "mention '@session' does not match a current channel member; "
+                "retry with --mention <pubkey>"
+            ),
+        )
+        cli.script(
+            "messages",
+            "send",
+            {"accepted": True, "event_id": "evt127", "message": ""},
+        )
+        adapter._run_cli = cli
+
+        result = await adapter.send_image(
+            CHANNEL,
+            str(img),
+            caption="See @session:default/example.",
+        )
+
+        assert result.success is True
+        assert len(cli.calls) == 2
+        assert cli.calls[0][1] == "See @session:default/example."
+        assert cli.calls[1][1] == "See @\u200bsession:default/example."
+
+    @pytest.mark.asyncio
+    async def test_send_image_file_missing_local_path_uses_base_fallback_notice(self, tmp_path):
+        missing = tmp_path / "missing.png"
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt127", "message": ""})
+        adapter._run_cli = cli
+
+        result = await adapter.send_image_file(CHANNEL, str(missing), caption="screenshot")
+
+        assert result.success is True
+        args, stdin_text = cli.calls[0]
+        assert args[:2] == ["messages", "send"]
+        assert "--file" not in args
+        assert str(missing) not in args
+        assert stdin_text.startswith("screenshot\n")
+        assert str(missing) not in stdin_text
+
+    @pytest.mark.asyncio
+    async def test_send_multiple_images_file_url_uses_native_file_send(self, tmp_path):
+        img = tmp_path / "shot with spaces.png"
+        img.write_bytes(b"\x89PNG fake")
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt127", "message": ""})
+        adapter._run_cli = cli
+
+        await adapter.send_multiple_images(CHANNEL, [(img.as_uri(), "screenshot")])
+
+        assert len(cli.calls) == 1
+        args, stdin_text = cli.calls[0]
+        assert args[:2] == ["messages", "send"]
+        assert args[args.index("--channel") + 1] == CHANNEL
+        assert args[args.index("--file") + 1] == str(img)
+        assert args[args.index("--content") + 1] == "-"
+        assert stdin_text == "screenshot"
+        assert "Couldn't deliver the image attachment." not in stdin_text
+
+# ── Thread anchoring ──────────────────────────────────────────────────────
+
+class TestThreadAnchoring:
+    """A reply must JOIN the thread it was triggered from, not nest a new one.
+
+    The gateway hands adapters the triggering message's own id as the reply
+    anchor. For a top-level message that correctly opens a thread; for a
+    message already inside a thread it used to nest a fresh sub-thread under
+    every answer (an endless ladder of one-message threads in Buzz).
+    """
+
+    @staticmethod
+    def _event(eid, *e_tags):
+        return {"id": eid, "tags": [["h", CHANNEL], *e_tags]}
+
+    def test_top_level_message_has_no_root(self):
+        a = _make_adapter()
+        assert a._extract_thread_root(self._event("m1")) is None
+
+    def test_thread_opener_roots_at_its_parent(self):
+        a = _make_adapter()
+        ev = self._event("m2", ["e", "root1", "", "reply"])
+        assert a._extract_thread_root(ev) == "root1"
+
+    def test_in_thread_message_uses_root_marker_not_parent(self):
+        a = _make_adapter()
+        ev = self._event("m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"])
+        assert a._extract_thread_root(ev) == "root1"
+
+    def test_legacy_unmarked_etag_treated_as_parent(self):
+        a = _make_adapter()
+        assert a._extract_thread_root(self._event("m4", ["e", "root1"])) == "root1"
+
+    def test_reply_to_top_level_still_opens_a_thread(self):
+        """Regression guard: the original (correct) behaviour must survive."""
+        a = _make_adapter()
+        a._record_thread_root("m1", self._event("m1"))
+        assert a._resolve_reply_anchor("m1") == "m1"
+
+    def test_reply_inside_thread_joins_that_thread(self):
+        a = _make_adapter()
+        a._record_thread_root("m3", self._event(
+            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
+        assert a._resolve_reply_anchor("m3") == "root1"
+
+    def test_unknown_and_empty_anchors_pass_through(self):
+        a = _make_adapter()
+        assert a._resolve_reply_anchor("never-seen") == "never-seen"
+        assert a._resolve_reply_anchor(None) is None
+
+    def test_root_cache_is_bounded_and_evicts_oldest(self):
+        a = _make_adapter()
+        for i in range(a._THREAD_ROOT_CACHE + 50):
+            a._record_thread_root(f"id{i}", self._event(f"id{i}"))
+        assert len(a._thread_roots) == a._THREAD_ROOT_CACHE
+        assert "id0" not in a._thread_roots
+        assert f"id{a._THREAD_ROOT_CACHE + 49}" in a._thread_roots
+
+    @pytest.mark.asyncio
+    async def test_send_anchors_to_root_not_trigger(self):
+        """End-to-end through send(): argv must carry the thread root."""
+        adapter = _make_adapter()
+        adapter._channel_state[CHANNEL] = {"chat_type": "dm", "last_ts": 0, "seen": {}}
+        adapter._record_thread_root("m3", self._event(
+            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
+        cli = _ScriptedCli()
+        cli.script("messages", "send", {"accepted": True, "event_id": "e9", "message": ""})
+        adapter._run_cli = cli
+
+        await adapter.send(CHANNEL, "in-thread answer", reply_to="m3")
+        args, _stdin = cli.calls[0]
+        assert args[args.index("--reply-to") + 1] == "root1"
+
+# ── Inbound media localisation ─────────────────────────────────────────────────
+
+class TestInboundMediaLocalisation:
+
+    @staticmethod
+    def _capture_dispatch(adapter, *, failed_urls=None):
+        captured = []
+        cli_calls = []
+        failed_urls = set(failed_urls or [])
+
+        async def capture(event):
+            captured.append(event)
+
+        async def cli(args, *, input_text=None):
+            cli_calls.append(list(args))
+            assert args[:2] == ["media", "get"]
+            url = args[-1]
+            if url in failed_urls:
+                return 2, "", '{"error":"relay_error","message":"denied"}'
+            output_path = args[args.index("-o") + 1]
+            if url.endswith(".jpg"):
+                payload = b"\xff\xd8\xff\xe0JFIF test image"
+            elif url.endswith(".pdf"):
+                payload = b"%PDF-1.4\n% test document\n"
+            else:
+                payload = base64.b64decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                    "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                )
+            with open(output_path, "wb") as handle:  # noqa: ASYNC230 -- test fake writes a tiny fixture file; a local open() is non-blocking in practice
+                handle.write(payload)
+            return 0, "", ""
+
+        adapter.handle_message = capture
+        adapter._message_handler = AsyncMock()
+        adapter.send_reaction = AsyncMock(return_value=True)
+        adapter._run_cli = cli
+        # Localisation spends the agent's Buzz credentials, so it is gated on
+        # an explicit gateway authorization. The gateway registers this check
+        # on every adapter it constructs; tests are authorized by default and
+        # override the callback where the gate itself is under test.
+        adapter.set_authorization_check(lambda *_args: True)
+        return captured, cli_calls
+
+    @pytest.mark.asyncio
+    async def test_markdown_relay_image_preserves_alt_text_before_dispatch(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        captured, cli_calls = self._capture_dispatch(adapter)
+        media_url = f"https://test.relay/media/{'a' * 64}.png"
+
+        await adapter._dispatch_message(
+            text=f"Please inspect this screenshot\n\n![Login error dialog]({media_url})",
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="media-event",
+            created_at=1000,
+        )
+
+        assert len(captured) == 1
+        event = captured[0]
+        assert event.text == "Please inspect this screenshot\n\nLogin error dialog"
+        assert event.message_type == MessageType.PHOTO
+        assert event.media_types == ["image/png"]
+        assert len(event.media_urls) == 1
+        assert event.media_urls[0].startswith(str(tmp_path / "hermes" / "cache"))
+        assert media_url not in event.text
+        assert cli_calls[0][-1] == media_url
+
+    @pytest.mark.asyncio
+    async def test_multiple_images_are_localised_in_content_order(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        captured, calls = self._capture_dispatch(adapter)
+        first = f"https://test.relay/media/{'c' * 64}.png"
+        second = f"https://test.relay/media/{'d' * 64}.jpg"
+
+        await adapter._dispatch_message(
+            text=f"Compare these\n![]({first})\n{second}",
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="multi-media-event",
+            created_at=1002,
+        )
+
+        event = captured[0]
+        assert event.text == "Compare these"
+        assert event.message_type == MessageType.PHOTO
+        assert event.media_types == ["image/png", "image/jpeg"]
+        assert len(event.media_urls) == 2
+        assert [call[-1] for call in calls] == [first, second]
+
+    @pytest.mark.asyncio
+    async def test_non_image_attachment_is_cached_as_document(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        captured, _calls = self._capture_dispatch(adapter)
+        media_url = f"https://test.relay/media/{'e' * 64}.pdf"
+
+        await adapter._dispatch_message(
+            text=f"Read this report\n{media_url}",
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="document-media-event",
+            created_at=1003,
+        )
+
+        event = captured[0]
+        assert event.text == "Read this report"
+        assert event.message_type == MessageType.DOCUMENT
+        assert event.media_types == ["application/pdf"]
+        assert len(event.media_urls) == 1
+        assert "/cache/documents/" in Path(event.media_urls[0]).as_posix()
+
+    @pytest.mark.asyncio
+    async def test_download_failure_preserves_caption_and_alt_text(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        media_url = f"https://test.relay/media/{'f' * 64}.png"
+        captured, _calls = self._capture_dispatch(adapter, failed_urls=[media_url])
+
+        await adapter._dispatch_message(
+            text=f"The error is visible here\n![Checkout error dialog]({media_url})",
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="failed-media-event",
+            created_at=1004,
+        )
+
+        event = captured[0]
+        assert event.text == "The error is visible here\nCheckout error dialog"
+        assert event.message_type == MessageType.TEXT
+        assert event.media_urls == []
+        assert event.media_types == []
+
+    @pytest.mark.asyncio
+    async def test_one_failed_download_does_not_drop_other_media(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        failed = f"https://test.relay/media/{'2' * 64}.png"
+        succeeded = f"https://test.relay/media/{'3' * 64}.jpg"
+        captured, calls = self._capture_dispatch(adapter, failed_urls=[failed])
+
+        await adapter._dispatch_message(
+            text=f"Compare what loaded\n![]({failed})\n![]({succeeded})",
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="partial-media-event",
+            created_at=1005,
+        )
+
+        event = captured[0]
+        assert event.text == "Compare what loaded"
+        assert event.message_type == MessageType.PHOTO
+        assert event.media_types == ["image/jpeg"]
+        assert len(event.media_urls) == 1
+        assert [call[-1] for call in calls] == [failed, succeeded]
+
+    @pytest.mark.asyncio
+    async def test_real_event_handler_localises_media_before_gateway_dispatch(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        adapter._channel_state[DM_CHANNEL] = {
+            "chat_type": "dm",
+            "last_ts": 0,
+            "seen": {},
+        }
+        captured = []
+        media_url = f"https://test.relay/media/{'4' * 64}.png"
+
+        async def capture(event):
+            captured.append(event)
+
+        async def cli(args, *, input_text=None):
+            if args[:2] == ["users", "get"]:
+                return 0, json.dumps([{"display_name": "Joel"}]), ""
+            assert args[:2] == ["media", "get"]
+            output_path = args[args.index("-o") + 1]
+            payload = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+                "+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
+            with open(output_path, "wb") as handle:  # noqa: ASYNC230 -- test fake writes a tiny fixture file; a local open() is non-blocking in practice
+                handle.write(payload)
+            return 0, "", ""
+
+        adapter.handle_message = capture
+        adapter._message_handler = AsyncMock()
+        adapter.send_reaction = AsyncMock(return_value=True)
+        adapter._run_cli = cli
+        # As the gateway does for every adapter it constructs; the gate itself
+        # is covered by TestInboundMediaAuthorizationGate.
+        adapter.set_authorization_check(lambda *_args: True)
+
+        await adapter._handle_event(
+            DM_CHANNEL,
+            adapter._channel_state[DM_CHANNEL],
+            _tagged_event(
+                "handler-media-event",
+                DM_CHANNEL,
+                content=f"Can you read this? ![]({media_url})",
+                p=SELF_PUBKEY,
+            ),
+        )
+
+        assert len(captured) == 1
+        assert captured[0].text == "Can you read this?"
+        assert captured[0].message_type == MessageType.PHOTO
+        assert len(captured[0].media_urls) == 1
+
+    @pytest.mark.asyncio
+    async def test_external_media_url_is_left_untouched(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        adapter = _make_adapter()
+        captured, calls = self._capture_dispatch(adapter)
+        media_url = f"https://cdn.example/media/{'1' * 64}.png"
+        text = f"External reference: ![]({media_url})"
+
+        await adapter._dispatch_message(
+            text=text,
+            chat_id=CHANNEL,
+            chat_type="dm",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="external-media-event",
+            created_at=1006,
+        )
+
+        event = captured[0]
+        assert event.text == text
+        assert event.message_type == MessageType.TEXT
+        assert event.media_urls == []
+        assert calls == []
+
+class TestInboundMediaAuthorizationGate:
+    """Authenticated retrieval must never run for an unauthorized sender.
+
+    ``buzz media get`` signs the request with this agent's own key, so a
+    relay object named by an unauthorized sender must not be fetched or
+    cached. Every non-``True`` outcome — denial, no registered check, a
+    raising check, or a truthy non-boolean — must fail closed and leave the
+    message text exactly as it arrived.
+    """
+
+    @staticmethod
+    def _media_text():
+        return f"look at this ![shot](https://test.relay/media/{'a' * 64}.png)"
+
+    async def _dispatch_with_check(self, adapter, monkeypatch, tmp_path, check):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+        captured, cli_calls = TestInboundMediaLocalisation._capture_dispatch(adapter)
+        adapter.set_authorization_check(check)
+        text = self._media_text()
+
+        await adapter._dispatch_message(
+            text=text,
+            chat_id=CHANNEL,
+            chat_type="group",
+            user_id=OTHER_PUBKEY,
+            user_name="Joel",
+            message_id="gated-media-event",
+            created_at=1007,
+        )
+        return captured, cli_calls, text
+
+    @pytest.mark.asyncio
+    async def test_denied_sender_media_is_not_downloaded(self, monkeypatch, tmp_path):
+        adapter = _make_adapter()
+        captured, cli_calls, text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, lambda *_args: False
+        )
+
+        assert cli_calls == []
+        assert captured[0].text == text
+        assert captured[0].message_type == MessageType.TEXT
+        assert captured[0].media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_missing_authorization_check_blocks_download(self, monkeypatch, tmp_path):
+        adapter = _make_adapter()
+        captured, cli_calls, text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, None
+        )
+
+        assert cli_calls == []
+        assert captured[0].text == text
+        assert captured[0].media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_raising_authorization_check_blocks_download(self, monkeypatch, tmp_path):
+        def boom(*_args):
+            raise RuntimeError("auth backend down")
+
+        adapter = _make_adapter()
+        captured, cli_calls, text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, boom
+        )
+
+        assert cli_calls == []
+        assert captured[0].text == text
+        assert captured[0].media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_truthy_non_boolean_is_not_an_authorization(self, monkeypatch, tmp_path):
+        """A non-boolean result must not be coerced into a credentialed fetch."""
+        adapter = _make_adapter()
+        captured, cli_calls, text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, lambda *_args: "allowed"
+        )
+
+        assert cli_calls == []
+        assert captured[0].text == text
+        assert captured[0].media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_adapter_allowlist_does_not_override_gateway_denial(
+        self, monkeypatch, tmp_path
+    ):
+        """``allowed_users`` is a pre-filter, not a second source of truth."""
+        adapter = _make_adapter({"allowed_users": [OTHER_PUBKEY]})
+        captured, cli_calls, _text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, lambda *_args: False
+        )
+
+        assert OTHER_PUBKEY in adapter._allowed_pubkeys
+        assert cli_calls == []
+        assert captured[0].media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_authorized_sender_still_downloads(self, monkeypatch, tmp_path):
+        """The gate must not break the happy path it protects."""
+        adapter = _make_adapter()
+        captured, cli_calls, _text = await self._dispatch_with_check(
+            adapter, monkeypatch, tmp_path, lambda *_args: True
+        )
+
+        assert len(cli_calls) == 1
+        assert captured[0].message_type == MessageType.PHOTO
+        assert len(captured[0].media_urls) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method_name", "suffix"),
+        [
+            ("send_image_file", ".png"),
+            ("send_video", ".mp4"),
+            ("send_voice", ".ogg"),
+            ("send_document", ".pdf"),
+        ],
+    )
+    async def test_live_media_capabilities_upload_local_file_with_caption_and_reply(
+        self, tmp_path, method_name, suffix
+    ):
+        media = tmp_path / f"attachment{suffix}"
+        media.write_bytes(b"media")
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt-media"})
+        adapter._run_cli = cli
+
+        result = await getattr(adapter, method_name)(
+            CHANNEL,
+            str(media),
+            caption="caption",
+            reply_to="latest-child",
+            metadata={"thread_id": "stable-root"},
+        )
+
+        assert result.success is True
+        assert result.message_id == "evt-media"
+        args, stdin_text = cli.calls[0]
+        assert args[args.index("--file") + 1] == str(media)
+        # Threading contract (#99429): stable thread root beats latest-child.
+        assert args[args.index("--reply-to") + 1] == "stable-root"
+        assert stdin_text == "caption"
+
+    @pytest.mark.asyncio
+    async def test_live_media_redacts_long_path_before_bounding(self, tmp_path):
+        # Invariant: the host path is redacted BEFORE the 900-char bound is applied,
+        # so a path long enough to straddle the cut never leaks in fragments. The
+        # path must therefore exceed the bound, but stay under PATH_MAX (1024 on
+        # macOS; 4096 on Linux) so the directory can actually be created.
+        parent = tmp_path
+        private_parts = []
+        while len(str(parent)) < _MAX_CLI_MESSAGE_CHARS:
+            part = f"private-{len(private_parts)}-" + ("x" * 80)
+            private_parts.append(part)
+            parent = parent / part
+            parent.mkdir()
+        media = parent / "handoff.txt"
+        assert _MAX_CLI_MESSAGE_CHARS < len(str(media)) < 1024
+        media.write_text("safe handoff", encoding="utf-8")
+        adapter = _make_adapter()
+        adapter._run_cli = AsyncMock(
+            return_value=(
+                2,
+                "",
+                json.dumps(
+                    {
+                        "error": "network",
+                        "message": f"upload failed for {media}: " + ("z" * 1_000),
+                    }
+                ),
+            )
+        )
+
+        result = await adapter.send_document(CHANNEL, str(media))
+
+        assert result.success is False
+        assert all(part not in result.error for part in private_parts)
+        assert "handoff.txt" in result.error
+        assert len(result.error) <= 900
+
+    @pytest.mark.asyncio
+    async def test_send_to_platform_live_buzz_delivers_all_media(self, monkeypatch, tmp_path):
+        from gateway.config import Platform
+        from gateway.outbound.send import _send_to_platform
+
+        first = tmp_path / "first.txt"
+        second = tmp_path / "second.pdf"
+        first.write_text("first", encoding="utf-8")
+        second.write_text("second", encoding="utf-8")
+        adapter = _make_adapter()
+        cli = _ScriptedCli()
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt-text"})
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt-first"})
+        cli.script("messages", "send", {"accepted": True, "event_id": "evt-second"})
+        adapter._run_cli = cli
+        platform = Platform("buzz")
+        runner = SimpleNamespace(adapters={platform: adapter})
+        monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: runner)
+
+        result = await _send_to_platform(
+            platform,
+            SimpleNamespace(enabled=True, token=None, extra={}),
+            CHANNEL,
+            "attached files",
+            thread_id="root-event",
+            media_files=[(str(first), False), (str(second), False)],
+        )
+
+        assert result == {
+            "success": True,
+            "message_id": "evt-second",
+            "media_delivered": True,
+        }
+        assert len(cli.calls) == 3
+        assert cli.calls[0][1] == "attached files"
+        assert [call[0][call[0].index("--file") + 1] for call in cli.calls[1:]] == [
+            str(first),
+            str(second),
+        ]
+        assert all(
+            call[0][call[0].index("--reply-to") + 1] == "root-event"
+            for call in cli.calls
+        )
 
 # ── Lifecycle ─────────────────────────────────────────────────────────────
 

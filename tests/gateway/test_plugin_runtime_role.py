@@ -43,18 +43,26 @@ async def test_authority_initialization_binds_gateway_role_to_own_home(monkeypat
 
     home = tmp_path / "authority"
     home.mkdir()
-    db = SimpleNamespace(db_path=str(home / "state.db"))
+    from persistence_assembly import open_persistence, profile_scope
+
+    db = open_persistence(profile_scope(home=home))
     runner = SimpleNamespace(session_authorities=MagicMock(), session_runtime_descriptor={"instance_id": "test"})
     monkeypatch.setattr(run_runtime, "open_profile_store", lambda *_: db)
     observed = []
     async def initialize(*args, **kwargs):
         observed.append(_claimable(get_plugin_manager()))
-        return object()
+        return SimpleNamespace()
     monkeypatch.setattr("gateway.session_authority.initialize_session_authority", initialize)
     with _profile_runtime_scope(home, hydrate_secrets=False):
         get_plugin_manager().set_runtime_role("dashboard")
-    await run_runtime._build_profile_authority(runner, "authority", home, register=False)
-    assert observed == [True]
+    try:
+        authority = await run_runtime._build_profile_authority(runner, "authority", home, register=False)
+        try:
+            assert observed == [True]
+        finally:
+            authority.store_reference.close()
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("served", [True, False])

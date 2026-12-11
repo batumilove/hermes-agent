@@ -2,6 +2,7 @@
 import sys
 from contextvars import ContextVar
 from pathlib import Path
+from hermes_cli._startup_fast import project_root_str
 _GATEWAY_RESTART_LEASE_HELD = ContextVar("gateway_restart_lease_held", default=False)
 
 def _gateway_command_inner(args):
@@ -10,7 +11,7 @@ def _gateway_command_inner(args):
     )
     subcmd = getattr(args, "gateway_command", None)
     if subcmd == "restart" and not _GATEWAY_RESTART_LEASE_HELD.get():
-        from tools.process_registry import _is_supervised_gateway_process
+        from gateway.systemd_scope import _is_supervised_gateway_process
 
         if _is_supervised_gateway_process():
             print_error(
@@ -31,7 +32,7 @@ def _gateway_command_inner(args):
             if lifecycle_coordination_available():
                 lease = acquire_cli_lifecycle_transaction(
                     home=get_hermes_home(),
-                    repo_root=Path(__file__).resolve().parents[1],
+                    repo_root=Path(project_root_str()),
                     purpose="gateway-restart",
                     operation="hermes-gateway-restart",
                 )

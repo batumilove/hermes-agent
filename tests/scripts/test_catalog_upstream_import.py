@@ -121,6 +121,7 @@ def test_workflow_routes_only_authenticated_imports_away_from_readmission(tmp_pa
     git(repo, "merge", "--no-ff", branch, "-m", "PR merge")
     # The scripts compatibility import delegates to the packaged runtime helper.
     for relative in ("scripts/fork_provenance.py", "scripts/fork_check_base.py", "scripts/ci/catalog_upstream_import.py",
+                     "scripts/ci/catalog_changed_entries.py",
                      "hermes_cli/__init__.py", "hermes_cli/fork_provenance.py"):
         destination = repo / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +132,8 @@ def test_workflow_routes_only_authenticated_imports_away_from_readmission(tmp_pa
     output = tmp_path / "outputs"
     result = subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=repo,
                             env={**os.environ, "GITHUB_REPOSITORY": "batumilove/hermes-agent" if kind == "canonical" else "fixture/test",
-                                 "GITHUB_BASE_REF": "main", "GITHUB_OUTPUT": str(output)},
+                                 "GITHUB_BASE_REF": "main", "GITHUB_OUTPUT": str(output),
+                                 "GITHUB_WORKSPACE": str(repo)},
                             capture_output=True, text=True, timeout=30, check=False)
     if kind == "mixed":
         assert result.returncode != 0

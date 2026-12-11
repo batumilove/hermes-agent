@@ -1,12 +1,20 @@
 """Durable startup delivery claim ownership and crash-ambiguity send transitions."""
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import asyncio
 import logging
 from agent.async_utils import run_sync_in_detached_daemon_thread
 from gateway.config import Platform
 from gateway.delivery_failure import delivery_failure_token
 from gateway.run_delivery_recovery import GatewayDurableDeliveryRecoveryMixin
+
+if TYPE_CHECKING:
+    from typing import Callable
+    from gateway.session import AsyncSessionStore
+    from gateway.platforms.base import BasePlatformAdapter
+    from pathlib import Path
 
 logger = logging.getLogger("gateway.run")
 
@@ -19,6 +27,15 @@ async def _receipt_ledger_call(runner, row, operation, *args, **kwargs):
 
 
 class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
+    if TYPE_CHECKING:
+        async def _arm_flood_timers_for_waiting_rows(self, *, db_path: Path | None = None) -> None: ...
+        def _authorization_adapter(self, platform: Platform | None, profile: str | None = None) -> BasePlatformAdapter | None: ...
+        @staticmethod
+        def _late_failure_callback(message: str, *, level: int = logging.WARNING) -> Callable[[asyncio.Task], None]: ...
+        adapters: dict[Platform, BasePlatformAdapter]
+        @property
+        def async_session_store(self) -> AsyncSessionStore: ...
+
     async def _claim_pending_obligations(self) -> list:
         """Claim recoverable delivery-ledger rows and clear their
         ``resume_pending`` flags. Pure DB work — no network sends.
@@ -54,7 +71,9 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             # claim spends one of the row's three redelivery attempts.
             profile_adapters = getattr(self, "_profile_adapters", None) or {}
             platform_value = lambda platform: getattr(platform, "value", str(platform))
-            targets = {(platform_value(platform), "default") for platform in self.adapters}
+            targets: set[tuple[str, str | None]] = {
+                (platform_value(platform), "default") for platform in self.adapters
+            }
             if not profile_adapters:
                 targets.update((platform_value(platform), None) for platform in self.adapters)
             for profile, adapters in profile_adapters.items():

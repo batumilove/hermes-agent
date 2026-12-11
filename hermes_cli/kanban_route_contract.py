@@ -14,7 +14,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Final
+from typing import Final, TypeGuard
 
 _SUPPORTED_VERSION: Final = 1
 _LANES: Final = frozenset(
@@ -177,7 +177,7 @@ def resolve_route(
     )
 
 
-def _valid_profile(value: object) -> bool:
+def _valid_profile(value: object) -> TypeGuard[str]:
     return (
         type(value) is str
         and value != ""

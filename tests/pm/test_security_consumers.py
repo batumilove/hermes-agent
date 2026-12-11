@@ -15,20 +15,56 @@ import pytest
 
 import pm
 from pm import paths
+from pm.registry import get_package
+from tests.pm._fixtures import stage_distlib
 from tests.pm._range_server import RangeHandler, url
 from tests.pm._range_server import dl_server as dl_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
 
 
 @pytest.fixture
 def consumer_store(tmp_path, monkeypatch, dl_server):
+    from pm.lock import Facts
+    from pm.store import tree_digest
+
+    store_dir = tmp_path / "store"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store_dir))
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
-    monkeypatch.setattr(paths, "lockfile_path", lambda: tmp_path / "lock.json")
+    lock_path = tmp_path / "lock.json"
+    monkeypatch.setattr(paths, "lockfile_path", lambda: lock_path)
     # Only the already-prepared interpreter is supplied: the worker, downloader,
     # extractor, probes, publication and read-only selector are all real.
-    monkeypatch.setattr("pm.runtime.runtime_python", lambda **kwargs: Path(sys.executable))
+    target = pm.current_target()
+    python = get_package("python")
+    py_entry = store_dir / python.store_entry("3.14.9", target)
+    py_bin = python.binary(py_entry, target)
+    assert py_bin is not None
+    py_bin.parent.mkdir(parents=True)
+    py_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    py_bin.chmod(0o755)
+    stage_distlib(py_entry, target)
+    assert python.verify(py_entry, target) == ""
+    lock = pm.Lockfile(lock_path)
+    lock.set_pin("python", "3.14.9", {target: [{"url": "https://example.invalid/python.tar.gz", "sha256": "1" * 64}]})
+    lock.save()
+    Facts(store_dir / "facts.json").record(
+        "python", "3.14.9", py_entry.name, python.env(py_entry, target), store_dir,
+        target=target, artifacts=["1" * 64], digest=tree_digest(py_entry),
+    )
+    # Failed acquisition still tries the content-addressed mirror inside the child.
+    # Keep that fallback on the fixture server, including hash/retry failure cases.
+    def worker_command(script, **kwargs):
+        bootstrap = (
+            "import runpy,sys; "
+            f"sys.path.insert(0, {str(paths.repo_root())!r}); "
+            "import pm.artifact_mirror; "
+            f"pm.artifact_mirror.PUBLIC_PREFIX = {url(dl_server, '/mirror/')!r}; "
+            f"runpy.run_path({str(script)!r}, run_name='__main__')"
+        )
+        return [sys.executable, "-I", "-B", "-c", bootstrap]
+
+    monkeypatch.setattr("pm.client.runtime_command", worker_command)
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: pytest.fail("consumer bypassed PM acquisition"))
     return dl_server
 
@@ -159,12 +195,12 @@ def test_managed_consumers_run_their_business_protocol(consumer_store, monkeypat
         f"#!{sys.executable}\nimport json,os,sys\n"
         "if '--version' in sys.argv: print('bws fixture')\n"
         "else:\n"
-        " assert sys.argv[1:] == ['secret','list','project','--output','json']\n"
+        " assert sys.argv[1:] == ['secret','list','--output','json','--','0b6c1a8e-3f2d-4c5b-9a7e-1d2f3a4b5c6d']\n"
         " assert os.environ['BWS_SERVER_URL'] == 'https://vault.example.invalid'\n"
         " print(json.dumps([{'key':'FIXTURE_VALUE','value':os.environ['BWS_ACCESS_TOKEN']}]))\n"
     ).encode())
     install_bws()
-    assert fetch_bitwarden_secrets(access_token="local-token", project_id="project", use_cache=False,
+    assert fetch_bitwarden_secrets(access_token="local-token", project_id="0b6c1a8e-3f2d-4c5b-9a7e-1d2f3a4b5c6d", use_cache=False,
                                   server_url="https://vault.example.invalid") == (
         {"FIXTURE_VALUE": "local-token"}, []
     )

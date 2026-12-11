@@ -2,9 +2,10 @@
 
 import pytest
 
-import hermes_state_repair as repair
+from persistence.sqlite._state import repair
+from persistence.sqlite.admin import _doctor as doctor
 from hermes_cli.doctor_state import _write_health_reason
-from hermes_state import SessionDB
+from persistence.sqlite._holder import StoreHolder
 
 
 @pytest.mark.parametrize("should_fix", [False, True])
@@ -12,7 +13,7 @@ def test_doctor_retains_probe_but_scans_full_integrity_only_for_repair(
     tmp_path, monkeypatch, should_fix
 ):
     path = tmp_path / "state.db"
-    with SessionDB(path):
+    with StoreHolder(path):
         pass
     connect = repair._connect_repair_durable
     sql = []
@@ -23,7 +24,7 @@ def test_doctor_retains_probe_but_scans_full_integrity_only_for_repair(
         return conn
 
     monkeypatch.setattr(repair, "_connect_repair_durable", traced_connect)
-    monkeypatch.setattr(repair, "_live_writer_holds_db", lambda _path: False)
+    monkeypatch.setattr(doctor, "_live_writer_holds_db", lambda _path: False)
     assert _write_health_reason(path, should_fix=should_fix) is None
     integrity = [
         statement

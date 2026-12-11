@@ -28,10 +28,13 @@ def _query(home: Path, pid: int, verb: str) -> dict:
     path = resolve_client_socket_path(home)
     if path is None:
         raise TakeoverPauseBlocked(f"captured gateway {pid} has no control socket")
+    peer_credentials = getattr(socket, "SO_PEERCRED", None)
+    if peer_credentials is None:
+        raise TakeoverPauseBlocked("gateway peer credentials require Linux")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(str(path))
-        peer, _, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        peer, _, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, peer_credentials, 12))
         if peer != pid:
             raise TakeoverPauseBlocked("gateway control socket names another process")
         connection.sendall(json.dumps({"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}).encode() + b"\n")
@@ -128,6 +131,8 @@ def pause_captured_gateways(request: dict) -> dict | None:
         raise TakeoverPauseBlocked("historical gateway native control identity is unavailable")
     captured = (request.get("receipt") or {}).get("started_at")
     try:
+        if not isinstance(captured, str):
+            raise TypeError("receipt timestamp must be a string")
         when = datetime.fromisoformat(captured)
         if when.tzinfo is None:
             raise ValueError("receipt timestamp is not timezone-aware")
