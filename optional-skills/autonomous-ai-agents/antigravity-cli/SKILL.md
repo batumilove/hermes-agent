@@ -1,7 +1,7 @@
 ---
 name: antigravity-cli
 description: "Operate the Antigravity CLI (agy): plugins, auth, sandbox."
-version: 0.2.0
+version: 0.2.1
 author: Tony Simons (asimons81), Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -13,10 +13,9 @@ metadata:
 
 # Antigravity CLI (`agy`)
 
-Operator guide for the Antigravity CLI, invoked as `agy`. Run all `agy`
-commands through the Hermes `terminal` tool; inspect its config and logs with
-`read_file`. This skill is reference + procedure — it does not wrap a network
-API, so there is nothing to authenticate from Hermes itself.
+Use the Hermes `terminal` tool to run the official Antigravity CLI (`agy`)
+for a delegated task. Complete interactive Google sign-in privately as the
+user who will run the CLI. Inspect its settings with `read_file`.
 
 ## When to Use
 
@@ -32,8 +31,8 @@ Antigravity has two layers — keep them distinct or the guidance will be wrong:
 1. **Shell wrapper commands** — `agy help`, `agy install`, `agy plugin`,
    `agy update`, `agy changelog`. Run these through the `terminal` tool.
 2. **Interactive in-session slash commands** — `/config`, `/permissions`,
-   `/skills`, `/agents`, etc. These only exist inside a running `agy` TUI
-   session, not on the shell wrapper.
+   `/skills`, `/agents`, etc. These are commands for an Antigravity
+   session. Print mode also accepts some slash commands, including `agy -p /usage`.
 
 `agy help` shows the shell wrapper surface, NOT the in-session slash commands.
 
@@ -46,7 +45,7 @@ Antigravity has two layers — keep them distinct or the guidance will be wrong:
 
 ## How to Run
 
-Invoke every `agy` command through the `terminal` tool. Examples:
+After sign-in, invoke `agy` through the `terminal` tool:
 
 ```
 terminal(command="agy --version")
@@ -103,14 +102,12 @@ Create one git worktree per task and launch an independent `agy -p` in each
 uses for batch issue fixing. Bound concurrency to what the machine and your
 review capacity can absorb.
 
-### Output + bounding caveat (differs from Claude Code)
+### Output and time limits
 
-- `agy -p` returns **plain text** — there is **no `--output-format json`** and
-  no result envelope with `session_id` / cost / turn count. Parse stdout
-  directly; don't expect a JSON object.
-- There is **no `--max-turns`**. A print run is bounded by **`--print-timeout`**
-  (default `5m`). Raise it for long tasks: `--print-timeout 20m`. Pair with the
-  `terminal` `timeout=` so the outer call doesn't cut the run short.
+Print mode defaults to text. With `agy` 1.5.29, use `--output-format json`
+for a result with `status`, `response`, and `num_turns`. Set an explicit
+`--print-timeout` for unattended runs and allow the outer `terminal` call
+enough time to collect the result.
 
 ### Orchestration boundary
 
@@ -122,6 +119,12 @@ let the assigned worker choose `agy` (vs. codex/claude-code/direct tools) as its
 method. Reach for it explicitly only when the user asks, when a worker is
 configured to wrap it, or when you want a Gemini-family cross-check against
 another agent's plan or diff.
+
+Use the unmodified CLI as a tool or subagent with its own Google sign-in.
+For Gemini as the model driving Hermes turns, configure the Hermes Google
+provider. Google reserves the Antigravity subscription for the official runtime
+and prohibits using it as a raw model proxy for an external agent loop.
+[Antigravity FAQ](https://antigravity.google/docs/faq/)
 
 ## Core paths
 
@@ -192,11 +195,11 @@ another agent's plan or diff.
 
 ## Authentication behavior
 
-- The CLI tries the OS secure keyring first.
-- With no saved session, it falls back to browser-based Google sign-in.
-- Locally it opens the default browser; over SSH it prints an authorization URL
-  and expects the auth code pasted back.
-- `/logout` removes saved credentials.
+Run `agy acp --login` on the machine and under the OS account that will run
+`agy`. Open the Google link and return the code or final redirect URL to that
+waiting process. Keep the callback private. Use `agy models` for the account's
+available models and `agy -p /usage` for quota by model group. Use `/logout`
+in the CLI to sign out.
 
 ## Plugins
 
@@ -217,23 +220,23 @@ another agent's plan or diff.
   session-state problems, not browser-only problems.
 - Workspace identity can depend on launch directory and the `.antigravitycli`
   project marker.
-- `agy -p` prints plain text only — no `--output-format json`, no result
-  envelope. Don't try to parse a JSON object out of it (unlike `claude-code`).
-- Bound print runs with `--print-timeout` (default `5m`), not `--max-turns`
-  (which does not exist on `agy`).
 
 ## Verification
 
-Confirm the install is real and usable, all through the `terminal` tool (read
-files with `read_file`):
+Run `agy --version` first. For a live inference check, choose a model ID from
+`agy models` with allowance remaining in `agy -p /usage`. In a scratch
+workspace, substitute that ID and a fresh marker in this command:
 
-1. `terminal(command="command -v agy")`
-2. `terminal(command="agy --version")`
-3. `terminal(command="agy help")`
-4. `terminal(command="agy plugin list")`
-5. `read_file` on `~/.gemini/antigravity-cli/settings.json`
-6. `read_file` on the latest `~/.gemini/antigravity-cli/log/cli-*.log`
-7. If needed, `read_file` on `~/.gemini/antigravity-cli/keybindings.json`
+```bash
+agy --sandbox --model MODEL_ID --print-timeout 60s --output-format json -p 'Reply with exactly AGY_CHECK_4827. Use no tools.'
+```
+
+Require exit code zero, `status` equal to `SUCCESS`, and `response` equal to
+the marker after trimming whitespace. To verify the Hermes tool path, run the
+command through `terminal` on the intended host. For an ACP client, check the
+`initialize` reply, open a session, send a fresh marker via `session/prompt`,
+and match the assembled response text before accepting `end_turn`. A quota
+error can also end a turn normally.
 
 ## Support files
 
