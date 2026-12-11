@@ -227,7 +227,9 @@ it('alerts on execution or delivery failure, but lets the current run supersede 
     { latest_execution: running },
     { latest_execution: { id: 'refused', status: 'failed' }, live_execution: running }
   ]) {
-    void act(() => commitCronJobsRequest(beginCronJobsRequest('gateway-b\u0000all'), [{ ...job, ...stale, ...execution }]))
+    void act(() =>
+      commitCronJobsRequest(beginCronJobsRequest('gateway-b\u0000all'), [{ ...job, ...stale, ...execution }])
+    )
     expect([...result.current.entries()]).toEqual([
       ['gateway-b', { kind: 'running', since: Date.parse(running.claimed_at) }]
     ])
