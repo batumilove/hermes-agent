@@ -3706,3 +3706,16 @@ patches:
   - just docs-check
   retirement: Remove when upstream documents CLI JSON response verification,
     target-host sign-in and the separate Google provider setup for forks.
+- id: lsp-hermes-data-roots
+  kind: core
+  rationale: A Git-backed Hermes home can become the fallback language server workspace
+    for scratch files. Skip the shared and active profile data directories by exact
+    resolved path while keeping diagnostics available to projects nested inside them.
+  paths:
+  - agent/lsp/eventlog.py
+  - agent/lsp/manager.py
+  - tests/agent/lsp/test_root_policy.py
+  tests:
+  - scripts/run_tests.sh tests/agent/lsp/test_root_policy.py
+  retirement: Remove when upstream guards both preflight and server startup against
+    using the shared or profile home as the workspace without excluding nested projects.
