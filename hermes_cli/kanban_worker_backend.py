@@ -103,6 +103,6 @@ def route(params, board_db, *, policy_path=POLICY):
     env['HERMES_HOME'] = profile_home
     result = subprocess.run(
         [sys.executable, '-I', '-B', selected['handler']],
-        input=json.dumps(request), text=True, env=env, check=False, timeout=4200,
+        input=json.dumps(request), encoding="utf-8", env=env, check=False, timeout=4200,
     )
     return result.returncode
