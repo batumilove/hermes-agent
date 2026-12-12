@@ -3719,3 +3719,17 @@ patches:
   - scripts/run_tests.sh tests/agent/lsp/test_root_policy.py
   retirement: Remove when upstream guards both preflight and server startup against
     using the shared or profile home as the workspace without excluding nested projects.
+- id: gateway-reply-diagnostics-docs
+  kind: operations
+  rationale: Explain how to distinguish a delayed model response from a connector
+    failure and how the fork protects Hermes data roots during diagnostics.
+  paths:
+  - apps/docs/content/en/user-guide/features/lsp.md
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/developer-guide/gateway-monitoring.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_content_syntax.py tests/docs_site/test_check_doc_links.py
+  - python3 apps/docs/scripts/check_doc_links.py
+  retirement: Remove when upstream documents equivalent root selection and the
+    distinction between gateway health, provider delays and confirmed delivery.

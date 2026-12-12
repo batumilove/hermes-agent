@@ -225,6 +225,25 @@ There are no environment variables for the primary fallback chain — configure 
 
 ---
 
+### Why a fallback can take several minutes
+
+A proxy can return HTTP 503 with `auth_unavailable` and include
+`usage_limit_reached` as the last upstream error. Check both the outer
+status and the underlying reason. The first can trigger a server-error
+retry even when the second indicates an exhausted allowance.
+
+For one affected turn, compare the timestamps of `API call failed`,
+`Retrying API call in`, `Fallback to` and the successful model response.
+For example, a 600-second retry followed by an 11-second fallback call
+can leave a chat waiting more than ten minutes. The delay in that example
+comes from the retry. Use the interval in your own log.
+
+Check the provider's quota and reset time, then run `hermes fallback check`
+in the affected profile. A static check verifies configuration. A live
+check sends individual requests and can incur charges. Neither measures
+how quickly a real turn switches providers. Do not assume an immediate
+switch when a proxy wraps a quota error in a 503.
+
 ## Auxiliary Task Fallback
 
 Hermes uses separate lightweight models for side tasks. Each task has its own provider resolution chain that acts as a built-in fallback system.
