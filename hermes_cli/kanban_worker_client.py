@@ -187,6 +187,10 @@ def _submit() -> Optional[int]:
             # No exit trailer: the task log now belongs to the run that replaced this one.
             print("kanban: this worker's run was reclaimed before it started; exiting", file=sys.stderr)
             return None
+        from hermes_cli.kanban_worker_backend import route
+        backend_result = route(params, board_db)
+        if backend_result is not None:
+            return backend_result
         # Owner startup must never inherit this worker's task/tool/goal identity.
         for key in list(os.environ):
             # The busy timeout is a host tuning knob, not task identity: the answer budget reads it.
