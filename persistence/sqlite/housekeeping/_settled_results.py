@@ -8,6 +8,7 @@ import time
 
 from persistence.authority.vocabulary import RETRY_HORIZON_S, STEERING
 
+from .._schema_ddl import UNSETTLED_ADMISSION_SQL
 from ..conversation._store.retirement import _compact_result
 from ..conversation._store.terminal import RESULT_PREFIX
 
@@ -59,7 +60,7 @@ def _record_mark(conn, state, now):
     """Append ``[now, newest seq]`` and track each unsettled admission once in ``waiting``: None while unsettled,
     then the time of the first mark that sees it settled. A row deleted while unsettled is dropped."""
     unsettled = {str(seq) for seq, in conn.execute(
-        "SELECT seq FROM session_admissions WHERE status!='terminal' OR outcome=?", (STEERING,))}
+        f"SELECT seq FROM session_admissions WHERE {UNSETTLED_ADMISSION_SQL}")}
     waiting = state['waiting']
     for key, at in list(waiting.items()):
         if key in unsettled:

@@ -179,3 +179,30 @@ def test_a_session_deleted_inside_the_horizon_is_left_to_retirement(store, owner
     retired = _stored(store, gone)
     assert _compact(store, clock, T0 + RETRY_HORIZON_S + 1) == 1
     assert _stored(store, gone) == retired and _is_compact(store, kept)
+
+
+def test_hourly_mark_work_is_bounded_with_long_settled_history(store, owner, clock):
+    holder, epoch = owner
+    pending = _admit(store, holder, epoch, "live", "pending")
+
+    def measure(conn):
+        conn.executemany(
+            """INSERT INTO session_admissions
+               (admission_id, request_id, principal_id, target_session_id, lineage_json,
+                payload_json, payload_digest, intent, status, outcome)
+               VALUES (?, ?, 'api', 'live', '[]', '{}', 'digest', 'queue', 'terminal', 'completed')""",
+            ((str(i), str(i)) for i in range(5000)),
+        )
+        ticks = []
+        conn.set_progress_handler(lambda: ticks.append(1), 1000)
+        try:
+            _settled_results.compact_settled_results(conn)
+        finally:
+            conn.set_progress_handler(None, 0)
+        return len(ticks)
+
+    thousands = holder._execute_write(measure)
+    state = json.loads(store.state_meta.get(_settled_results.STATE_KEY))
+    assert state["waiting"] == {str(pending["seq"]): None}
+    # A table scan takes over 20,000 VM steps even with only 5,000 settled rows.
+    assert thousands < 5

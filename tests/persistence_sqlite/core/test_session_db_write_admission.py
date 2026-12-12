@@ -543,3 +543,15 @@ def test_slow_write_warning_carries_live_census(tmp_path, caplog):
         # class default must govern again.
         db.__dict__.pop("_SLOW_WRITE_WARN_S", None)
         db.close()
+
+
+def test_database_admits_a_hundred_streams_during_maintenance(tmp_path):
+    controller = admission.SessionDBWriteAdmission.for_path(tmp_path / "state.db")
+    maintenance = controller.acquire(operation="compact_settled_results")
+    streams = [controller.acquire(session_key=str(i)) for i in range(100)]
+    assert controller.stats()["waiting"] == 100
+    maintenance.release()
+    for token in streams:
+        with token.before(time.monotonic() + 1):
+            assert controller.stats()["in_flight"] == 1
+    assert controller.stats()["waiting"] == controller.stats()["in_flight"] == 0

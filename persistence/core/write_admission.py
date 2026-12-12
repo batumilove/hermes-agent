@@ -25,14 +25,14 @@ def clean_operation(operation: str) -> str:
 _SESSION_DB_WRITE_ADMISSIONS: dict[str, SessionDBWriteAdmission] = {}
 _SESSION_DB_WRITE_ADMISSIONS_LOCK = threading.Lock()
 
-# Defaults: one active write transaction per db file, queue up to 64 waiters
+# Defaults: one active write transaction per db file, queue up to 128 waiters
 # before rejecting. SQLite exposes one writer slot per database file, so the
 # process-wide admission boundary uses that same granularity: independent
 # SessionDB wrappers queue before BEGIN IMMEDIATE rather than convoying inside
 # SQLite's busy wait. Queue-full becomes 429 + Retry-After at agent-serving
 # endpoints (see gateway/write_admission.py).
 _SESSION_DB_ADMISSION_DEFAULT_CAPACITY = 1
-_SESSION_DB_ADMISSION_DEFAULT_QUEUE_LIMIT = 64
+_SESSION_DB_ADMISSION_DEFAULT_QUEUE_LIMIT = 128
 _SESSION_DB_ADMISSION_RETRY_AFTER_S = 1.0
 
 
