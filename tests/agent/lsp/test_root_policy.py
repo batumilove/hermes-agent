@@ -40,6 +40,34 @@ def _service_from(lsp_cfg: dict) -> LSPService:
     return svc
 
 
+def test_data_root_skipped_but_nested_project_enabled(tmp_path, monkeypatch):
+    import asyncio
+
+    home = tmp_path / "data"
+    profile = home / "profiles" / "example"
+    profile.mkdir(parents=True)
+    (home / ".git").mkdir()
+    scratch = profile / "scratch.py"
+    scratch.touch()
+    project = _git_repo(profile, "project")
+    monkeypatch.chdir(home)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+    token = set_hermes_home_override(profile)
+    try:
+        svc = _service_from({"install_strategy": "manual"})
+    finally:
+        reset_hermes_home_override(token)
+    try:
+        assert not svc.enabled_for(str(scratch))
+        with patch.object(svc, "_spawn_client", side_effect=AssertionError("data root reached spawn")):
+            assert asyncio.run(svc._get_or_spawn(str(scratch))) is None
+        assert svc.enabled_for(str(project / "x.py"))
+    finally:
+        svc.shutdown()
+
+
 def test_exclude_roots_skips_matching_root_only(tmp_path, monkeypatch, caplog):
     """A root matching ``lsp.exclude_roots`` never reaches the server — the pre-write snapshot does not
     spawn or wait — while a sibling workspace keeps its diagnostics.  A non-list value fails closed
