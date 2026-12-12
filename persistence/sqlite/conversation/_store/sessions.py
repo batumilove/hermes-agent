@@ -667,10 +667,10 @@ def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
         row = None
     if row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value):
         return
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
-        ("", ActivityProvenance.UNKNOWN.value, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
+                     ("", ActivityProvenance.UNKNOWN.value, session_id))
+    holder._grouped_write(_do, operation="clear_session_activity_labels", patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def update_session_meta(
@@ -678,10 +678,10 @@ def update_session_meta(
 ) -> None:
     """Update model_config and (COALESCE) optionally model."""
     holder.flush_token_counts()  # barrier against queued token deltas — see update_session_model
-    holder._write_sql(
-        "UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
-        (model_config_json, model, session_id),
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET model_config = ?, model = COALESCE(?, model) WHERE id = ?",
+                     (model_config_json, model, session_id))
+    holder._grouped_write(_do, operation="update_session_meta")
 
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
@@ -753,7 +753,7 @@ def _write_model_config_patch(
         if merged is _MODEL_CONFIG_ROW_MISSING:
             return
         conn.execute(sql, params(merged) if params else (merged, session_id))
-    holder._execute_write(_do)
+    holder._grouped_write(_do, operation="_write_model_config_patch")
 
 
 def _merge_model_config_json(

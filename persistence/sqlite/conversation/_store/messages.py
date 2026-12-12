@@ -338,7 +338,7 @@ def _append_messages_in_transaction(holder: StoreHolder, conn, session_id, messa
 _ROW_STATE_KEYS = ("_row_id", DB_ROW_SNAPSHOT, "timestamp")
 
 
-def _execute_transcript_write(holder: StoreHolder, fn, messages: list[dict[str, Any]], **kwargs):
+def _execute_transcript_write(holder: StoreHolder, fn, messages: list[dict[str, Any]], *, group_append=False, **kwargs):
     """``_execute_write(fn)`` for callbacks that stamp row state onto the caller's *messages* (every
     :meth:`_insert_message_rows` caller that passes caller-owned dicts; rewind and import insert fresh copies). Each attempt, and a final failure, restores the caller's
     ``_row_id`` / digest / timestamp: a rolled-back insert's id is reused by SQLite, so a stale stamp
@@ -361,6 +361,8 @@ def _execute_transcript_write(holder: StoreHolder, fn, messages: list[dict[str, 
         _restore()
         return fn(conn)
     try:
+        if group_append and not holder.read_only:
+            return holder._grouped_write(_attempt, **kwargs)
         return holder._execute_write(_attempt, **kwargs)
     except BaseException:
         _restore()

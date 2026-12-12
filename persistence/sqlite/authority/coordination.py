@@ -427,7 +427,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 "DELETE FROM session_turn_leases WHERE conversation_id = ? AND holder = ?",
                 (conversation_id, holder))
         with translated():
-            store._execute_write(_do)
+            store._grouped_write(_do, operation="release_turn_lease")
 
     def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
         if not session_id or not holder:

@@ -72,6 +72,7 @@ class _AdmissionTicket:
     """
 
     __slots__ = (
+        "batch",
         "cancelled",
         "event",
         "granted",
@@ -91,6 +92,7 @@ class _AdmissionTicket:
     )
 
     def __init__(self, seq: int, session_key: Optional[str], operation: str):
+        self.batch = None
         self.seq = seq
         self.session_key = session_key
         self.operation = operation
@@ -294,6 +296,7 @@ class SessionDBWriteAdmission:
         self,
         session_key: Optional[str] = None,
         operation: Optional[str] = None,
+        *, batch: Any = None,
     ) -> _AdmissionToken:
         """Register a write intent; returns a token context manager.
 
@@ -328,7 +331,15 @@ class SessionDBWriteAdmission:
                 operation or "unknown"
             )
             ticket = _AdmissionTicket(next(self._seq), session_key, operation_label)
-            ticket.queue_depth = len(self._waiters) + 1
+            ticket.batch = batch
+            depth = self._waiting_count()
+            ticket.queue_depth = depth + 1
+            # Only a queued tail can accept more work. Grant, shutdown and timeout
+            # remove it under this same lock. A non-batch write is a FIFO barrier.
+            if batch is not None and self._capacity == 1 and self._waiters and depth < self._queue_limit:
+                tail = self._waiters[-1].batch
+                if tail is not None and batch.join(tail):
+                    return _AdmissionToken(self, None)
             ticket.owner_generation = self._owner_generation
             if self._active:
                 owner = next(iter(self._active.values()))
@@ -347,11 +358,10 @@ class SessionDBWriteAdmission:
             ):
                 self._grant_locked(ticket)
             else:
-                if len(self._waiters) >= self._queue_limit:
+                if depth >= self._queue_limit:
                     # Undo the session-order registration before rejecting.
                     if session_key is not None:
                         self._discard_session_ticket_locked(session_key, ticket)
-                    depth = len(self._waiters)
                     raise SessionDBWriteAdmissionFullError(
                         f"SessionDB write admission queue full for this database "
                         f"(waiting={depth} >= queue_limit={self._queue_limit}, "
@@ -474,12 +484,15 @@ class SessionDBWriteAdmission:
                     self._discard_session_ticket_locked(ticket.session_key, ticket)
                 ticket.event.set()
 
+    def _waiting_count(self) -> int:
+        return sum(1 if t.batch is None else len(t.batch) for t in self._waiters)
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "in_flight": self._in_flight,
                 "capacity": self._capacity,
-                "waiting": len(self._waiters),
+                "waiting": self._waiting_count(),
                 "queue_limit": self._queue_limit,
                 "closed": self._closed,
             }

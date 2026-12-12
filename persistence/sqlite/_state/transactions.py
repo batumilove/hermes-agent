@@ -58,6 +58,11 @@ class SessionWriteMixin:
         with self._lock.hold_until(operation_label, "write", deadline=deadline, site=site) as diagnostics:
             yield diagnostics
 
+    def _grouped_write(self: StoreHolder, fn, *, operation, items=1, **kwargs):
+        """Opt in only for short, replayable writes that need no thread-local state."""
+        from .write_group import WriteGroup
+        return WriteGroup(self, fn, items).submit(operation=operation, items=items, **kwargs)
+
     def _execute_write(
         self: StoreHolder,
         fn: Callable[[sqlite3.Connection], T],
@@ -66,6 +71,7 @@ class SessionWriteMixin:
         operation: Optional[str] = None,
         items: Optional[int] = None,
         reason: Optional[str] = None,
+        write_group=None,
     ) -> T:
         """Execute a write transaction with BEGIN IMMEDIATE and jitter retry.
 
@@ -125,7 +131,10 @@ class SessionWriteMixin:
                 admission_ctx = self._write_admission().acquire(
                     session_key=_current_session_key_for_admission(),
                     operation=operation_label,
+                    **({"batch": write_group} if write_group is not None else {}),
                 ).before(call_started + patience_s)
+                if write_group is not None and write_group.joined:
+                    return None
             except SessionDBWriteAdmissionClosedError:
                 # Drain in progress: endpoint admission already fails fast;
                 # the persistence layer stays fail-open so shutdown flushes
@@ -138,6 +147,8 @@ class SessionWriteMixin:
                     if isinstance(admission_token, _AdmissionToken)
                     else None
                 )
+                if write_group is not None:
+                    items = write_group.rows
                 return self._execute_write_admitted(
                     fn,
                     patience_s,
