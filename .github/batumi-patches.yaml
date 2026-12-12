@@ -3733,3 +3733,15 @@ patches:
   - python3 apps/docs/scripts/check_doc_links.py
   retirement: Remove when upstream documents equivalent root selection and the
     distinction between gateway health, provider delays and confirmed delivery.
+- id: proxy-quota-eager-fallback
+  kind: core
+  rationale: Try the configured fallback before a long transport retry when a
+    proxy explicitly reports exhausted upstream quota in a structured 503.
+  paths:
+  - agent/turn_recovery.py
+  - tests/agent/test_run_agent_conversation_recovery.py
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  tests:
+  - scripts/run_tests.sh tests/agent/test_run_agent_conversation_recovery.py tests/agent/test_error_classifier.py
+  retirement: Remove when upstream handles proxy-wrapped quota exhaustion before
+    transport backoff while preserving ordinary 503 retries and partial replies.

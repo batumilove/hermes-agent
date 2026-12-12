@@ -22,7 +22,7 @@ from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _error_payload, classify_api_error
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -1802,6 +1802,16 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     return _genuine
 
 
+def _proxy_quota_exhausted(api_error: Exception) -> bool:
+    """Match the proxy's structured final cause, never quoted exception text."""
+    message = _error_payload(getattr(api_error, "body", None)).get("message")
+    return isinstance(message, str) and bool(re.match(
+        r"auth_unavailable: no auth available \(providers=[^;()]+; "
+        r"last upstream error: usage_limit_reached(?=[:)])",
+        message,
+    ))
+
+
 def route_classified_error(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *, error_msg: str,
     error_context: Any, recovered_with_pool: bool, base_url: Any, model: Any,
@@ -1927,22 +1937,35 @@ def route_classified_error(
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
     _err_ctx = getattr(classified, "error_context", None) or {}
+    # A proxy can wrap exhausted upstream quota in a 503 with a long Retry-After.
+    # Only accelerate a fresh attempt. Keep normal transport backoff if activation fails.
+    proxy_quota = (
+        retry_count == 1
+        and status_code == 503
+        and classified.reason == FailoverReason.overloaded
+        and not _is_output_cap_error
+        and _proxy_quota_exhausted(api_error)
+        and not getattr(agent, "_current_streamed_assistant_text", "")
+        and not any(m.get("_length_continuation_fragment") for m in messages)
+    )
     _should_fallback = (
-        (is_rate_limited and _wrapped_output_cap_budget is None)
+        proxy_quota
+        or (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
     ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
-        # upstream-aggregator 429 — the pool can't help, always fall back.
+        # upstream quota failure — the pool can't help, always fall back.
         # Fixes #11314.
-        _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
+        _is_upstream = proxy_quota or classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
             False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            reason = FailoverReason.upstream_rate_limit if proxy_quota else classified.reason
+            if agent._try_activate_fallback(reason=reason, reset_at=reset_at):
                 return _fallback_break()
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:
