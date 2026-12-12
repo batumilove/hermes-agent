@@ -691,26 +691,37 @@ of those events.
 ### Deploying accepted runtime fixes to the Hermes VM
 
 `hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
-That branch is curated: every runtime fix accepted on `batumi/live` is mirrored onto
-it by cherry-pick, it additionally carries VM-only hot-fixes, and `upstream/main` is
-deliberately not merged into it. Documentation, CI and ownership-only commits are not
-mirrored.
+The curated branch carries accepted `batumi/live` runtime changes and VM-specific fixes.
+It takes individual runtime backports and separately reviewed bulk ports. Keep the deploy
+history linear and retain the immutable source for each bulk import. Standalone docs, CI
+and ownership-only changes stay on the development branches.
 
 1. Find what is missing. For each commit in
    `origin/deploy/hermes-vm-20261106..origin/batumi/live` that touches runtime code,
    check that its added lines are present on the deploy tip.
-2. Mirror it. Cut a branch from `origin/deploy/hermes-vm-20261106`, `git cherry-pick -x`
-   the live commit, and keep every file blob-identical to live except
-   `.github/batumi-patches.yaml`, where the ownership record auto-merges. Open a pull
-   request against `deploy/hermes-vm-20261106`, run the touched tests and
-   `python scripts/check`, and merge.
+2. Prepare a deploy PR in an isolated checkout. Use `git cherry-pick -x` for an individual
+   fix and preserve its source contents where they apply. For a bulk import, start from the
+   accepted live tree and reconcile the VM-only changes against the current deploy tip. Keep
+   an ownership record for each retained difference, rehearse restoring the VM's local edits,
+   and verify the review and simulated squash trees against the version-2 provenance receipt.
+   Keep the immutable source branch reachable and run the affected tests and `python scripts/check`.
+   For the Olympus bulk port and the deploy-only release pin, see [#562](https://github.com/batumilove/hermes-agent/pull/562)
+   and [#563](https://github.com/batumilove/hermes-agent/pull/563).
 3. Update the VM. From the runtime checkout run
    `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
-   refused on this checkout. The updater drains in-flight turns (up to 705 seconds,
-   then a forced restart), auto-stashes and restores local edits, and restarts the
-   gateway, plus the dashboard when the frontend changed.
-4. Verify. The update receipt under `~/.hermes/logs/update_receipts/` is `success`,
-   `hermes lifecycle-lease inspect` reports `status: absent`, `hermes-gateway.service`
-   is active with no unexpected restarts, `.restart_pending.json` is cleared, and
-   `git rev-parse HEAD` equals the deploy tip.
-5. Align `main` with `batumi/live` whenever live moved, as described above.
+   refused on this checkout. Record the four local Kanban files before the update, including
+   the two untracked modules. The updater drains in-flight turns, auto-stashes and restores
+   local edits, and restarts the gateway and any affected dashboard.
+4. Verify the checkout and the running gateway report the deploy SHA. Confirm a `success`
+   update receipt under `~/.hermes/logs/update_receipts/`, an absent lifecycle lease, a cleared
+   `.restart_pending.json`, and dashboard health. Compare the restored Kanban contents against
+   the expected files from the rehearsal. Review the journal for unexpected restarts even when
+   the replacement process is active.
+5. Check the release and plugin environment. `hermes --version` should report the intended
+   release as well as the deploy commit. For an imported release, the resolver needs the
+   pinned annotated tag, its release commit, and the immutable import proof available locally.
+   Verify dependency preparation in the selected PM environment. For tool drift, inspect the
+   gateway service's `HERMES_RUNTIME_DIR` and its checkout's `pm/lock.json` before running a
+   named `hermes pm install` in the owning store. The dashboard checkout uses a different pin
+   in the shared tool store.
+6. Align `main` with `batumi/live` whenever live moved, as described above.
