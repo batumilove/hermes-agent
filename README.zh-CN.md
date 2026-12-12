@@ -32,7 +32,7 @@
 ## 快速安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
 ```
 
 支持 Linux、macOS 和 WSL2。安装程序会自动处理平台特定的配置。

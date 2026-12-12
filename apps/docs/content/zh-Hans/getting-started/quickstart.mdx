@@ -57,11 +57,11 @@ description: "与 Hermes Agent 的第一次对话——从安装到开始聊天�
 
 ### 不使用 Hermes Desktop：
 
-仅安装命令行版本（跟踪 `batumi/live` 分支，使用 `main` 更新通道）：
+仅安装命令行版本（跟踪 `main` 分支，使用 `main` 更新通道）：
 
 ```bash
 # Linux / macOS / WSL2
-curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
 ```
 
 源码脚本通过 PM 准备运行时。此分支支持标准 Linux/macOS（x86_64、ARM64），包括 WSL2 内的 Linux。

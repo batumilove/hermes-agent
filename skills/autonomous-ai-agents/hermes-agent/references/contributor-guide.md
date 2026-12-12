@@ -115,9 +115,9 @@ Do not fake the host by patching `sys.platform` or platform probes.
 
 ### Fork install and update CI
 
-Use `read_file` to load `website/docs/developer-guide/install-ci.md` in the fork
+Use `read_file` to load `apps/docs/content/en/developer-guide/install-ci.md` in the fork
 checkout before diagnosing install/update CI. The guide is also published on
-[GitHub](https://github.com/batumilove/hermes-agent/blob/batumi/live/website/docs/developer-guide/install-ci.md).
+[GitHub](https://github.com/batumilove/hermes-agent/blob/main/apps/docs/content/en/developer-guide/install-ci.md).
 
 - macOS install E2Es use GitHub-hosted `macos-15` runners.
 - Pre-PM macOS installers receive Node 22.23.4 only in their installer subprocess;

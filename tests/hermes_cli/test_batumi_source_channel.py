@@ -1,10 +1,10 @@
-"""The maintained fork source channel follows live; explicit branches remain authoritative."""
+"""The maintained fork source channel follows main; explicit branches remain authoritative."""
 from hermes_cli.source_releases import resolve_source_target
 
 
-def test_main_channel_selects_live_for_maintained_fork():
+def test_main_channel_selects_main_for_maintained_fork():
     target = resolve_source_target("main", repository="batumilove/hermes-agent")
-    assert target.branch == "batumi/live"
+    assert target.branch == "main"
     assert target.repository == "batumilove/hermes-agent"
 
 

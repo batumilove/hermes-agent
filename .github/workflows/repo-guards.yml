@@ -160,22 +160,12 @@ jobs:
       # upstream import (.github/upstream-base); subsequent PRs retain the target-branch gate.
       - name: Judge fork additions against the accepted import or base branch tip
         if: ${{ !cancelled() }}
-        env:
-          # A canonical promotion is proven for its pull request and for the push that lands it
-          # on main. A stable run is a workflow_dispatch, so push-only steps skip.
-          PROMOTE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           git fetch --no-tags https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
           accepted=$(tr -d '[:space:]' < .github/upstream-base)
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
-          set --
-          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] && [ "${PROMOTE:-}" = "true" ]; then
-            git fetch --filter=blob:none --no-tags https://github.com/batumilove/hermes-agent.git \
-              refs/heads/batumi/live:refs/remotes/accepted-canonical/live
-            set -- --canonical-tip refs/remotes/accepted-canonical/live
-          fi
-          BASE=$(python3 -m scripts.fork_check_base --comparison HEAD^1 --official-tip refs/remotes/upstream/main "$@")
+          BASE=$(python3 -m scripts.fork_check_base --comparison HEAD^1 --official-tip refs/remotes/upstream/main)
           python3 scripts/ci/check_blob_size.py --base "$BASE"
 
       # tools/lazy_deps.py is an old-updater stub that only raises or stops for relaunch
@@ -361,9 +351,6 @@ jobs:
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.scan }}
         env:
           GH_TOKEN: ${{ github.token }}
-          # A canonical promotion is proven for its pull request and for the push that lands it
-          # on main. A stable run is a workflow_dispatch, so push-only steps skip.
-          PROMOTE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           set -euo pipefail
           BASE="${{ github.event.pull_request.base.sha }}"
@@ -374,13 +361,7 @@ jobs:
           accepted=$(tr -d '[:space:]' < .github/upstream-base)
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
-          set --
-          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] && [ "${PROMOTE:-}" = "true" ]; then
-            git fetch --filter=blob:none --no-tags https://github.com/batumilove/hermes-agent.git \
-              refs/heads/batumi/live:refs/remotes/accepted-canonical/live
-            set -- --canonical-tip refs/remotes/accepted-canonical/live
-          fi
-          SCAN_BASE=$(python3 -m scripts.fork_check_base --comparison "$BASE" --official-tip refs/remotes/upstream/main "$@")
+          SCAN_BASE=$(python3 -m scripts.fork_check_base --comparison "$BASE" --official-tip refs/remotes/upstream/main)
 
           # Added lines only, excluding lockfiles. An import's exact upstream tree may not be an
           # ancestor after squash/rebase, so compare its trees directly; ordinary PRs keep the
