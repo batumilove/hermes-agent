@@ -1601,6 +1601,29 @@ Numeric YAML keys are automatically normalized to strings.
 
 ## Troubleshooting
 
+### Bot connected but replies are late or missing
+
+Follow one message in the affected profile's `agent.log`. Match the chat,
+topic, session and time. Concurrent conversations can interleave.
+
+1. **Check receipt.** Look for `inbound message: platform=telegram`. If
+   absent, confirm the bot, access rules and polling status. In groups,
+   check whether the message met the mention or trigger rules.
+2. **Check generation.** If the message arrived, check for a queued turn,
+   an approval wait or a provider retry. A long gap before
+   `response ready: platform=telegram` can be a model delay. Compare the
+   retry interval with the time of any [model fallback](../features/fallback-providers.md#why-a-fallback-can-take-several-minutes).
+3. **Check delivery.** `Sending response` records an attempt. Look for
+   send or edit errors, then verify that the final reply appeared in the
+   originating topic. A warning about missing quoted text concerns the
+   earlier message being replied to.
+
+For a fresh test, send a unique short message from your Telegram account
+in that topic. Avoid replaying a command that may already have run.
+Redact identifiers, message bodies and tokens before sharing logs.
+
+### Common symptoms
+
 | Problem | Solution |
 |---------|----------|
 | Bot not responding at all | Verify `TELEGRAM_BOT_TOKEN` is correct. Check `hermes gateway` logs for errors. |
