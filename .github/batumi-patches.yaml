@@ -2889,6 +2889,19 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_session_hygiene_turnhold_adoption.py tests/gateway/test_status_command.py
   retirement: Remove when upstream contains the equivalent SessionDB-owned durable post-response schema,
     transaction boundary, bounded worker handoff, and behavioral regression coverage.
+- id: vm-managed-kanban-workers
+  kind: core
+  rationale: Preserve the VM worker handoff and allow parent-owned local delivery
+    to finish idle scheduled tasks only when their recorded identity still matches.
+  paths:
+  - hermes_cli/kanban_db.py
+  - hermes_cli/kanban_completion_guards.py
+  - hermes_cli/kanban_worker_backend.py
+  - hermes_cli/kanban_worker_client.py
+  - tests/hermes_cli/test_kanban_managed_workers.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_kanban_managed_workers.py tests/hermes_cli/test_kanban_worker_self_register.py
+  retirement: Remove when native dispatch supports the VM handoff and guarded scheduled completion.
 - id: kanban-worker-pid-race-guard
   kind: core
   rationale: 'Guard _set_worker_pid against the fast-worker completion race in the Kanban admission kernel:
