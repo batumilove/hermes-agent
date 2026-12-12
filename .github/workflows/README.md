@@ -26,7 +26,7 @@ workflow wins. Fix this file in the same PR.
 ## Map
 
 ```
-pull_request / push main or batumi/live
+pull_request / push main
  ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release/dispatch only)
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
  │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
@@ -180,7 +180,7 @@ The `CI` workflow reports `All required checks pass`.
 | Event | Behaviour |
 |---|---|
 | `pull_request` (any branch, any path) | The classifier selects lanes from the PR diff. E2E lanes are forced **off**. |
-| `push` to `main` or `batumi/live` | Every lane is on (a push has no PR diff, so the classifier fails open). E2E lanes are forced **off**. PR-only jobs skip. |
+| `push` to `main` | Every lane is on (a push has no PR diff, so the classifier fails open). E2E lanes are forced **off**. PR-only jobs skip. |
 | `workflow_dispatch` | Every lane is on, **E2E included**. Inputs: `release` (strict gate), `strict_acceptance`. |
 | `workflow_call` from `stable-release.yml` or `canary-e2e.yml` | `release: true` and `commit: <claim or canary commit>`. Every lane is forced on, E2E included, with the strict gate. |
 
@@ -311,7 +311,7 @@ enter the environment value:
 - **Release mode:** every required job must be `success`. The PR-only checks are steps of `repo-guards`, which
   runs on every event, so they never reach the gate as a skip.
 
-The `batumi/live` ruleset `19142865` requires both `All required checks pass`
+The `main` ruleset `19142865` requires both `All required checks pass`
 from GitHub Actions (app `15368`) and `Sandchest` (app `5643482`). Strict
 enforcement requires the pull request branch to be up to date with the base.
 
@@ -612,7 +612,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `catalog-tests.yml` | Catalog tests | R | ci |
 | `ci-review-comment.yml` | CI review comment | workflow_run(CI in_progress) | none |
 | `ci-runner-retry.yml` | CI runner retry | workflow_run(CI completed) | none |
-| `ci.yaml` | CI | PR, main, batumi/live, dispatch, call | stable, canary-e2e |
+| `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
 | `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
 | `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |

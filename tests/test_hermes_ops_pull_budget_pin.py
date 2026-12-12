@@ -33,16 +33,13 @@ def test_deployment_surfaces_match_locked_ops_generation() -> None:
         text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
         assert f"ops_sha: {ops_sha}" in text
 
-    # The manual immutable-only bridge deliberately uses a separately reviewed
-    # generation; all other operational surfaces remain bound to the lock.
     bridge = yaml.safe_load(
         (ROOT / ".github/workflows/deploy-compose.yml").read_text(encoding="utf-8")
     )
-    bridge_sha = "c89af38733b73087883609110a0a5e69e83c5c63"
     assert set(bridge["jobs"]) == {"publish"}
     publish = bridge["jobs"]["publish"]
     assert publish["uses"] == (
-        f"batumilove/hermes-ops/.github/workflows/build-image.yml@{bridge_sha}"
+        f"batumilove/hermes-ops/.github/workflows/build-image.yml@{ops_sha}"
     )
-    assert publish["with"]["ops_sha"] == bridge_sha
+    assert publish["with"]["ops_sha"] == ops_sha
     assert publish["with"]["immutable_only"] is True

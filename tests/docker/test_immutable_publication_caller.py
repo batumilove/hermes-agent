@@ -4,7 +4,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-OPS_SHA = "c89af38733b73087883609110a0a5e69e83c5c63"
+LOCK = yaml.safe_load((ROOT / ".github/batumi-components.lock.yaml").read_text())
+OPS_SHA = next(item["commit"] for item in LOCK["components"] if item["id"] == "hermes-ops")
 
 
 def test_publication_is_manual_only_and_has_no_deployment_job():
