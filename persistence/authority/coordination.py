@@ -649,6 +649,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         actions: list[dict[str, Any]],
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
+        routing_metadata: Optional[dict[str, Any]] = None,
     ) -> FinalDeliveryBarrier:
         ...
 
@@ -829,4 +830,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_runtime_retry_candidates(self, platform: str, *, profile: Optional[str] = None, owner: OwnerStamp) -> tuple[RetryCandidate, ...]:
         """One read: the ``failed`` rows on ``platform`` stamped exactly to ``owner`` with the expected profile (``'default'`` for None); ``owner.started_at`` None returns () without a read."""
+        ...
+
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet."""
         ...

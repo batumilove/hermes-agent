@@ -59,6 +59,7 @@ def _acp_launch(runner, source) -> bool:
 
 class GatewayTurnPersistenceMixin:
     if TYPE_CHECKING:
+        def _reply_is_private(self, event: MessageEvent | None) -> bool: ...
         def _event_thread_metadata(self, event: MessageEvent, source: SessionSource) -> dict[str, Any] | None: ...
         def _should_send_voice_reply(self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False) -> bool: ...
 
@@ -183,7 +184,9 @@ class GatewayTurnPersistenceMixin:
         defer_final = bool(
             response and session_key and getattr(event, "_gateway_active_turn_token", None)
             and not getattr(event, "internal", False) and not _intentional_silence
-            and not agent_result.get("already_sent"))
+            and not agent_result.get("already_sent")
+            # A queued private reply can inherit a public opener's active token.
+            and not self._reply_is_private(event))
         if event is not None:
             event._gateway_defer_final_persistence = defer_final
 
@@ -821,11 +824,33 @@ class GatewayTurnPersistenceMixin:
             response = ""
 
         adapter = self._delivery_adapter_for(source)
+        # Realtime supervisor consult: hand the result back to the voice model (it speaks its
+        # own summary) instead of TTS-ing the reply.
+        _rt_consumed = False
+        _rt_controller = self._voice_realtime_controller_for_event(event)  # ty: ignore[missing-attribute]
+        if _rt_controller is not None:
+            try:
+                # A steer interrupts the running consult turn; when the steered follow-up is
+                # drained in-band, ``agent_result`` is the follow-up's (not interrupted) while
+                # ``event.text`` is still the original task — the controller matches both.
+                _rt_consumed = _rt_controller.on_turn_complete(
+                    event.text, response, interrupted=bool(agent_result.get("interrupted")))
+            except Exception:
+                logger.warning("realtime consult completion failed", exc_info=True)
+        if _rt_consumed:
+            # The voice model spoke its own summary. The adapter's auto-TTS would read the full
+            # reply OVER it (classic playback can't be interrupted by voice), and the text posts
+            # to the bound channel only when mirrored.
+            event.voice_reply_consumed = True
+            if self._voice_discord_text_mirror(_rt_controller):  # ty: ignore[missing-attribute]
+                event.voice_text_mirror = True
+            logger.info("[%s] consult reply handed to the realtime voice model (%d chars, text mirror %s)",
+                        source.platform.value, len(response or ""), event.voice_text_mirror)
         # Auto voice reply (TTS audio before the text) unless streaming TTS already delivered audio.
         _streaming_tts_done = adapter is not None and bool(
             getattr(adapter, "_streaming_tts_turn_completed", lambda *_a, **_k: False)(session_key, run_generation)
         )
-        if not getattr(event, "_gateway_defer_final_persistence", False) and not _streaming_tts_done and self._should_send_voice_reply(
+        if not getattr(event, "_gateway_defer_final_persistence", False) and not _rt_consumed and not _streaming_tts_done and self._should_send_voice_reply(
             event, response, agent_messages, already_sent=bool(agent_result.get("already_sent")),
         ):
             await self._send_voice_reply(event, response)

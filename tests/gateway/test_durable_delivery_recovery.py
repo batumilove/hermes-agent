@@ -398,3 +398,20 @@ def test_multi_database_rollback_attempts_later_stores_after_first_is_removed(da
         ledger.release_recoverable_claims(claims)
     assert not root.db_path.exists()
     assert _claim_state(routed) == routed_before
+
+
+def test_durable_relay_receipt_preserves_the_original_route(tmp_path, monkeypatch):
+    monkeypatch.setattr(ledger, "_owner_alive", lambda *_: False)
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        receipt = dict(
+            obligation_id="relay-final", session_key="agent:main:slack:shared", platform="slack",
+            chat_id="shared", thread_id=None, content="reply", adapter_profile="default",
+            actions=[{"action_kind": "finalize_turn", "payload": {}}],
+        )
+        route = {"scope_id": "workspace", "user_id": "original"}
+        store.coordination.create_final_delivery_and_barrier(**receipt, routing_metadata=route)
+        with pytest.raises(ValueError, match="does not match retry"):
+            store.coordination.create_final_delivery_and_barrier(
+                **receipt, routing_metadata={**route, "user_id": "later"})
+        rows = ledger.sweep_recoverable(db_path=tmp_path / "state.db")
+        assert [row["routing_metadata"] for row in rows] == [route]

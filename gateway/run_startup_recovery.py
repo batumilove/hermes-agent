@@ -8,6 +8,10 @@ import logging
 from agent.async_utils import run_sync_in_detached_daemon_thread
 from gateway.config import Platform
 from gateway.delivery_failure import delivery_failure_token
+from gateway.relay.obligation_replay import (
+    record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
+    resolve_obligation_adapter, send_relay_obligation,
+)
 from gateway.run_delivery_recovery import GatewayDurableDeliveryRecoveryMixin
 
 if TYPE_CHECKING:
@@ -28,6 +32,7 @@ async def _receipt_ledger_call(runner, row, operation, *args, **kwargs):
 
 class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
     if TYPE_CHECKING:
+        async def _release_runtime_claim_quiet(self, obligation_id, log_fmt: str, error: str = "send_path_degraded", *, db_path=None) -> None: ...
         async def _arm_flood_timers_for_waiting_rows(self, *, db_path: Path | None = None) -> None: ...
         def _authorization_adapter(self, platform: Platform | None, profile: str | None = None) -> BasePlatformAdapter | None: ...
         @staticmethod
@@ -60,7 +65,6 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             from gateway.delivery_ledger import (
                 ledger_enabled,
                 release_recoverable_claims,
-                sweep_recoverable,
             )
             _release_claims = release_recoverable_claims
 
@@ -74,7 +78,11 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             targets: set[tuple[str, str | None]] = {
                 (platform_value(platform), "default") for platform in self.adapters
             }
+            relay_targets = {p.value for p in relay_fronted_platforms(self.adapters.get(Platform.RELAY))
+                             if relay_obligation_adapter(self, p) is not None}
+            targets.update((platform, "default") for platform in relay_targets)
             if not profile_adapters:
+                targets.update((platform, None) for platform in relay_targets)
                 targets.update((platform_value(platform), None) for platform in self.adapters)
             for profile, adapters in profile_adapters.items():
                 targets.update((platform_value(platform), profile) for platform in adapters)
@@ -134,7 +142,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             logger.debug("delivery ledger sweep failed", exc_info=True)
             return []
 
-    async def _redeliver_claimed_obligations(self, claimed: list) -> int:
+    async def _redeliver_claimed_obligations(self, claimed: list, *, relay_adapter=None) -> int:
         """Redeliver final responses for rows already claimed (and
         resume-cleared) by :meth:`_claim_pending_obligations`.
 
@@ -146,11 +154,8 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             from gateway.delivery_ledger import (
                 RECOVERED_MARKER,
                 mark_attempting,
-                mark_delivered,
                 mark_failed,
                 release_recoverable_claims,
-                release_runtime_claim,
-                is_flood_error,
             )
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
@@ -163,35 +168,11 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
         for row in list(claimed):
             if row.get("adopted"):
                 continue
-            try:
-                platform = Platform(row["platform"])
-            except (ValueError, TypeError, KeyError):
-                logger.debug(
-                    "obligation %s: unknown platform %r",
-                    row["obligation_id"], row.get("platform"),
-                )
-                continue
-            adapter = (self._authorization_adapter(platform, row.get("profile"))
-                       if "profile" in row else self.adapters.get(platform))
+            adapter = await resolve_obligation_adapter(self, row, relay_adapter=relay_adapter)
             if adapter is None:
-                # The adapter was connected when the sweep built its
-                # deliverable set but disappeared before send. Restore this
-                # unconsumed claim so it neither spends an attempt nor remains
-                # owned by a still-live process.
-                try:
-                    last_error = row.get("last_error")
-                    await _receipt_ledger_call(self, row,
-                        release_runtime_claim, row["obligation_id"],
-                        last_error if is_flood_error(last_error) else "send_path_degraded",
-                    )
-                    claimed.remove(row)
-                except Exception:
-                    logger.error(
-                        "obligation %s: failed to release claim after adapter disappeared",
-                        row["obligation_id"],
-                        exc_info=True,
-                    )
+                claimed.remove(row)
                 continue
+            platform = Platform(row["platform"])
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
@@ -244,11 +225,12 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 continue
             claimed.remove(row)
             try:
-                result = await adapter.send(
-                    chat_id=row["chat_id"],
-                    content=content,
-                    metadata=metadata,
-                )
+                if getattr(adapter, "platform", None) is Platform.RELAY and platform is not Platform.RELAY:
+                    result = await send_relay_obligation(self, adapter, row, content, metadata)
+                    if result is None:
+                        continue
+                else:
+                    result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
             except Exception as send_err:
                 logger.warning(
                     "obligation %s: redelivery send raised: %s",
@@ -257,10 +239,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 result = None
             try:
                 if result is not None and getattr(result, "success", False):
-                    settled = await _receipt_ledger_call(self, row,
-                        mark_delivered, row["obligation_id"], expected_attempts=row["attempts"],
-                    )
-                    if settled is False:
+                    if not await record_delivered(self, row):
                         continue
                     # The post-response worker may be sleeping after it
                     # correctly observed this receipt as failed.  Delivery is
@@ -276,6 +255,10 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                         row["platform"], row["chat_id"],
                         row["obligation_id"], row["attempts"],
                     )
+                elif result is not None and relay_refused_before_sending(adapter, row, result):
+                    await self._release_runtime_claim_quiet(
+                        row["obligation_id"], "failed to refund unsent relay obligation %s",
+                        error=result.error, db_path=row.get("db_path"))
                 else:
                     await _receipt_ledger_call(self, row,
                         mark_failed,

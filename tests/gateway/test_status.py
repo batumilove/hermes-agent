@@ -63,6 +63,16 @@ class TestGatewayPidState:
 
         assert status.is_gateway_runtime_lock_active() is False
 
+    def test_runtime_lock_probe_never_creates_the_lock_file(self, tmp_path):
+        class RemovedSinceItsCheck(type(tmp_path)):
+            def exists(self, *, follow_symlinks=True):  # the file was there when the probe looked
+                return True
+
+        lock = RemovedSinceItsCheck(tmp_path / "gateway.lock")
+
+        assert status.is_gateway_runtime_lock_active(lock) is False
+        assert not (tmp_path / "gateway.lock").exists()
+
 
     def test_get_running_pid_cached_invalidates_when_pid_file_changes(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1924,3 +1934,63 @@ class TestRuntimeStatusWriteLockBounded:
             release.set()
             holder.join(timeout=5)
             status_sequence._latest_serial_status_sequence = 0
+
+
+def test_strict_gateway_identity_adopts_held_lock_when_pid_file_is_gone(tmp_path, monkeypatch):
+    """A held lock whose record validates against the live process IS the gateway's identity: a
+    --replace relaunch (or a launch-service gateway, #110166) leaves gateway.lock without
+    gateway.pid, and raising there aborted every following `hermes update` (#123430)."""
+    pid_path = tmp_path / "gateway.pid"
+    lock_path = tmp_path / "gateway.lock"
+    record = {"pid": 123, "start_time": 10.0, "kind": "hermes-gateway",
+              "argv": ["python", "-m", "hermes_cli.main", "gateway", "run", "--replace"]}
+    lock_path.write_text(json.dumps(record), encoding="utf-8")
+    monkeypatch.setattr(status, "_get_gateway_lock_path", lambda _path=None: lock_path)
+    monkeypatch.setattr(status, "_is_gateway_runtime_lock_active_strict", lambda _path=None: True)
+    monkeypatch.setattr(status, "_pid_exists", lambda _pid: True)
+    monkeypatch.setattr(status, "_get_process_start_time", lambda _pid: 10.0)
+    monkeypatch.setattr(status, "_read_process_cmdline", lambda _pid: "python -m hermes_cli.main gateway run --replace")
+    monkeypatch.setattr(status, "_IS_WINDOWS", False)
+
+    assert status.get_running_pid_identity_strict(pid_path) == (123, 10.0)
+    # The lock alone is still held to the full proof: a recycled PID is refused, not adopted.
+    monkeypatch.setattr(status, "_get_process_start_time", lambda _pid: 20.0)
+    with pytest.raises(RuntimeError, match="identity changed"):
+        status.get_running_pid_identity_strict(pid_path)
+
+
+def test_pid_record_names_the_entry_point_under_an_inline_launcher(tmp_path, monkeypatch):
+    """The published launcher script runs `python -I -c <script> gateway run`, so sys.argv[0] is
+    "-c"; the persisted record must still read as a gateway when the live cmdline is unreadable
+    (#124029, #123151)."""
+    import types
+
+    entry = types.SimpleNamespace(__file__="/opt/Hermes Agent/hermes-agent/hermes_cli/main.py")
+    monkeypatch.setitem(status.sys.modules, "hermes_cli.main", entry)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(status.sys, "argv", ["-c", "gateway", "run"])
+    record = status._build_pid_record()
+    assert record["argv"] == [entry.__file__, "gateway", "run"]
+    assert status._record_looks_like_gateway(record)
+
+
+def test_retained_gateway_state_keeps_watchdog_degraded_like_startup_failed():
+    """A watchdog-stamped ``degraded`` of a dead process is a current failure under the same rule as
+    ``startup_failed`` (#113372): kept while the operator wants the gateway running, ``stopped`` once
+    ``hermes gateway stop`` records the intent. The startup-time ``degraded`` (retryable platforms, no
+    watchdog exit_reason) of a dead process is just ``stopped``."""
+    watchdog = {"gateway_state": "degraded", "exit_reason": "loop_liveness_watchdog"}
+    assert status.retained_gateway_state(watchdog) == "degraded"
+    assert status.retained_gateway_state({**watchdog, "exit_reason": "shutdown_watchdog"}) == "degraded"
+    assert status.retained_gateway_state({**watchdog, "desired_state": "stopped"}) == "stopped"
+    assert status.retained_gateway_state({"gateway_state": "degraded", "exit_reason": None}) == "stopped"
+    assert status.retained_gateway_state({"gateway_state": "startup_failed", "exit_reason": "x"}) == "startup_failed"
+
+
+@pytest.mark.platforms("windows")
+def test_runtime_lock_probe_writes_nothing_into_an_empty_lock_file(tmp_path):
+    lock = tmp_path / "gateway.lock"
+    lock.write_bytes(b"")
+
+    assert status.is_gateway_runtime_lock_active(lock) is False
+    assert lock.read_bytes() == b""
