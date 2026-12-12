@@ -76,8 +76,12 @@ def write_catalog_sidecar_record(target: Path, catalog: dict, sha: str) -> None:
         "installed_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
         .replace("+00:00", "Z"),
     }
+    path = target / CATALOG_SIDECAR
     try:
-        (target / CATALOG_SIDECAR).write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+        # The repo may ship this name (even as a symlink): drop the entry and create a fresh file.
+        path.unlink(missing_ok=True)
+        with path.open("x", encoding="utf-8") as f:
+            f.write(json.dumps(sidecar, indent=2) + "\n")
     except OSError as exc:
         logger.warning("Failed to write catalog sidecar in %s: %s", target, exc)
 
@@ -153,7 +157,10 @@ _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holograp
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     source = str(record.get("source") or "").split("#", 1)[0]
-    entry = get_live_catalog_entry(_HANDOFF_REPOS.get(_normalize_repo(source), ""))
+    name = _HANDOFF_REPOS.get(_normalize_repo(source))
+    if not name:
+        return None
+    entry = get_live_catalog_entry(name)
     if entry is None:
         return None
     sha = str(record.get("revision") or "").lower()

@@ -104,6 +104,9 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "smoke-win32-x64": ("windows", "smoke"),
     "candidate-manifest": ("bundles",),
     "publish-bundles": ("bundles",),
+    # The stable gate that turns a run publishable before its test callers finish (a release
+    # with no bundles has nothing to ship early: it waits for complete).
+    "publishable": ("bundles",),
     # A canary only advances channels, so it publishes only the full desktop set they serve.
     "publish-canary": ("desktop-channel",),
     # A commit build publishes only its claim archive's builds page, listing the bundles it built.
@@ -111,9 +114,11 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "transitions-darwin-arm64": ("macos-arm64", "upgrade"),
     "transitions-darwin-x64": ("macos-intel", "upgrade"),
     "transitions-win32": ("windows", "upgrade"),
+    "windows-baseline": ("windows", "upgrade"),
     "macos-packaged-arm64": ("macos-arm64", "upgrade"),
     "macos-packaged-x64": ("macos-intel", "upgrade"),
     "windows-packaged": ("windows", "upgrade"),
+    "windows-packaged-wait": ("windows", "upgrade"),
 }.items()}
 
 # Diagnostic builds run in parallel on canaries (and when opted into) without entering
@@ -132,6 +137,7 @@ CANDIDATE_CALLS = tuple(job for job in JOB_LANES
 POLICIES = ("stable", "canary", "commit")
 POLICY_JOBS: dict[str, frozenset[str]] = {
     "publish-bundles": frozenset({"stable"}),
+    "publishable": frozenset({"stable"}),
     "publish-canary": frozenset({"canary"}),
     "publish-commit": frozenset({"commit"}),
     "publish-docker": frozenset({"stable", "canary"}),

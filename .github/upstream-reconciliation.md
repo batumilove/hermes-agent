@@ -1,3 +1,30 @@
+# Official upstream reconciliation, 2026-12-12
+
+This review covers 2,199 official commits from `a484ba0bd9e7` through
+`0d1146454c1f98757ec420f14ab480c29dc8367e`. The fork baseline is protected
+`main` at `463bbd8f2156`. Verify the version-2 receipt and the complete
+`plugin-catalog` tree against this pinned batch before merging. Keep the
+immutable source branch reachable after the linear review lands.
+
+## Integration details
+
+- Voice input still gets a spoken reply when the response includes a non-audio
+  attachment. An attached audio file suppresses automatic synthesis for voice
+  input. Deferred text replies keep the gateway’s voice-mode decision.
+- Delivery retries use the database and attempt number of the original receipt.
+  Relay replay takes its routing from the failed send. Scheduled Telegram sends
+  preserve the distinction between forum threads and direct-message topics.
+  A queued private Slack reply cannot inherit public recovery from the opener.
+- Session switches persist outside the shared routing lock. A failed write
+  rolls back only the route it replaced. Detached compression follows its own
+  lineage without moving the chat's active binding.
+- Release retries track Apple Silicon and Intel builds separately. Fork CI
+  runs on GitHub-hosted Linux and macOS runners. The upstream-only Docker
+  preview and Windows dependency warmer retain their repository conditions.
+- The daily sync targets `main`. A failed PR creation step leaves the accepted
+  upstream base unchanged. Verify the scheduled run and the resulting PR
+  separately from the local import checks.
+
 # Official upstream reconciliation, 2026-12-10
 
 This batch advances the accepted upstream base from `c55af2c93b9d` to
@@ -696,16 +723,24 @@ and ownership-only changes stay on the development branches.
    Keep the immutable source branch reachable and run the affected tests and `python scripts/check`.
    For the Olympus bulk port and the deploy-only release pin, see [#562](https://github.com/batumilove/hermes-agent/pull/562)
    and [#563](https://github.com/batumilove/hermes-agent/pull/563).
-3. Update the VM. From the runtime checkout run
-   `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
-   refused on this checkout. Record the four local Kanban files before the update, including
-   the two untracked modules. The updater drains in-flight turns, auto-stashes and restores
-   local edits, and restarts the gateway and any affected dashboard.
-4. Verify the checkout and the running gateway report the deploy SHA. Confirm a `success`
-   update receipt under `~/.hermes/logs/update_receipts/`, an absent lifecycle lease, a cleared
-   `.restart_pending.json`, and dashboard health. Compare the restored Kanban contents against
-   the expected files from the rehearsal. Review the journal for unexpected restarts even when
-   the replacement process is active.
+3. Record the gateway generation, checkout SHA, and local changes, including untracked
+   files. From an external session in the runtime checkout, run
+   `hermes update --yes --branch deploy/hermes-vm-20261106` for a clean update.
+   The updater drains active turns and restarts affected services. This checkout requires
+   an explicit branch.
+
+   For the one-time transition to [#571](https://github.com/batumilove/hermes-agent/pull/571),
+   first verify that the deploy tip contains the reviewed Kanban worker and LSP changes.
+   Back up and checksum all seven local files, including the two formerly untracked
+   Kanban modules. If those are the only changes, run
+   `hermes update --yes --keep-stash --branch deploy/hermes-vm-20261106` instead.
+   Preserve the backup and the parked stash. Applying the old files over the tracked
+   versions would undo the reviewed changes. Review any additional edits separately.
+4. Match the clean checkout and the running gateway's code SHA to the deploy tip. Confirm
+   a successful `update_*.json` receipt under `~/.hermes/logs/update_receipts/`, an absent
+   lifecycle lease, a cleared `.restart_pending.json`, and a healthy dashboard. Check the
+   current gateway process owns its adapter records, compare job health with the preflight
+   baseline, and review the journal for unexpected restarts.
 5. Check the release and plugin environment. `hermes --version` should report the intended
    release as well as the deploy commit. For an imported release, the resolver needs the
    pinned annotated tag, its release commit, and the immutable import proof available locally.

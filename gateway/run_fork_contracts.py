@@ -741,7 +741,8 @@ class GatewayForkContractsMixin:
         profile_scope = ExitStack()
         try:
             handoff.receipt_attempted = True
-            from gateway.delivery_ledger import compute_obligation_id
+            from gateway.delivery_ledger import compute_obligation_id, _routing_snapshot
+            from gateway.config import Platform
 
             # The adapter completes delivery in a deferred thread.  Reinstall
             # the profile captured when the handoff was built so this commit
@@ -783,6 +784,9 @@ class GatewayForkContractsMixin:
             handoff.delivery_platform = str(getattr(source.platform, "value", source.platform))
             handoff.delivery_adapter_profile = adapter_profile
             handoff.delivery_adapter_ref = adapter
+            routing = {}
+            if adapter is not None and adapter.platform is Platform.RELAY:
+                routing = _routing_snapshot(adapter._final_delivery_metadata(source, {}))
             store.coordination.create_final_delivery_and_barrier(
                 obligation_id=obligation_id,
                 session_key=handoff.session_key,
@@ -793,6 +797,7 @@ class GatewayForkContractsMixin:
                 content=text_content,
                 adapter_profile=adapter_profile,
                 actions=handoff.actions_for_text(text_content),
+                routing_metadata=routing,
             )
             handoff.obligation_id = obligation_id
             controller = getattr(self, "_post_response_controller", None)

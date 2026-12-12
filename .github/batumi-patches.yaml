@@ -191,9 +191,10 @@ patches:
   - gateway/slash_commands_session.py
   - tests/gateway/test_compress_command.py
   - tests/gateway/test_manual_compression_route_custody.py
+  - tests/gateway/test_messaging_session_compress.py
   - tests/gateway/test_telegram_topic_session_switch.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_manual_compression_route_custody.py tests/gateway/test_compress_command.py tests/gateway/test_routing_save_fast_path.py
+  - scripts/run_tests.sh tests/gateway/test_manual_compression_route_custody.py tests/gateway/test_messaging_session_compress.py tests/gateway/test_compress_command.py tests/gateway/test_routing_save_fast_path.py
   - scripts/run_tests.sh tests/gateway/test_telegram_topic_session_switch.py
   retirement: Remove when upstream manual compression uses equivalent durable
     route ownership and preserves a newer binding during child persistence.
@@ -1083,6 +1084,7 @@ patches:
   - scripts/ci/reviewed_npm_archive.py
   - scripts/ci/check_profile_archive_boundary.py
   - tests/scripts/test_check_profile_archive_boundary.py
+  - tests/ci/docker_preview/test_preview_workflow.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
   - tests-js/css-what-compat.test.mjs
@@ -2328,7 +2330,11 @@ patches:
     cleanup while retaining ownership of non-cancellable worker operations.
     Keep the topic-recovery stamp process-local and preserve fresh session routes and independent
     durable notices through an exhausted overflow replay.
+    Relay retries keep the original receipt database and attempt number. Private Slack replies stay outside public recovery.
   paths:
+  - gateway/relay/obligation_replay.py
+  - tests/gateway/test_relay_obligation_routing.py
+  - tests/gateway/test_slack_slash_private_reply.py
   - gateway/delivery_ledger.py
   - gateway/platforms/base.py
   - gateway/run.py
@@ -2384,6 +2390,7 @@ patches:
   - tests/gateway/test_clean_shutdown_marker.py
   - tests/gateway/test_platform_allow_silence.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_relay_obligation_routing.py tests/gateway/test_slack_slash_private_reply.py tests/gateway/test_durable_delivery_recovery.py
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py
     tests/gateway/test_delivery_ledger_producer.py tests/gateway/test_gateway_shutdown.py tests/gateway/test_restart_drain.py
     tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -3222,7 +3229,10 @@ patches:
     a Blacksmith installation for this fork.
     Give historical pre-PM macOS installers a compatible Node runtime while
     retaining locked current tooling for the driver and updater.
+    Keep Intel and Apple Silicon builds independently reusable on release retries and use GitHub-hosted runners for fork workflows.
   paths:
+  - scripts/releases/resume.py
+  - tests/scripts/test_release_resume.py
   - .github/batumi-patches.yaml
   - .github/workflows/bootstrap-installer-build.yml
   - .github/workflows/bootstrap-installer.yml
@@ -3351,6 +3361,7 @@ patches:
   - tests/scripts/test_release_canary_git.py
   - tests/scripts/test_windows_autoupdate_inspection.py
   tests:
+  - scripts/run_tests.sh tests/scripts/test_release_resume.py tests/ci/test_stable_release_graph.py
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_cross_vm_fs_wal_refusal.py tests/persistence_sqlite/core/test_guest_durability_barriers.py
   - scripts/run_tests.sh tests/hermes_platform tests/scripts/test_supported_release_platforms.py tests/scripts/install/test_install_sh_termux_refusal.py tests/hermes_cli/test_shared_metrics_harness.py
   - scripts/run_tests.sh tests/scripts/test_job_groups.py tests/scripts/test_release_lanes.py tests/scripts/test_release_entrypoint.py tests/scripts/test_release_channels.py tests/scripts/test_stable_release.py tests/scripts/test_release_artifacts.py tests/scripts/test_release_darwin.py

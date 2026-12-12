@@ -432,21 +432,22 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
 
     async def _redeliver_failed_obligations_for_platform(
-        self, platform: Platform, *, profile: Optional[str] = None, db_path=None,
+        self, platform: Platform, *, relay_adapter=None, profile: Optional[str] = None, db_path=None,
     ) -> int:
         """Replay one adapter identity's transient failures after reconnect: the startup sweep cannot
         claim live-owner rows, so ``send_path_degraded`` responses would otherwise stay failed until
         the next restart. Best-effort; reuses the startup redelivery contract."""
         if db_path is None and callable(getattr(
                 getattr(self, "_post_response_controller", None), "_round_robin_db_paths", None)):
-            return await self._redeliver_registered_databases(platform, profile)
+            return await self._redeliver_registered_databases(platform, profile, relay_adapter=relay_adapter)
         claimed = []
         try:
             try:
                 from gateway.delivery_ledger import ledger_enabled
                 if not await run_sync_in_detached_daemon_thread(ledger_enabled):
                     return 0
-                claimed = await self._claim_runtime_delivery_rows(platform, profile, db_path)
+                claimed = await self._claim_runtime_delivery_rows(
+                    platform, profile, db_path, relay_reconnected=relay_adapter is not None)
             except Exception:
                 logger.debug(
                     "runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True,
@@ -464,7 +465,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                         error=row.get("last_error") or "send_path_degraded",
                         **({"db_path": row["db_path"]} if row.get("db_path") is not None else {}),
                     )
-            return await self._redeliver_claimed_obligations(sendable)
+            return await self._redeliver_claimed_obligations(sendable, **({"relay_adapter": relay_adapter} if relay_adapter is not None else {}))
         except asyncio.CancelledError:
             if claimed:
                 rollback = self._retain_background_task(asyncio.create_task(
