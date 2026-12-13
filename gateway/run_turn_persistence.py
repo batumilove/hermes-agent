@@ -182,6 +182,7 @@ class GatewayTurnPersistenceMixin:
             response = _sanitize_gateway_final_response(source.platform, response)
         defer_final = bool(
             response and session_key and getattr(event, "_gateway_active_turn_token", None)
+            and not getattr(event, "_reply_private", False)
             and not getattr(event, "internal", False) and not _intentional_silence
             and not agent_result.get("already_sent"))
         if event is not None:
