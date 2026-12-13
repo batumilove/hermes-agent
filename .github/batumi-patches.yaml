@@ -3674,3 +3674,15 @@ patches:
   - scripts/run_tests.sh tests/agent/test_run_agent_conversation_recovery.py tests/agent/test_error_classifier.py
   retirement: Remove when upstream handles proxy-wrapped quota exhaustion before
     transport backoff while preserving ordinary 503 retries and partial replies.
+- id: systemd-post-teardown-budget
+  kind: core
+  rationale: A long drain can leave less time than the normal executor grace and
+    cleanup timeout. Keep both waits inside the original systemd stop budget.
+  paths:
+  - gateway/run_bootstrap.py
+  - gateway/run_exit_backstop.py
+  - tests/gateway/test_gateway_process_exit.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_gateway_process_exit.py tests/gateway/test_signal_shutdown_exit_code.py
+  retirement: Remove once upstream bounds the post-teardown wait and cleanup by
+    the remaining service stop time across repeated termination signals.
