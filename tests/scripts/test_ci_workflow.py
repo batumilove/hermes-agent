@@ -14,10 +14,10 @@ def _workflow():
     return yaml.safe_load(WORKFLOW.read_text())
 
 
-def test_ci_runs_review_and_live_candidates():
+def test_ci_runs_review_and_main_candidates():
     triggers = _workflow().get('on', _workflow().get(True))
     assert {'pull_request', 'workflow_dispatch'} <= triggers.keys()
-    assert 'batumi/live' in triggers['push']['branches']
+    assert 'main' in triggers['push']['branches']
 
 
 def test_required_aggregate_includes_all_fork_gates():

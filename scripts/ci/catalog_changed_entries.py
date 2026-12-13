@@ -57,12 +57,6 @@ def authenticate_official_import() -> None:
                "https://github.com/NousResearch/hermes-agent.git",
                "refs/heads/main:refs/remotes/official-catalog/main")
     args = ["--comparison", "HEAD^1", "--official-tip", "refs/remotes/official-catalog/main"]
-    if (os.environ.get("GITHUB_REPOSITORY") == "batumilove/hermes-agent"
-            and os.environ.get("GITHUB_BASE_REF") == "main"):
-        _git_lines("fetch", "--filter=blob:none", "--no-tags",
-                   "https://github.com/batumilove/hermes-agent.git",
-                   "refs/heads/batumi/live:refs/remotes/accepted-canonical/live")
-        args += ["--canonical-tip", "refs/remotes/accepted-canonical/live"]
     subprocess.run([sys.executable, "scripts/ci/catalog_upstream_import.py", *args],
                    check=True, timeout=_GIT_SECONDS)
 

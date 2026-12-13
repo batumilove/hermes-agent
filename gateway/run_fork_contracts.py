@@ -13,7 +13,6 @@ if TYPE_CHECKING:
     from typing import Callable, TypeVar
     from gateway.session import SessionSource
     from gateway.session import SessionStore
-    from hermes_state import AsyncSessionDB
     from gateway.platforms.base import BasePlatformAdapter
     from persistence_assembly import Persistence
     _T = TypeVar("_T")
@@ -176,7 +175,6 @@ class GatewayForkContractsMixin:
         async def _cleanup_agent_resources_off_loop(self, agent: Any, *, context: str='', session_key: Optional[str]=None, timeout: Optional[float]=None) -> bool: ...
         def _commit_then_release_soft(self, agent: Any, key: str) -> bool: ...
         def _delivery_adapter_for(self, source: SessionSource | None) -> BasePlatformAdapter | None: ...
-        def _open_session_db_for_active_scope(self, raise_on_error: bool = False) -> AsyncSessionDB | None: ...
         def _persist_active_agents(self) -> None: ...
         def _release_running_agent_state(self, session_key: str, *, run_generation: Optional[int]=None, _persist: bool=True) -> bool: ...
         _restart_drain_timeout: float
@@ -221,15 +219,6 @@ class GatewayForkContractsMixin:
         # minus a fixed headroom so we never exceed the systemd stop budget.
         systemd_stop_timeout = max(60.0, configured) + 30.0
         return max(0.0, min(configured, systemd_stop_timeout - self._stopsec_headroom))
-
-    async def _async_session_db_for_active_scope(self) -> Any:
-        """Resolve the raw task-local DB for cancellation-safe daemon operations."""
-        from gateway.run import _SESSION_DB_UNPINNED, run_sync_in_detached_daemon_thread
-        from hermes_state import AsyncSessionDB
-        handle = getattr(self, "_session_db_pinned", _SESSION_DB_UNPINNED)
-        if handle is _SESSION_DB_UNPINNED:
-            handle = await run_sync_in_detached_daemon_thread(self._open_session_db_for_active_scope)
-        return handle._db if isinstance(handle, AsyncSessionDB) else handle
 
     def _active_delegation_count(self) -> int:
         """Count detached async-delegation units running outside this gateway.

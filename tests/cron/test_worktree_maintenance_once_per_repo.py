@@ -22,7 +22,7 @@ def _git_repo(path):
 
 
 def test_source_checkout_maintenance_follows_install_root(tmp_path, monkeypatch):
-    from cron import jobs, scheduler_worktree
+    from cron import jobs, scheduler
     from hermes_cli import _startup_fast, worktree_registry
 
     install = _git_repo(tmp_path / "install")
@@ -30,7 +30,7 @@ def test_source_checkout_maintenance_follows_install_root(tmp_path, monkeypatch)
     monkeypatch.setattr(_startup_fast, "__file__", str(install / "hermes_agent/hermes_cli/_startup_fast.py"))
     monkeypatch.setattr(worktree_registry, "registered_repos", list)
     monkeypatch.setattr(jobs, "load_jobs", list)
-    assert scheduler_worktree._worktree_maintenance_repos() == [str(install)]
+    assert scheduler._worktree_maintenance_repos() == [str(install)]
 
 
 def test_profiles_sharing_a_repo_prune_it_once_per_interval(tmp_path, monkeypatch):

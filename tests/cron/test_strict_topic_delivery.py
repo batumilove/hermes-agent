@@ -22,12 +22,17 @@ def test_scheduler_marks_topic_strict(monkeypatch):
     assert media.get('strict_topic') is True
 
 
-def test_scheduler_new_topic_preference_cannot_replace_explicit_topic():
-    from cron.scheduler_topics import _maybe_assign_fresh_telegram_cron_thread
+def test_scheduler_new_topic_preference_cannot_replace_explicit_topic(monkeypatch):
+    import cron.scheduler_delivery as delivery
     target = {'platform': 'telegram', 'chat_id': '407304892', 'thread_id': '333907'}
-    result = _maybe_assign_fresh_telegram_cron_thread({'id': 'synthetic'}, target,
-        {'cron': {'telegram_new_thread_per_output': True}})
-    assert result == target
+    adapter = TelegramAdapter.__new__(TelegramAdapter)
+    monkeypatch.setattr(delivery, '_resolve_target_transport', lambda *args: ((None, NS(extra={}), adapter, {}), None))
+    result = delivery._prepare_target_delivery(
+        {'id': 'synthetic', 'origin': target}, target, adapters={}, loop=NS(is_running=lambda: True),
+        config=NS(), notify_delivery=True, mirror_enabled=False, mirror_text='', delivery_errors=[],
+        user_cfg={'cron': {'telegram_new_thread_per_output': True}})
+    assert result.thread_id == '333907'
+    assert not result.fresh_telegram_topic_assigned
 
 
 def test_live_thread_rejection_never_discards_strict_topic():
@@ -76,7 +81,6 @@ def test_scheduler_inchannel_cannot_flatten_explicit_telegram_topic(monkeypatch)
     adapter = NS(supports_inchannel_continuable=True)
     monkeypatch.setattr(d, '_resolve_origin', lambda job: origin)
     monkeypatch.setattr(d, '_resolve_target_transport', lambda *a: ((None, NS(extra={}), adapter, {}), None))
-    monkeypatch.setattr(d, '_maybe_assign_fresh_telegram_cron_thread', lambda job, target, *a, **k: target)
     monkeypatch.setattr(d, '_resolve_cron_surface_mode', lambda *a: 'in_channel')
     target = d._prepare_target_delivery({'id': 'synthetic'}, dict(origin), adapters={},
         loop=NS(is_running=lambda: True), config=NS(), notify_delivery=True,

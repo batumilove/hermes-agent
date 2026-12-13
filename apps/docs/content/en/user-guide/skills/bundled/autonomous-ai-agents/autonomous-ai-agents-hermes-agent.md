@@ -33,7 +33,7 @@ The following is the complete skill definition that Hermes loads when this skill
 
 Hermes Agent is an open-source AI agent framework by Nous Research that runs in your terminal, a native desktop app, messaging platforms, and IDEs. It's in the same category as Claude Code (Anthropic), Codex (OpenAI), and OpenClaw — autonomous coding and task-execution agents that use tool calling to interact with your system. Hermes works with any LLM provider (OpenRouter, Anthropic, OpenAI, Google, DeepSeek, xAI, local models, and 20+ others).
 
-This fork supports standard Linux and macOS on x86_64 and ARM64, including Linux inside WSL2. Native Windows and Android/Termux are unsupported. Follow the [fork platform policy](https://github.com/batumilove/hermes-agent/blob/batumi/live/apps/docs/content/en/getting-started/platform-support.md); upstream documentation may describe additional platforms.
+This fork supports standard Linux and macOS on x86_64 and ARM64, including Linux inside WSL2. Native Windows and Android/Termux are unsupported. Follow the [fork platform policy](https://github.com/batumilove/hermes-agent/blob/main/apps/docs/content/en/getting-started/platform-support.md); upstream documentation may describe additional platforms.
 
 What makes Hermes different:
 
@@ -58,7 +58,7 @@ feed and affected services; let it perform its documented restart within existin
 user authorization. Do not require a bespoke controller or sealed activation
 bundle, manually switch a live release, or bypass lifecycle guards. Unsupported
 exported releases need a supported migration. See the fork's
-[update guide](https://github.com/batumilove/hermes-agent/blob/batumi/live/apps/docs/content/en/getting-started/updating.md).
+[update guide](https://github.com/batumilove/hermes-agent/blob/main/apps/docs/content/en/getting-started/updating.md).
 
 This skill is a concise operating guide, not the complete source of truth for every Hermes feature. If a Hermes feature, command, or setting is not mentioned here or in a reference, do not treat that absence as evidence that it does not exist. Check the live repository and official docs before giving a negative answer.
 
@@ -74,7 +74,7 @@ Never answer "Hermes can't do that" from memory. Hermes ships far more than this
 
 ```bash
 # Install (shell installer — bootstraps PM, Python, dependencies, and the launcher)
-curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
 
 # Interactive chat (default surface; set display.interface: tui to launch the Ink TUI instead)
 hermes
@@ -247,7 +247,7 @@ terminal(command="tmux new-session -d -s resumed 'hermes --resume 20260225_14305
 - **Webapp** (`hermes webapp`) — the same redesigned Desktop workspace served in a browser by the gateway (including Bot Mode: **Agents** and **Group chats** in the sidebar, **Routines**, **Library**, **Hermes Market**, file tree, Git review, previews, and host terminal — not the standalone Web Dashboard). Native-only features (global shortcuts, HUD/always-on-top overlays, OS-window inspection, external-terminal launch, updater) stay in Electron; Agent Screen and microphone/clipboard features need HTTPS or `127.0.0.1` (`localhost`).
 - **Web dashboard** (`hermes dashboard`) — full admin panel: messaging channels, MCP servers, webhooks, memory, profile builder, plus an embedded `hermes --tui` chat. Secured behind an OAuth/token gate.
 - **Ink TUI** (`hermes --tui` or `display.interface: tui`) — terminal UI with docked widget apps — `references/tui-widgets.md`.
-- **OpenAI-compatible proxy** (`hermes proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it — no API key.
+- **OpenAI-compatible proxy** (`hermes proxy`) — a local OpenAI API backed by whichever OAuth provider you're signed into. Point Codex CLI, Aider, Cline, or any script at it, using the API key `hermes proxy start` prints (also in `$HERMES_HOME/proxy_token`).
 
 ## Hard Invariants (never violate, regardless of what you loaded)
 

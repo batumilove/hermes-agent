@@ -77,7 +77,6 @@ def world(tmp_path):
     _git(tmp_path, "clone", "-q", str(upstream), str(fork))
     _git(fork, "config", "user.name", "Test")
     _git(fork, "config", "user.email", "test@example.com")
-    _git(fork, "switch", "-c", "batumi/live")
     (fork / ".github").mkdir()
     (fork / BASE).write_text(base + "\n", encoding="utf-8")
     (fork / ".github/batumi-patches.yaml").write_text(
@@ -88,7 +87,7 @@ def world(tmp_path):
     origin = tmp_path / "origin.git"
     _git(tmp_path, "init", "--bare", "-q", str(origin))
     _git(fork, "remote", "set-url", "origin", str(origin))
-    _git(fork, "push", "-q", "origin", "batumi/live")
+    _git(fork, "push", "-q", "origin", "main")
     _git(fork, "config", f"url.file://{upstream}.insteadOf", "https://github.com/NousResearch/hermes-agent.git")
     temporary = tmp_path / "runner"
     temporary.mkdir()
@@ -121,13 +120,13 @@ def test_sync_configuration_remains_daily_serial_and_repo_scoped():
         "schedule": [{"cron": "17 3 * * *"}], "workflow_dispatch": None,
     }
     assert workflow["concurrency"] == {
-        "group": "upstream-sync-batumi-live", "cancel-in-progress": False,
+        "group": "upstream-sync-main", "cancel-in-progress": False,
     }
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["prepare"]
     assert job["if"] == "github.repository == 'batumilove/hermes-agent'"
     checkout = job["steps"][0]["with"]
-    assert checkout["ref"] == "batumi/live" and checkout["persist-credentials"] is False
+    assert checkout["ref"] == "main" and checkout["persist-credentials"] is False
     plan = next(step for step in job["steps"] if step.get("id") == "plan")
     assert plan["env"]["GH_TOKEN"] == "${{ secrets.UPSTREAM_SYNC_PR_TOKEN }}"
 
@@ -180,7 +179,7 @@ def test_next_batch_accepts_linear_landing_and_later_fork_commit(world, mode):
     _land_review(world, mode)
     (world.fork / "later.txt").write_text("later fork change\n", encoding="utf-8")
     live = _commit(world.fork, "later patch")
-    _git(world.fork, "push", "-q", "origin", "batumi/live")
+    _git(world.fork, "push", "-q", "origin", "main")
     _git(world.fork, "remote", "remove", "upstream")
     next_target = world.advance_upstream("v3\n")
     result = world.run()
@@ -216,7 +215,7 @@ def test_forged_projected_tree_proof_cannot_authorize_a_batch(world, forgery):
         proof["ignored_paths"] = ["fork.txt"]
     proof_path.write_text(json.dumps(proof), encoding="utf-8")
     _commit(world.fork, "forged proof")
-    _git(world.fork, "push", "-q", "origin", "batumi/live")
+    _git(world.fork, "push", "-q", "origin", "main")
     _git(world.fork, "remote", "remove", "upstream")
     world.advance_upstream("v3\n")
     refs = _git(world.origin, "for-each-ref", "--format=%(refname)")
@@ -233,7 +232,7 @@ def test_no_path_other_than_provenance_is_excluded_from_landing_proof(world):
     _git(world.fork, "read-tree", "--reset", "-u", review)
     (world.fork / "fork.txt").write_text("unreviewed landing bytes\n", encoding="utf-8")
     _commit(world.fork, "tampered squash landing")
-    _git(world.fork, "push", "-q", "origin", "batumi/live")
+    _git(world.fork, "push", "-q", "origin", "main")
     _git(world.fork, "remote", "remove", "upstream")
     world.advance_upstream("v3\n")
     refs = _git(world.origin, "show-ref")
@@ -245,7 +244,7 @@ def test_no_path_other_than_provenance_is_excluded_from_landing_proof(world):
 def test_conflicting_batch_never_publishes_a_partial_source_or_review(world):
     (world.fork / "upstream.txt").write_text("fork divergence\n", encoding="utf-8")
     _commit(world.fork, "fork divergence")
-    _git(world.fork, "push", "-q", "origin", "batumi/live")
+    _git(world.fork, "push", "-q", "origin", "main")
     world.advance_upstream("upstream divergence\n")
     result = world.run()
     assert result.returncode != 0 and "conflicts" in result.stderr
@@ -267,9 +266,9 @@ def test_missing_source_object_is_fetched_from_retained_source_branch(world, tmp
     assert world.run().returncode == 0
     _, source = world.review()
     _land_review(world, "squash")
-    _git(world.fork, "push", "-q", "origin", "batumi/live")
+    _git(world.fork, "push", "-q", "origin", "main")
     fresh = tmp_path / "fresh-checkout"
-    _git(tmp_path, "clone", "-q", "--single-branch", "--branch", "batumi/live",
+    _git(tmp_path, "clone", "-q", "--single-branch", "--branch", "main",
          world.origin.as_uri(), str(fresh))
     absent = subprocess.run(
         ["git", "cat-file", "-e", f"{source}^{{commit}}"], cwd=fresh,
@@ -301,7 +300,7 @@ def test_stale_checkout_never_publishes_against_advanced_live(world):
     tree = _git(world.fork, "rev-parse", "HEAD^{tree}")
     live = _git(world.fork, "rev-parse", "HEAD")
     moved = _git(world.fork, "commit-tree", tree, "-p", live, "-m", "advanced live")
-    _git(world.fork, "push", "-q", "origin", f"{moved}:refs/heads/batumi/live")
+    _git(world.fork, "push", "-q", "origin", f"{moved}:refs/heads/main")
     result = world.run()
     assert result.returncode != 0 and "advanced during preparation" in result.stderr
     assert _git(world.origin, "for-each-ref", "--format=%(refname)", "refs/heads/sync/") == ""

@@ -8,8 +8,8 @@ from types import MappingProxyType
 
 import pytest
 
-from hermes_cli import kanban_profiles as kp
-from hermes_cli.kanban_profiles import (
+from plugins.kanban import profiles as kp
+from plugins.kanban.profiles import (
     LANE_PROFILE_NAMES,
     PROFILES,
     AgentProfile,

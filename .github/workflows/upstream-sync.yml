@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: upstream-sync-batumi-live
+  group: upstream-sync-main
   cancel-in-progress: false
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
       - name: Check out trusted fork controller
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: batumi/live
+          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -125,7 +125,7 @@ jobs:
           fi
 
           if [ "$baseline" = "$upstream_sha" ]; then
-            echo "::notice::batumi/live already contains the recorded upstream head."
+            echo "::notice::main already contains the recorded upstream head."
             echo "has_update=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -168,8 +168,8 @@ jobs:
             -m "sync(upstream): record projected-tree provenance")
           [ "$(project_tree "$review_head")" = "$source_tree" ] || fail "Review tree changes bytes outside provenance."
 
-          remote_live=$(git ls-remote origin refs/heads/batumi/live)
-          [ "${remote_live%%$'\t'*}" = "$live" ] || fail "batumi/live advanced during preparation; retry on the new live head."
+          remote_live=$(git ls-remote origin refs/heads/main)
+          [ "${remote_live%%$'\t'*}" = "$live" ] || fail "main advanced during preparation; retry on the new live head."
           # Empty leases are create-only CAS, including a race after preflight.
           # Atomic publication never leaves a lone source if review is rejected.
           git push --atomic \
@@ -186,7 +186,7 @@ jobs:
             printf 'The controller used Git objects only and executed no incoming scripts. Review the draft and follow the base branch rules before merging. Squash or rebase preserves the projected-tree proof. Keep the source branch reachable for provenance validation.\n'
           } > "$scratch/body.md"
           pr_url=$(gh pr create \
-            --repo "$GITHUB_REPOSITORY" --base batumi/live --head "$branch" --draft \
+            --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --draft \
             --title "sync(upstream): daily batch ${upstream_sha:0:12}" \
             --body-file "$scratch/body.md")
           echo "Created $pr_url"

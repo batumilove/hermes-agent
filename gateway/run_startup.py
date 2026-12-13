@@ -36,6 +36,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
 # Log-record parity with the origin module.
@@ -96,6 +97,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
 
     if TYPE_CHECKING:
+        session_store: SessionStore
         def _loop_freeze_hard_deadline_s(self) -> Optional[float]: ...
         async def _persist_active_agents_async(self) -> None: ...
         async def _release_running_agent_state_async(self, session_key: str, *, run_generation: Optional[int]=None) -> bool: ...
@@ -432,19 +434,20 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
 
     async def _redeliver_failed_obligations_for_platform(
-        self, platform: Platform, *, profile: Optional[str] = None, db_path=None,
+        self, platform: Platform, *, profile: Optional[str] = None, db_path=None, relay_adapter=None,
     ) -> int:
         """Replay one adapter identity's transient failures after reconnect: the startup sweep cannot
         claim live-owner rows, so ``send_path_degraded`` responses would otherwise stay failed until
         the next restart. Best-effort; reuses the startup redelivery contract."""
         if db_path is None and callable(getattr(
                 getattr(self, "_post_response_controller", None), "_round_robin_db_paths", None)):
-            return await self._redeliver_registered_databases(platform, profile)
+            return await self._redeliver_registered_databases(platform, profile, relay_adapter=relay_adapter)
         try:
             from gateway.delivery_ledger import ledger_enabled
             if not await run_sync_in_detached_daemon_thread(ledger_enabled):
                 return 0
-            claimed = await self._claim_runtime_delivery_rows(platform, profile, db_path)
+            claimed = await self._claim_runtime_delivery_rows(
+                platform, profile, db_path, relay_reconnected=relay_adapter is not None)
         except Exception:
             logger.debug(
                 "runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True,
@@ -465,7 +468,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                         error=row.get("last_error") or "send_path_degraded", db_path=row.get("db_path"),
                     ))
             # The sender removes each row from this same list before starting I/O.
-            return await self._redeliver_claimed_obligations(claimed)
+            return await self._redeliver_claimed_obligations(claimed, relay_adapter=relay_adapter)
         except asyncio.CancelledError:
             if claimed:
                 await self._finish_runtime_claim_cleanup(self._rollback_delivery_claims(claimed))
@@ -669,12 +672,15 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
         ledger_on = await run_sync_in_detached_daemon_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
-        with self.session_store._lock:
-            self.session_store._ensure_loaded_locked()
+        store = self.session_store
+        if store is None:
+            return 0
+        await asyncio.to_thread(store._ensure_loaded)
+        with store._lock:
             marked = [
                 (e.session_key, e.session_id, e.active_turn_token, e.active_turn_started_at, e.origin,
                  e.transport_profile)
-                for e in self.session_store._entries.values()
+                for e in store._entries.values()
                 if e.active_turn_token and e.active_turn_started_at and e.origin and not e.suspended
             ]
         ledgered = 0

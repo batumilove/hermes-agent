@@ -22,7 +22,7 @@ class GatewayDurableDeliveryRecoveryMixin:
     if TYPE_CHECKING:
         def _retain_background_task(self, task: asyncio.Task) -> asyncio.Task: ...
         def _authorization_adapter(self, platform: Platform | None, profile: str | None = None) -> BasePlatformAdapter | None: ...
-        async def _redeliver_failed_obligations_for_platform(self, platform: Platform, *, profile: str | None = None, db_path: Path | None = None) -> int: ...
+        async def _redeliver_failed_obligations_for_platform(self, platform: Platform, *, profile: str | None = None, db_path: Path | None = None, relay_adapter: BasePlatformAdapter | None = None) -> int: ...
         async def _run_in_executor_with_context(self, func: Callable[..., _T], *args: object) -> _T: ...
         def _schedule_flood_redelivery(self, platform: str | Platform, *, profile: str | None = None, db_path: Path | None = None) -> None: ...
 
@@ -43,11 +43,12 @@ class GatewayDurableDeliveryRecoveryMixin:
             return await self._run_in_executor_with_context(partial(release_recoverable_claims, claimed))
         return await run_sync_in_detached_daemon_thread(release_recoverable_claims, claimed)
 
-    async def _claim_runtime_delivery_rows(self, platform, profile, db_path):
+    async def _claim_runtime_delivery_rows(self, platform, profile, db_path, relay_reconnected=False):
         from gateway.delivery_ledger import sweep_failed_for_runtime
 
         pending = asyncio.create_task(self._run_delivery_ledger_sync(
             sweep_failed_for_runtime, platform.value, profile=profile, db_path=db_path,
+            relay_reconnected=relay_reconnected,
         ))
         try:
             return await asyncio.shield(pending)
@@ -101,11 +102,11 @@ class GatewayDurableDeliveryRecoveryMixin:
         paths = getattr(controller, "_round_robin_db_paths", None)
         return paths() if callable(paths) else [None]
 
-    async def _redeliver_registered_databases(self, platform, profile):
+    async def _redeliver_registered_databases(self, platform, profile, relay_adapter=None):
         total = 0
         for path in self._registered_delivery_databases():
             total += await self._redeliver_failed_obligations_for_platform(
-                platform, profile=profile, db_path=path,
+                platform, profile=profile, db_path=path, relay_adapter=relay_adapter,
             )
         return total
 

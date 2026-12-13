@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from agent.primary_runtime_restore import restore_primary_runtime
+from agent.agent_runtime_helpers import restore_primary_runtime
 
 
 def test_new_turn_reclaims_reopened_primary_credential():
