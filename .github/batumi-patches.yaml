@@ -3686,3 +3686,14 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_gateway_process_exit.py tests/gateway/test_signal_shutdown_exit_code.py
   retirement: Remove once upstream bounds the post-teardown wait and cleanup by
     the remaining service stop time across repeated termination signals.
+- id: telegram-rich-fence-scan
+  kind: core
+  rationale: Keep Telegram rich reply formatting responsive for long lines of
+    unmatched backticks while preserving pipe tables and fenced code verbatim.
+  paths:
+  - plugins/platforms/telegram/rich_markdown.py
+  - tests/gateway/test_telegram_rich_newlines.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
+  retirement: Remove when upstream scans unmatched fence openers without repeated
+    suffix searches and retains the existing rich newline behavior.
