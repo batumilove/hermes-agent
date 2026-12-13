@@ -165,12 +165,12 @@ class TestOwnedDrainControl:
         real_lock = dc._lock_handle
         attempts = 0
 
-        def transient_contention(handle):
+        def transient_contention(handle, *, shared=False):
             nonlocal attempts
             attempts += 1
             if attempts == 1:
                 raise BlockingIOError("transient probe")
-            real_lock(handle)
+            real_lock(handle, shared=shared)
 
         monkeypatch.setattr(dc, "_lock_handle", transient_contention)
 

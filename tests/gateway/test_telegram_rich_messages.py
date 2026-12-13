@@ -160,7 +160,7 @@ def test_literal_hash_fences_close_like_commonmark(content, expected):
 
 def test_rich_payload_is_linear_in_unclosed_backtick_runs():
     """A full rich-cap reply of unclosed backtick runs of distinct lengths (`a``a```a...) builds its
-    payload well inside one second; a per-run rescan blocked the event loop for seconds."""
+    payload in under one CPU second, excluding time other CI workers hold the CPU."""
     adapter = _make_adapter()
     runs, k = [], 1
     while sum(map(len, runs)) < adapter.RICH_MESSAGE_MAX_CHARS:
@@ -168,18 +168,18 @@ def test_rich_payload_is_linear_in_unclosed_backtick_runs():
         k += 1
     content = "#89\n" + "".join(runs)[: adapter.RICH_MESSAGE_MAX_CHARS - 4]
 
-    started = time.perf_counter()
+    started = time.thread_time()
     payload = adapter._rich_message_payload(content)
 
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
     assert payload["markdown"].startswith("\\#89")
 
     # Fence-like lines that never close, and backtick runs split by paragraphs.
     unit = "```py\ntext ``` trailing\n#89\n> ```\n`open\n\n"
     content = (unit * (adapter.RICH_MESSAGE_MAX_CHARS // len(unit)))[: adapter.RICH_MESSAGE_MAX_CHARS]
-    started = time.perf_counter()
+    started = time.thread_time()
     adapter._rich_message_payload(content)
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
 @pytest.mark.asyncio

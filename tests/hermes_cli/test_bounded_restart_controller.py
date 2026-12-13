@@ -764,6 +764,7 @@ def test_systemd_force_kill_types_only_subprocess_failure_as_reconcilable(
     )
     ops = SystemdOperations()
     monkeypatch.setattr(ops, "service_identity", lambda unused: old)
+    monkeypatch.setattr(ops, "wall_now", lambda: NOW)
 
     def fail_command(command, *, timeout, check=True):
         raise ControllerBlocked("command failed (1): systemctl kill: Invalid argument")
