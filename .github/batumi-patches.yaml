@@ -2891,6 +2891,7 @@ patches:
     tests must give phase-completion assertions watchdog leash room proportional to CI scheduling delay.
     API-worker cleanup waits for concurrent module initialization before retiring its executor.
     The cache reset race traces only the contested method and allows for local SDK startup.
+    Telegram rich markdown keeps its one-second CPU budget independent of runner contention.
     Cold pooled workers use committed weights to avoid batching several slow daemon suites together.'
   paths:
   - scripts/run_tests_pooled.py
@@ -2898,10 +2899,12 @@ patches:
   - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
   - tests/gateway/test_telegram_network_reconnect.py
+  - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
   tests:
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
@@ -2910,6 +2913,7 @@ patches:
   rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup ownership handoff contracts in the shared daemon owners.
   paths:
   - tests/gateway/fixtures/native_reply_crash_daemon.py
+  - tests/tui_gateway/test_protocol.py
   - tests/e2e/core/windows/test_prompt_paths.py
   - tests/hermes_cli/test_plugin_uninstall_windows_live.py
   - tests/gateway/test_reset_tip_unknown_barrier.py
@@ -2948,6 +2952,7 @@ patches:
   - tests/persistence_sqlite/workers/test_runtime_worker_operations.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_bootstrap_browse_reservation.py tests/hermes_cli/test_browse_schema_drift.py
+  - scripts/run_tests.sh tests/tui_gateway/test_protocol.py
   - scripts/run_tests.sh tests/gateway/test_agent_cache.py tests/gateway/test_shutdown_runtime_ownership.py tests/gateway/test_managed_turn_shutdown_drain.py tests/gateway/test_session_kanban.py
   retirement: Remove after upstream provides equivalent retained cleanup ownership, mandatory worker policy and bounded shutdown contracts.
 - id: browser-vault-authorized-otp-instructions
