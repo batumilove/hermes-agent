@@ -1012,7 +1012,7 @@ class TestSlashRestartRecovery:
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
         gateway.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
-        gateway.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        gateway.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend("shutdown" for _ in keys) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1041,7 +1041,7 @@ class TestSlashRestartRecovery:
         authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
         runner, stand_in, marks = authority.runner, authority.runner._handle_message, []
         runner.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
-        runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        runner.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend("shutdown" for _ in keys) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1113,7 +1113,7 @@ class TestSlashRestartRecovery:
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
         marks = []
-        gateway.session_store.mark_resume_pending = lambda sk, _why: marks.append(sk)
+        gateway.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend(keys) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **kw: marks.append(kw["content"]))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1625,7 +1625,14 @@ class TestSlashInBandTurnRecovery:
             "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "terminal"}]})
         key = adapter._event_session_key(opener)
         response = await outer._handle_message_with_agent(opener, opener.source, key, 1)
+        from gateway.post_response_delivery import FinalDeliveryState
+
         rows = _record_ledger_rows(monkeypatch)
+        outer._prepare_final_response_handoff = lambda _, **kw: rows.append(kw["text_content"]) or True
+        outer._mark_final_response_handoff_attempting = lambda _: True
+        delivery = FinalDeliveryState()
+        delivery.bind(response, opener)
+        assert await delivery.prepare(opener, str(response), None, [], None)
         await adapter.send_final_ledgered(opener, key, response, {"slack_team_id": "T1"}, reply_to=None)
         assert rows == ([] if private_terminal else ["terminal"])
 

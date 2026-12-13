@@ -59,6 +59,7 @@ def _acp_launch(runner, source) -> bool:
 
 class GatewayTurnPersistenceMixin:
     if TYPE_CHECKING:
+        def _reply_is_private(self, event: Optional[MessageEvent]) -> bool: ...
         def _event_thread_metadata(self, event: MessageEvent, source: SessionSource) -> dict[str, Any] | None: ...
         def _should_send_voice_reply(self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False) -> bool: ...
 
@@ -183,7 +184,9 @@ class GatewayTurnPersistenceMixin:
         defer_final = bool(
             response and session_key and getattr(event, "_gateway_active_turn_token", None)
             and not getattr(event, "internal", False) and not _intentional_silence
-            and not agent_result.get("already_sent"))
+            and not agent_result.get("already_sent")
+            # Recovery uses the public transport even when a queued turn answered privately.
+            and not self._reply_is_private(event))
         if event is not None:
             event._gateway_defer_final_persistence = defer_final
 

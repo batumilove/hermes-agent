@@ -83,7 +83,7 @@ def test_reload_only_grants_gateway_role_to_served_home(monkeypatch, tmp_path, s
     monkeypatch.setattr("hermes_cli.plugins_activation.dependency_blocked_summaries", lambda _: [])
     def count(coro, loop):
         coro.close()
-        return SimpleNamespace(result=lambda **_: 0)
+        return SimpleNamespace(result=lambda **_: {})
     monkeypatch.setattr("asyncio.run_coroutine_threadsafe", count)
     runner = SimpleNamespace(_served_profile_homes={"secondary": home} if served else {})
     result = reload_plugins_verb(runner, object())({"home": str(home)})

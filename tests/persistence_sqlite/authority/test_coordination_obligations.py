@@ -171,8 +171,13 @@ def test_a_read_on_a_store_without_the_table_creates_it_outside_any_write_then_r
 
 
 def test_pending_obligation_sessions_probe_creates_no_table_and_keeps_handle_wait(backend, scope_a, monkeypatch):
-    seed_rows(store_for(scope_a), [], table=False)
-    coord = backend.open(scope_a).coordination
+    store = backend.open(scope_a)
+    store.ready()
+    # Simulate a restored database after the store's schema bootstrap.
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute("DROP TABLE IF EXISTS delivery_obligations")
+    conn.close()
+    coord = store.coordination
     writes, reads = _record_patience(monkeypatch)
     assert coord.list_pending_obligation_sessions() == frozenset()
     assert (writes, reads) == ([], [])
@@ -359,7 +364,8 @@ def test_failed_record_does_not_claim_an_uncertain_final_was_saved(monkeypatch):
     adapter = SimpleNamespace(typed_command_prefix="/")
     event = SimpleNamespace(text="hello", source=SimpleNamespace(platform="slack", chat_id="1"))
     adapter._final_delivery_adapter = lambda source: adapter
-    adapter._record_delivery_obligation = lambda *args: record_final_obligation(adapter, *args)
+    adapter._final_delivery_metadata = lambda source, metadata: metadata
+    adapter._record_delivery_obligation = lambda *args, **kwargs: record_final_obligation(adapter, *args, **kwargs)
     monkeypatch.setattr(dl, "ledger_enabled", lambda: True)
     def fail_record(**kwargs):
         raise RuntimeError("store unavailable")
