@@ -4,14 +4,17 @@ from scripts.ci.reviewed_supply_chain_fixtures import filter_reviewed_fixture
 
 def test_reviewed_launcher_specimen_does_not_hide_other_payload_lines():
     specimen = (
-        '+            code = f"import base64; exec('
+        '+    code = f"import base64; exec('
         "base64.b64decode('{encoded}'))\"\n"
     )
     harmful = (
         '+exec('
         'base64.b64decode(payload))\n'
     )
-    header = 'diff --git a/tests/hermes_cli/test_post_update_expose_cli.py b/tests/hermes_cli/test_post_update_expose_cli.py\n+++ b/tests/hermes_cli/test_post_update_expose_cli.py\n'
+    path = 'tests/hermes_cli/fixtures/legacy_cmd.py'
+    header = f'diff --git a/{path} b/{path}\n+++ b/{path}\n'
+    previous = header.replace(path, 'tests/hermes_cli/test_post_update_expose_cli.py')
+    assert filter_reviewed_fixture(previous + specimen) == previous + specimen
     assert filter_reviewed_fixture(header + specimen + harmful) == header + harmful
     # The same bytes outside the reviewed fixture, or changed payload bytes,
     # stay visible to the scanner.
