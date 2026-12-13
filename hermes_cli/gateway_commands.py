@@ -5,9 +5,32 @@ from pathlib import Path
 from hermes_cli._startup_fast import project_root_str
 _GATEWAY_RESTART_LEASE_HELD = ContextVar("gateway_restart_lease_held", default=False)
 
+
+def _restart_lease_home(system: bool) -> Path:
+    """Keep the restart lease in the invoking account when it selected another user's unit home."""
+    from hermes_cli import gateway as gw, gateway_service_owner
+    from hermes_constants import account_default_hermes_home
+
+    home = gw.get_hermes_home()
+    if not gw.supports_systemd_services() or not gw._select_systemd_scope(system):
+        return home
+    pinned = gw._hermes_home_from_systemd_unit_file(system=True)
+    if not pinned:
+        return home
+    gateway_service_owner.note_system_unit_home(pinned)
+    if not gateway_service_owner.foreign_service_home_account(home):
+        return home
+
+    caller_home = account_default_hermes_home()
+    if gateway_service_owner.foreign_service_home_account(caller_home):
+        from hermes_cli.lifecycle_coordination import LifecycleCoordinationBlocked
+        raise LifecycleCoordinationBlocked("No caller-owned restart lease directory")
+    return caller_home
+
+
 def _gateway_command_inner(args):
     from hermes_cli.gateway import (
-        _GATEWAY_SUBCOMMANDS, print_error, print_warning, get_hermes_home,
+        _GATEWAY_SUBCOMMANDS, print_error, print_warning,
     )
     subcmd = getattr(args, "gateway_command", None)
     if subcmd == "restart" and not _GATEWAY_RESTART_LEASE_HELD.get():
@@ -31,7 +54,7 @@ def _gateway_command_inner(args):
             lease = None
             if lifecycle_coordination_available():
                 lease = acquire_cli_lifecycle_transaction(
-                    home=get_hermes_home(),
+                    home=_restart_lease_home(getattr(args, "system", False)),
                     repo_root=Path(project_root_str()),
                     purpose="gateway-restart",
                     operation="hermes-gateway-restart",
