@@ -81,10 +81,8 @@ def test_reload_only_grants_gateway_role_to_served_home(monkeypatch, tmp_path, s
     monkeypatch.setattr("gateway.run_plugin_rewire._reconcile_plugin_mcp_servers", lambda *_: None)
     monkeypatch.setattr("hermes_cli.plugins_activation.activation_summaries", lambda _: [])
     monkeypatch.setattr("hermes_cli.plugins_activation.dependency_blocked_summaries", lambda _: [])
-    def count(coro, loop):
-        coro.close()
-        return SimpleNamespace(result=lambda **_: 0)
-    monkeypatch.setattr("asyncio.run_coroutine_threadsafe", count)
+    import asyncio
+    monkeypatch.setattr("gateway.run_plugin_rewire._on_loop", lambda loop, coro, timeout: asyncio.run(coro))
     runner = SimpleNamespace(_served_profile_homes={"secondary": home} if served else {})
     result = reload_plugins_verb(runner, object())({"home": str(home)})
     assert result["reloaded"] is served
