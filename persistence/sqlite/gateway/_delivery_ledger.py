@@ -48,12 +48,15 @@ def _ensure_obligations_table(conn) -> None:
             owner_pid INTEGER,
             owner_started_at INTEGER,
             last_error TEXT,
-            adapter_profile TEXT
+            adapter_profile TEXT,
+            routing_metadata TEXT
         )"""
     )
-    if "adapter_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
+    if "adapter_profile" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
-    add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
+    if "routing_metadata" not in columns:
+        add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
 
 
 # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
@@ -118,10 +121,11 @@ def _expected_profile(profile: Optional[str]) -> str:
 
 
 class DeliveryObligationVerbs:
-    """The obligation verbs; the host class provides ``_ledger_write``, ``_ledger_read`` and ``_ledger_setup``."""
+    """The obligation verbs; the host class provides ``_ledger_write``, ``_ledger_read``, ``_ledger_probe_read`` and ``_ledger_setup``."""
 
     _ledger_write: Callable[..., Any]
     _ledger_read: Callable[..., Any]
+    _ledger_probe_read: Callable[..., Any]
     _ledger_setup: Callable[..., Any]
 
     def _obligation_write(self, fn: Callable[[sqlite3.Connection], T], *, patience_s: Optional[float] = None) -> T:
@@ -149,19 +153,19 @@ class DeliveryObligationVerbs:
                 """INSERT INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)
+                    owner_pid, owner_started_at, adapter_profile, routing_metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(obligation_id) DO UPDATE SET
                      session_key=excluded.session_key, platform=excluded.platform,
                      chat_id=excluded.chat_id, thread_id=excluded.thread_id,
                      content=excluded.content, state='pending', attempts=0,
                      created_at=excluded.created_at, updated_at=excluded.updated_at,
                      owner_pid=excluded.owner_pid, owner_started_at=excluded.owner_started_at,
-                     adapter_profile=excluded.adapter_profile, last_error=NULL""",
+                     adapter_profile=excluded.adapter_profile, last_error=NULL,
+                     routing_metadata=excluded.routing_metadata""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default"))
-            conn.execute("UPDATE delivery_obligations SET routing_metadata=? WHERE obligation_id=?",
-                         (json.dumps(routing_metadata or {}), obligation_id))
+                 content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default",
+                 json.dumps(routing_metadata or {})))
             _prune_unlocked(conn, now)
         with translated():
             self._obligation_write(_do, patience_s=patience_s)
@@ -346,7 +350,8 @@ class DeliveryObligationVerbs:
                     # A never-claimed pending row was never sent: redeliver plainly; anything else carries a marker.
                     claimed.append(_recovery_claim(_claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts,
                                                 adapter_profile or "default",
-                                                needs_marker=state != "pending" or attempts > 0, flood=flood_row),
+                                                needs_marker=state != "pending" or attempts > 0, flood=flood_row,
+                                                last_error=last_error),
                                                 routing_metadata, state, owner_pid, owner_started_at, last_error, updated_at,
                                                 include_recovery_context))
             return tuple(claimed)
@@ -463,3 +468,17 @@ class DeliveryObligationVerbs:
                      for (oid, _session_key, _platform, _chat_id, _thread_id, _content, attempts, _created_at,
                           owner_pid, owner_started_at, last_error, adapter_profile, updated_at) in rows
                      if adapter_profile == expected_profile and owner_pid == pid and owner_started_at == started)
+
+    # Non-creating probe read: sessions with an undelivered obligation, keeping the handle's own lock wait.
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        def _read(conn):
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_obligations'"
+            ).fetchone():
+                return ()
+            return conn.execute(
+                """SELECT DISTINCT session_key FROM delivery_obligations
+                   WHERE state IN ('pending', 'attempting', 'failed')""").fetchall()
+        with translated():
+            rows = self._ledger_probe_read(_read)
+        return frozenset(key for (key,) in rows)

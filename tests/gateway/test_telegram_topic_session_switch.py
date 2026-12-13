@@ -301,8 +301,7 @@ async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp
     persist = runner._persist_manual_compression(SimpleNamespace(session_id="parent-child"), compacting,
                                                 _make_source(thread_id=THREAD), [])
     if resume_lands == "during the summary":
-        with pytest.raises(RuntimeError, match="session binding changed"):
-            await persist
+        assert await persist is False
         store.update_session.assert_not_awaited()
         assert compacting.session_id == "parent"
     else:

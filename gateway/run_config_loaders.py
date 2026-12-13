@@ -27,8 +27,9 @@ from gateway.restart import (
 )
 from gateway.session import SessionSource
 from gateway.session_state import SERVICE_TIER_UNSET as _SERVICE_TIER_UNSET
-from hermes_cli.config import cfg_get, resolve_ephemeral_system_prompt_from_config
+from hermes_cli.config import cfg_get
 from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.personality import resolve_ephemeral_system_prompt
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -188,7 +189,7 @@ class GatewayConfigLoadersMixin:
         prompt = session_env("HERMES_EPHEMERAL_SYSTEM_PROMPT")
         if prompt:
             return prompt
-        return resolve_ephemeral_system_prompt_from_config(_load_gateway_config())
+        return resolve_ephemeral_system_prompt(_load_gateway_config())
 
     def _channel_override(self, platform: Platform, chat_id: str, thread_id, parent_id, source=None):
         """``channel_overrides`` entry for this channel/thread in *source*'s serving profile (the
@@ -776,7 +777,7 @@ class GatewayConfigLoadersMixin:
         agent._fallback_chain = new_chain
         agent._fallback_model = new_chain[0] if new_chain else None
         if not getattr(agent, "_fallback_activated", False):
-            from agent.chat_completion_helpers import _reset_fallback_episode
+            from agent.fallback_observers import _reset_fallback_episode
             _reset_fallback_episode(agent)
         # A config edit means the user changed something — drop the session-scoped unavailability
         # memo so re-configured entries (e.g. credentials added mid-uptime) get retried. Only on real

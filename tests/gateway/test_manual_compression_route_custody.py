@@ -46,11 +46,7 @@ def test_manual_compression_uses_owned_point_rebind(tmp_path, monkeypatch, newer
     agent = SimpleNamespace(session_id=child)
     try:
         operation = GatewaySessionCommandsMixin._persist_manual_compression(runner, agent, entry, source, messages)
-        if newer_owner:
-            with pytest.raises(RuntimeError, match="binding changed"):
-                asyncio.run(operation)
-        else:
-            asyncio.run(operation)
+        assert asyncio.run(operation) is not newer_owner
         expected = newer if newer_owner else child
         assert entry.session_id == expected
         rows = db.routing.load_routing_entries(routing_scope=store._routing_scope())
