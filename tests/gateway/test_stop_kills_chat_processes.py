@@ -9,9 +9,22 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from tests.gateway.test_stop_ends_background_delegations import _Adapter
+from tests.waiting import async_wait_until
 from terminal_backends.process_registry import process_registry
 
 pytestmark = pytest.mark.platforms("posix")
+
+
+# Keep the login shell alive while it waits for its child. /stop should see
+# established jobs, even on a runner still loading the shell startup files.
+_SLEEP = 'sleep 300 & child=$!; echo HERMES_SLEEP_READY; wait "$child"'
+
+
+async def _wait_for_jobs(mine, other):
+    await async_wait_until(
+        lambda: all("HERMES_SLEEP_READY" in job.output_buffer for job in (mine, other)),
+        timeout=30, what="both chats have started their sleep processes",
+    )
 
 
 def _status(key: str) -> list[str]:
@@ -32,9 +45,10 @@ async def test_stop_kills_only_this_chats_background_processes(monkeypatch, sess
     event = chat(f"mine-{session_state}")
     source, key = event.source, adapter._event_session_key(event)
     other_key = adapter._event_session_key(chat(f"other-{session_state}"))
-    mine = process_registry.spawn_local("sleep 300", session_key=key)
-    other = process_registry.spawn_local("sleep 300", session_key=other_key)
+    mine = process_registry.spawn_local(_SLEEP, session_key=key)
+    other = process_registry.spawn_local(_SLEEP, session_key=other_key)
     try:
+        await _wait_for_jobs(mine, other)
         if session_state == "busy":
             reply = await runner._busy_stop_command(event, key, source)
         else:
@@ -64,9 +78,10 @@ async def test_stop_kills_a_process_a_subagent_handed_back_to_this_chat(monkeypa
     event, other_event = chat("handoff-mine"), chat("handoff-other")
     mine_sid = (await runner.async_session_store.get_or_create_session(event.source)).session_id
     other_sid = (await runner.async_session_store.get_or_create_session(other_event.source)).session_id
-    mine = process_registry.spawn_local("sleep 300", session_key=mine_sid)
-    other = process_registry.spawn_local("sleep 300", session_key=other_sid)
+    mine = process_registry.spawn_local(_SLEEP, session_key=mine_sid)
+    other = process_registry.spawn_local(_SLEEP, session_key=other_sid)
     try:
+        await _wait_for_jobs(mine, other)
         reply = await runner._handle_stop_command(event)
         assert "background process" in str(reply), reply
         assert _status(mine_sid) == ["exited"]

@@ -246,10 +246,12 @@ patches:
   rationale: Keep command-rewrite, environment, scope-routing and orphan-cleanup assertions
     scoped to the terminal registry job rather than unrelated supervisor subprocesses.
     Fake process IDs must not enter host supervision; reader-thread mocks stay local.
+    Wait for real chat jobs to start before exercising stop and handoff behavior.
     Split command-rewrite cases to respect the existing test file-size cap.
   paths:
   - tests/tools/test_process_registry.py
   - tests/tools/test_process_registry_spawn_rewrite.py
+  - tests/gateway/test_stop_kills_chat_processes.py
   tests:
   - scripts/run_tests.sh tests/tools/test_process_registry.py tests/tools/test_process_registry_spawn_rewrite.py
   retirement: Drop when upstream provides equivalent registry launch/thread mock isolation.
@@ -519,6 +521,7 @@ patches:
   - tests/hermes_cli/test_source_launcher_publication.py
   - tests/hermes_cli/test_ensure_windows_bin_launchers.py
   - tests/hermes_cli/test_bundle_migration_shim_repair.py
+  - tests/hermes_cli/test_uninstall_windows_bin_launchers.py
   - tests/hermes_cli/test_hermes_home_shared_launchers.py
   - tests/hermes_cli/test_launcher_runtime_selection.py
   - tests/installation_launcher_fixture.py

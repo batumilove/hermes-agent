@@ -19,16 +19,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import _launchers, gui_uninstall, uninstall
-
-
-def _write_cmd_launcher(bin_dir: Path, name: str, checkout: Path, python: Path) -> None:
-    """The ``.cmd`` form ``_launchers`` publishes, starting *checkout*."""
-    with pytest.MonkeyPatch.context() as mp:
-        # Mint through the real publisher's ``.cmd`` fallback (no distlib).
-        mp.setattr(_launchers, "_is_windows", lambda: True)
-        mp.setattr(_launchers, "_load_script_maker", lambda: None)
-        mp.setattr(_launchers, "_store_script_maker", lambda _python: None)
-        assert _launchers.mint_launcher(name, checkout, bin_dir, python, None) is not None
+from tests.hermes_cli.test_post_update_expose_cli import _write_exe_launcher
 
 
 @pytest.fixture
@@ -40,8 +31,10 @@ def managed_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     python = home / "tools" / "python.exe"
     python.parent.mkdir()
     python.write_bytes(b"")
-    (bin_dir / "hermes.exe").write_bytes(b"MZ launcher")
-    _write_cmd_launcher(bin_dir, "hermes-acp", home / "hermes-agent", python)
+    # Upgraded installs can retain a stale .cmd beside the native launchers.
+    (bin_dir / "hermes.cmd").write_bytes(b"@echo off\r\n")
+    _write_exe_launcher(bin_dir / "hermes.exe", python, home / "hermes-agent")
+    _write_exe_launcher(bin_dir / "hermes-acp.exe", python, home / "hermes-agent")
     monkeypatch.setenv("HERMES_HOME", str(home))
     return bin_dir
 
@@ -52,7 +45,7 @@ def test_removes_the_whole_managed_bin_dir(managed_bin: Path, checkout_name: str
         managed_bin.parent / checkout_name, windows=True
     )
 
-    assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.exe"]
+    assert sorted(p.name for p in removed) == ["hermes-acp.exe", "hermes.cmd", "hermes.exe"]
     assert not managed_bin.exists()
 
 
@@ -68,7 +61,7 @@ def test_anchors_on_default_root_not_profile_home(
         home / "hermes-agent", windows=True
     )
 
-    assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.exe"]
+    assert sorted(p.name for p in removed) == ["hermes-acp.exe", "hermes.cmd", "hermes.exe"]
     assert not (managed_bin / "hermes.exe").exists()
 
 
@@ -101,8 +94,9 @@ def test_unrelated_checkout_preserves_managed_bin(managed_bin: Path, tmp_path: P
         )
         == []
     )
-    assert (managed_bin / "hermes.exe").read_bytes() == b"MZ launcher"
-    assert (managed_bin / "hermes-acp.cmd").exists()
+    assert _launchers._launcher_checkout(managed_bin / "hermes.exe") == managed_bin.parent / "hermes-agent"
+    assert (managed_bin / "hermes.cmd").exists()
+    assert (managed_bin / "hermes-acp.exe").exists()
 
 
 def test_custom_install_dir_checkout_removes_its_own_launchers(
@@ -113,12 +107,11 @@ def test_custom_install_dir_checkout_removes_its_own_launchers(
     custom.mkdir(parents=True)
     python = managed_bin.parent / "tools" / "python.exe"
     for name in _launchers.WINDOWS_BIN_LAUNCHERS:
-        _write_cmd_launcher(managed_bin, name, custom, python)
-    (managed_bin / "hermes.exe").unlink()
+        _write_exe_launcher(managed_bin / f"{name}.exe", python, custom)
 
     removed = uninstall.remove_windows_bin_launchers(custom, windows=True)
 
-    assert sorted(p.name for p in removed) == ["hermes-acp.cmd", "hermes.cmd"]
+    assert sorted(p.name for p in removed) == ["hermes-acp.exe", "hermes.cmd", "hermes.exe"]
     assert not managed_bin.exists()
 
 
