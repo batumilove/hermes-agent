@@ -23,7 +23,16 @@ def _restart_lease_home(system: bool) -> Path:
 
     caller_home = account_default_hermes_home()
     if gateway_service_owner.foreign_service_home_account(caller_home):
+        from hermes_cli.gateway_lifecycle_guards import _candidate_homes, refusal_lines
         from hermes_cli.lifecycle_coordination import LifecycleCoordinationBlocked
+
+        # A restart cannot proceed here. Report live work without prompting for
+        # permission to interrupt it or creating a lock in the service account.
+        lines = refusal_lines("restart", _candidate_homes(system),
+                              flag_hint="As the service account: hermes gateway {verb} --yes")
+        if lines:
+            gw.print_error("\n".join(lines))
+            sys.exit(1)
         raise LifecycleCoordinationBlocked("No caller-owned restart lease directory")
     return caller_home
 

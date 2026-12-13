@@ -210,3 +210,29 @@ def test_gateway_restart_preserves_existing_behavior_when_posix_leases_are_unava
 
     assert events == ["systemd-restart"]
     assert "lifecycle coordination is unavailable" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_restart_without_a_caller_owned_home_reports_work_before_refusing(
+    monkeypatch, tmp_path, capsys, active,
+):
+    from hermes_cli import gateway_lifecycle_guards as guards, gateway_service_owner as owner
+
+    events = []
+    _isolate_restart(monkeypatch, events)
+    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(gateway_cli, "_hermes_home_from_systemd_unit_file", lambda system: str(tmp_path))
+    monkeypatch.setattr(owner, "foreign_service_home_account", lambda home: "service")
+    monkeypatch.setattr(guards, "_candidate_homes", lambda system: [tmp_path])
+    monkeypatch.setattr(guards, "live_work", lambda home, profile: {"active_agents": int(active)})
+    monkeypatch.setattr("hermes_cli.lifecycle_coordination.lifecycle_coordination_available", lambda: True)
+    monkeypatch.setattr("hermes_cli.lifecycle_coordination.acquire_cli_lifecycle_transaction",
+                        lambda **kwargs: pytest.fail("must not write a lease in the service home"))
+    monkeypatch.setattr(gateway_cli, "systemd_restart", lambda **kwargs: pytest.fail("unleased restart"))
+
+    with pytest.raises(SystemExit) as exc:
+        gateway_cli._gateway_command_inner(_args(system=True))
+
+    assert exc.value.code == (1 if active else 2)
+    assert ("1 live session" if active else "No caller-owned restart lease directory") in capsys.readouterr().out
