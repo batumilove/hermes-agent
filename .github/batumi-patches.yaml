@@ -518,6 +518,7 @@ patches:
   - tests/hermes_cli/test_launcher_fixture_child.py
   - tests/hermes_cli/test_source_launcher_publication.py
   - tests/hermes_cli/test_ensure_windows_bin_launchers.py
+  - tests/hermes_cli/test_bundle_migration_shim_repair.py
   - tests/hermes_cli/test_hermes_home_shared_launchers.py
   - tests/hermes_cli/test_launcher_runtime_selection.py
   - tests/installation_launcher_fixture.py
@@ -1056,6 +1057,7 @@ patches:
   - apps/docs/.npmrc
   - vendor/npm/**
   - scripts/ci/reviewed_npm_archive.py
+  - tests/ci/docker_preview/test_preview_workflow.py
   - scripts/ci/check_profile_archive_boundary.py
   - tests/scripts/test_check_profile_archive_boundary.py
   - tests-js/braces-depth-guard.test.mjs
@@ -1148,6 +1150,7 @@ patches:
   - .github/workflows/tests-os.yml
   - .github/workflows/tests.yml
   - tests/ci/test_classify_changes.py
+  - tests/ci/test_gha_expr.py
   - .github/workflows/desktop-bundle-smoke.yml
   - .github/workflows/desktop-bundled-release.yml
   - .github/workflows/e2e-desktop-core.yml
@@ -2293,6 +2296,7 @@ patches:
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
   - tests/gateway/test_relay_obligation_routing.py
+  - tests/gateway/test_slack_slash_private_reply.py
   - hermes_cli/sqlite_util.py
   - gateway/run_adapters_recovery.py
   - persistence/authority/coordination.py
@@ -3171,6 +3175,7 @@ patches:
   - scripts/releases/job_groups.py
   - scripts/releases/lanes.py
   - scripts/releases/stable.py
+  - scripts/releases/resume.py
   - scripts/render-builds-table.py
   - setup-hermes.ps1
   - setup-hermes.sh
@@ -3252,6 +3257,8 @@ patches:
   - tests/scripts/test_commit_release_pipeline.py
   - tests/scripts/test_release_build_commit.py
   - tests/scripts/test_release_waiver.py
+  - tests/scripts/test_release_resume.py
+  - tests/scripts/test_release_failure_report.py
   - tests/scripts/test_stable_download_surface.py
   - tests/scripts/test_windows_autoupdate_promotion.py
   - tests/scripts/test_per_arch_msixbundle.py

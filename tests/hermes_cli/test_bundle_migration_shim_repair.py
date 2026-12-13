@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -377,18 +378,18 @@ def test_custom_wrapper_mentioning_managed_command_survives_inspection_and_repai
     assert shim.is_file() and not shim.is_symlink() and shim.read_bytes() == custom.encode()
 
 
-def test_windows_forwarder_and_minted_cmd_are_repaired(env, monkeypatch):
-    from hermes_cli import _launchers
-
+def test_windows_forwarder_and_legacy_cmd_are_repaired(env, monkeypatch):
     tmp_path, _, home = env
     managed = home / "hermes-agent"
     bin_dir = home / "bin"
     bin_dir.mkdir()
-    monkeypatch.setattr(_launchers, "_is_windows", lambda: True)
-    monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
-    monkeypatch.setattr(_launchers, "_store_script_maker", lambda _py: None)
-    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, tmp_path / "Python Tools" / "python.exe", None)
-    assert cmd is not None and cmd == bin_dir / "hermes.cmd"
+    # Current installs mint native launchers only. Reproduce the old .cmd format on disk.
+    payload = base64.b64encode(f"sys.path.insert(0, {str(managed)!r})".encode()).decode()
+    cmd = bin_dir / "hermes.cmd"
+    python = tmp_path / "Python Tools" / "python.exe"
+    cmd.write_bytes((
+        f"@echo off\r\n\"{python}\" -I -c \"import base64; exec(base64.b64decode('{payload}'))\" %*\r\n"
+    ).encode())
     ps1 = bin_dir / "hermes.ps1"
     ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
     # Discovery can decode the embedded checkout even in a commented-out .cmd.

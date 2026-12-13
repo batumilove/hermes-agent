@@ -416,7 +416,8 @@ def run_profile_guard(tmp_path: Path, pr_files: Mapping[str, str]) -> subprocess
     rt = tmp_path / "rt"
     guard = Path("scripts/ci/check_profile_archive_boundary.py")
     (rt / "trusted" / guard).parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / guard, rt / "trusted" / guard)
+    for module in (guard, guard.with_name("reviewed_npm_archive.py")):
+        shutil.copyfile(ROOT / module, rt / "trusted" / module)
     for name, text in {"Dockerfile": "FROM scratch\n", **pr_files}.items():
         (rt / "src" / name).parent.mkdir(parents=True, exist_ok=True)
         (rt / "src" / name).write_text(text, encoding="utf-8")

@@ -95,18 +95,17 @@ def test_format_refuses_a_brace_that_is_neither_escaped_nor_a_placeholder(templa
         gha.evaluate(f"format('{template}', 'a')", {})
 
 
-def _cache_keys() -> list:
-    steps = YAML(typ="base").load(DOCKER.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
-    keys = [step["with"]["cache-key"] for step in steps if "cache-key" in step.get("with", {})]
-    assert keys
-    return keys
-
-
-@pytest.mark.parametrize(("event", "expected"), [
-    ("pull_request", "hermes-agent/pr-slim-amd64"),
-    ("push", ""),
+@pytest.mark.parametrize("arch", ["amd64", "arm64"])
+@pytest.mark.parametrize(("event", "variant", "publish"), [
+    ("pull_request", "slim", False),
+    ("pull_request", "desktop", False),
+    ("push", "slim", True),
+    ("push", "desktop", False),
 ])
-def test_docker_yml_cache_key_renders(event, expected):
-    ctx = {"github": {"event_name": event}, "inputs": {"release-phase": ""},
-           "matrix": {"variant": "slim", "arch": "amd64"}}
-    assert [gha.render(key, ctx) for key in _cache_keys()] == [expected] * len(_cache_keys())
+def test_docker_yml_cache_scope_and_publication(arch, event, variant, publish):
+    steps = YAML(typ="base").load(DOCKER.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+    cache, = (step["with"] for step in steps if "cache-from" in step.get("with", {}))
+    ctx = {"github": {"event_name": event}, "matrix": {"variant": variant, "arch": arch}}
+    assert gha.render(cache["cache-from"], ctx) == f"type=gha,scope=docker-{arch}"
+    expected = f"type=gha,mode=max,scope=docker-{arch}" if publish else ""
+    assert gha.render(cache["cache-to"], ctx) == expected
