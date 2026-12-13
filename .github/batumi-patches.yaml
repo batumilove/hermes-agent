@@ -2920,6 +2920,7 @@ patches:
   - tests/gateway/test_daemon_cache_boundary.py
   - gateway/run_turn_hygiene.py
   - gateway/run_turn_persistence.py
+  - tests/gateway/test_slack_slash_private_reply.py
   - gateway/session_execution.py
   - tests/gateway/fixtures/kanban_owner_probe.py
   - tests/gateway/test_managed_turn_shutdown_drain.py
