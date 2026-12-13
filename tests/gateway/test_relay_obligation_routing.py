@@ -16,7 +16,7 @@ from gateway.relay.adapter import RelayAdapter
 from gateway.relay.transport import RelayTransport
 from gateway.relay.ws_transport import WebSocketRelayTransport
 from gateway.session import SessionSource
-from persistence_assembly import profile_scope
+from persistence_assembly import close_stores_under, profile_scope
 from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.gateway.relay.stub_connector import StubConnector
 from tests.gateway.relay.test_relay_adapter import make_desc
@@ -212,10 +212,11 @@ def test_ledger_snapshot_excludes_unrelated_metadata():
     assert dl.sweep_recoverable()[0]["routing_metadata"] == ROUTING
 
 
-def test_existing_ledger_migrates_without_inventing_routing():
+def test_existing_ledger_migrates_without_inventing_routing(tmp_path):
     _record()
     _orphan("ob-1")
     _execute("ALTER TABLE delivery_obligations DROP COLUMN routing_metadata")
+    close_stores_under(tmp_path)
     row = dl.sweep_recoverable()[0]
     assert row["content"] == "the final answer"
     assert row["routing_metadata"] == {}
@@ -327,11 +328,11 @@ async def test_a_failed_delivery_record_is_retried_without_sending_the_reply_aga
     runner = replay_runner(adapter)
     record, writes = dl.mark_delivered, []
 
-    def busy_once(obligation_id):
+    def busy_once(obligation_id, *, expected_attempts):
         writes.append(obligation_id)
         if len(writes) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return record(obligation_id)
+        return record(obligation_id, expected_attempts=expected_attempts)
 
     monkeypatch.setattr(dl, "mark_delivered", busy_once)
     monkeypatch.setattr("gateway.relay.obligation_replay.SETTLE_RETRY_DELAYS", (0.001, 0.001), raising=False)

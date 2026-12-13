@@ -2710,6 +2710,7 @@ patches:
   - gateway/delivery_recovery_consumer.py
   - gateway/delivery_recovery_scheduler.py
   - gateway/relay/obligation_replay.py
+  - tests/gateway/test_relay_obligation_routing.py
   - tests/gateway/test_saved_reply_resume_hold.py
   - gateway/post_response.py
   - hermes_cli/delivery_recovery_cmd.py
@@ -2916,6 +2917,7 @@ patches:
   - tests/gateway/fixtures/kanban_recovery_probe.py
   - tests/gateway/test_boundary_evict_commits_memory.py
   - tests/gateway/test_session_mutation_retirement.py
+  - tests/gateway/test_session_authority_cancel_settlement.py
   - gateway/session_authority.py
   - hermes_cli/kanban_worker_scope.py
   - tests/gateway/test_daemon_external_drain.py
@@ -3183,6 +3185,7 @@ patches:
   - tests/scripts/test_release_channels.py
   - tests/scripts/test_release_entrypoint.py
   - tests/scripts/test_release_lanes.py
+  - tests/scripts/test_release_resume.py
   - tests/scripts/test_release_artifacts.py
   - tests/scripts/test_release_darwin.py
   - tests/scripts/test_render_builds_binding.py

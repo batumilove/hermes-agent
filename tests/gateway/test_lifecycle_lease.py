@@ -59,6 +59,21 @@ def test_soak_lease_excludes_every_competing_lifecycle_controller(tmp_path, purp
         first.release()
 
 
+def test_foreign_restart_gate_excludes_both_directions_without_creating_files(tmp_path):
+    before = set(tmp_path.iterdir())
+    with lifecycle_lease.guard_foreign_restart(tmp_path):
+        with pytest.raises(LifecycleLeaseBlocked, match="busy"):
+            acquire(tmp_path)
+        with pytest.raises(LifecycleLeaseBlocked, match="busy"):
+            with lifecycle_lease.guard_foreign_restart(tmp_path):
+                pytest.fail("competing restart admitted")
+    assert set(tmp_path.iterdir()) == before
+    with acquire(tmp_path):
+        with pytest.raises(LifecycleLeaseBlocked, match="ownership"):
+            with lifecycle_lease.guard_foreign_restart(tmp_path):
+                pytest.fail("active transaction ignored")
+
+
 def test_lifecycle_lease_release_allows_next_controller(tmp_path):
     home = tmp_path / "home"
     first = acquire(home)

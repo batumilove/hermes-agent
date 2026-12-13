@@ -15,7 +15,8 @@ OTHER = "b" * 40
 CLAIM = "rc.2-v1.0.2"
 BASE = "https://assets.example"
 EPOCH = 1_800_000_000
-RUNS = lane_set.jobs_to_run(lane_set.DEFAULT, "stable")
+HISTORICAL_LANES = lane_set.DEFAULT | {"windows"}
+RUNS = lane_set.jobs_to_run(HISTORICAL_LANES, "stable")
 ALL_GREEN = {job: "success" for job in resume.JOB_STAGE}
 
 
@@ -146,7 +147,7 @@ CLAIM_RECORD = {"claim_tag": CLAIM, "tag": "v1.0.2", "commit": COMMIT, "claim_ep
 def _verify(reused, fresh=(), *, staged=("darwin-arm64",), receipt=None, handoff_commit=COMMIT):
     data = (json.dumps(receipt or _darwin_receipt(), sort_keys=True, indent=2) + "\n").encode()
     return resume.verify_artifacts(
-        reused, fresh, runs=RUNS, lanes=lane_set.DEFAULT, claim=CLAIM_RECORD, public_base=BASE,
+        reused, fresh, runs=RUNS, lanes=HISTORICAL_LANES, claim=CLAIM_RECORD, public_base=BASE,
         read_handoff=lambda name: ({"tag": CLAIM, "commit": handoff_commit, "name": name}
                                    if name in staged else None),
         read_bytes=lambda url: data), data
@@ -455,7 +456,7 @@ def test_a_retry_gate_reads_reused_jobs_as_passed_and_auto_waives_a_red_leg(tmp_
     required = ["admit", "install-e2e", "candidates-win32-x64"]
     needs = {"admit": {"result": "success", "outputs": {"reused": '["candidates-win32-x64"]'}},
              "install-e2e": {"result": "failure"}, "candidates-win32-x64": {"result": "skipped"}}
-    env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(lane_set.DEFAULT)),
+    env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(HISTORICAL_LANES)),
            "POLICY": "stable", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
            "GITHUB_REPOSITORY": "example/hermes-agent", "GITHUB_RUN_ID": "200", "RELEASE_COMMIT": COMMIT,
            "RELEASE_CLAIM_TAG": "rc.1-v0.22.1", "FAILURE_REPORT_DIR": str(tmp_path / "report")}

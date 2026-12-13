@@ -77,6 +77,37 @@ def test_gateway_restart_holds_common_lease_before_systemd_mutation(
     assert events[1:] == ["systemd-restart", "lease-release"]
 
 
+@pytest.mark.parametrize("same_home", [True, False])
+def test_selected_foreign_unit_home_stays_read_only_under_restart_lease(tmp_path, monkeypatch, same_home):
+    import hermes_constants
+    from gateway.lifecycle_lease import LifecycleLeaseBlocked, guard_foreign_restart, inspect_lifecycle_lease
+    from hermes_cli import gateway_service_owner
+
+    events = []
+    _isolate_restart(monkeypatch, events)
+    target = tmp_path / "unit"
+    target.mkdir()
+    caller = target if same_home else tmp_path / "caller"
+    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: target)
+    monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: caller)
+    monkeypatch.setattr(gateway_cli, "_hermes_home_from_systemd_unit_file", lambda system: str(target))
+    monkeypatch.setattr(gateway_service_owner, "note_system_unit_home", lambda home: None)
+    monkeypatch.setattr(gateway_service_owner, "foreign_service_home_account", lambda home: "other")
+
+    def restart(args):
+        assert not list(target.iterdir())
+        with pytest.raises(LifecycleLeaseBlocked, match="busy"):
+            with guard_foreign_restart(target):
+                pytest.fail("concurrent restart admitted")
+        lease_home = tmp_path / "unit-system-lifecycle" if same_home else caller
+        assert inspect_lifecycle_lease(home=lease_home)["status"] == "active"
+        events.append("restart")
+
+    monkeypatch.setitem(gateway_cli._GATEWAY_SUBCOMMANDS, "restart", restart)
+    gateway_cli.gateway_command(_args(system=True))
+    assert events == ["restart"] and not list(target.iterdir())
+
+
 def test_gateway_restart_common_lease_block_prevents_backend_mutation(
     monkeypatch, capsys
 ):
