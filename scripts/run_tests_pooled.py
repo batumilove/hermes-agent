@@ -444,7 +444,8 @@ def execute_pooled_work(
     shuffle_seed = str(shuffle_raw) if shuffle_raw else None
     strict_pooled = bool(getattr(args, "strict_pooled", False))
 
-    isolated, batches = plan_pooled_batches(files, durations, repo_root, batch_size=batch_size)
+    estimates = {**runner_mod._load_slice_weights(repo_root), **durations}
+    isolated, batches = plan_pooled_batches(files, estimates, repo_root, batch_size=batch_size)
     print(
         f"Pooled mode: {len(batches)} batches ({len(files) - len(isolated)} files, batch_size={batch_size}) "
         f"+ {len(isolated)} isolated files with -j {args.jobs}"

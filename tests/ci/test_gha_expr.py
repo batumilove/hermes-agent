@@ -97,14 +97,14 @@ def test_format_refuses_a_brace_that_is_neither_escaped_nor_a_placeholder(templa
 
 def _cache_keys() -> list:
     steps = YAML(typ="base").load(DOCKER.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
-    keys = [step["with"]["cache-key"] for step in steps if "cache-key" in step.get("with", {})]
+    keys = [step["with"]["cache-to"] for step in steps if "cache-to" in step.get("with", {})]
     assert keys
     return keys
 
 
 @pytest.mark.parametrize(("event", "expected"), [
-    ("pull_request", "hermes-agent/pr-slim-amd64"),
-    ("push", ""),
+    ("pull_request", ""),
+    ("push", "type=gha,mode=max,scope=docker-amd64"),
 ])
 def test_docker_yml_cache_key_renders(event, expected):
     ctx = {"github": {"event_name": event}, "inputs": {"release-phase": ""},

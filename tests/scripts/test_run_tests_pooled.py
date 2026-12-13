@@ -170,6 +170,28 @@ def test_real_conftest_hook_shuffles_items_when_wal_is_usable(monkeypatch):
     assert after != before
 
 
+def test_cold_pool_uses_committed_weights_until_local_measurements_exist(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import run_tests_pooled as rp
+
+    paths = [tmp_path / "tests" / "gateway" / name for name in ("test_slow.py", "test_measured.py", "test_fast.py")]
+    runner = SimpleNamespace(
+        _load_slice_weights=lambda root: {"tests/gateway/test_slow.py": 64, "tests/gateway/test_measured.py": 32},
+        _load_durations=lambda root: {"tests/gateway/test_measured.py": 1},
+    )
+    batches = []
+
+    def run_batch(runner, batch, *args):
+        batches.append(set(batch))
+        return batch, 124, "timed out", {}, 1.0
+
+    monkeypatch.setattr(rp, "_run_one_batch", run_batch)
+    args = SimpleNamespace(jobs=1, file_timeout=600)
+    rp.execute_pooled_work(runner, paths, args, [], tmp_path, lambda *args: None)
+    assert len(batches) == 2
+    assert {paths[0]} in batches and set(paths[1:]) in batches
+
+
 def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from scripts import run_tests_pooled as rp
@@ -182,6 +204,7 @@ def test_killed_batch_is_never_retried_and_worker_exception_fails_all_files(tmp_
 
     solo_calls: list[Path] = []
     fake_runner = SimpleNamespace(
+        _load_slice_weights=lambda _root: {},
         _load_durations=lambda _root: {},
         _effective_file_timeout=lambda *_a: 60.0,
         _parse_pytest_summary=lambda _out: {},
