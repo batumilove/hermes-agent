@@ -25,8 +25,8 @@ def _plan(start, earlier=ALL_GREEN, rerun=()):
 
 def test_stage_reuses_every_earlier_stage_and_reruns_the_rest():
     chosen = _plan("smoke")
-    assert "candidates-darwin-arm64" in chosen.reused and "candidates-win32-bundle" in chosen.reused
-    assert {"smoke-darwin-arm64", "smoke-win32-x64", "ci", "install-e2e", "windows-packaged"} <= chosen.fresh
+    assert "candidates-darwin-arm64" in chosen.reused and "candidates-darwin-x64" in chosen.reused
+    assert {"smoke-darwin-arm64", "smoke-darwin-x64", "ci", "install-e2e", "macos-packaged-arm64"} <= chosen.fresh
     assert not chosen.reused & chosen.fresh
 
 
@@ -36,20 +36,20 @@ def test_gates_reuse_every_job_and_switch_their_run_flags_off():
     assert not chosen.fresh
     assert not any(flags[job] for job in chosen.reused)
     # Joins and planners stage nothing new, so they always run again.
-    assert flags["candidate-manifest"] and flags["transitions-win32"] and flags["docker"]
+    assert flags["candidate-manifest"] and flags["transitions-darwin-x64"] and flags["docker"]
 
 
 def test_a_red_job_before_the_stage_refuses_the_retry():
     with pytest.raises(ValueError, match="retry --from build"):
-        _plan("smoke", {**ALL_GREEN, "candidates-win32-x64": "failure"})
+        _plan("smoke", {**ALL_GREEN, "candidates-darwin-x64": "failure"})
 
 
 def test_failed_reuses_green_jobs_and_reruns_what_consumes_a_rebuilt_artifact():
-    chosen = _plan("failed", {**ALL_GREEN, "candidates-win32-arm64": "failure", "install-e2e": "failure"})
-    # The bundle assembles the rebuilt arm64 bytes, and the packaged arm upgrades into that bundle.
-    assert {"candidates-win32-arm64", "candidates-win32-bundle", "smoke-win32-arm64",
-            "windows-packaged", "install-e2e"} == chosen.fresh
-    assert "smoke-win32-x64" in chosen.reused and "archive-inputs" in chosen.reused
+    chosen = _plan("failed", {**ALL_GREEN, "candidates-darwin-arm64": "failure", "install-e2e": "failure"})
+    # The rebuilt ARM package needs a new smoke and upgrade run. Intel remains reusable.
+    assert {"candidates-darwin-arm64", "smoke-darwin-arm64",
+            "macos-packaged-arm64", "install-e2e"} == chosen.fresh
+    assert "smoke-darwin-x64" in chosen.reused and "archive-inputs" in chosen.reused
 
 
 def test_rerun_forces_a_green_job_to_run():
@@ -335,7 +335,7 @@ def test_the_sequencer_judges_a_claim_by_its_newest_run():
 LEG = "Install and update E2E / windows: installer-script -> hermes-update (v0.22.0 -> HEAD) / e2e"
 # A Windows leg that passed beside LEG: auto-waive never empties a platform's update coverage.
 PASSED = "Install and update E2E / windows: installer-script -> installer-script (v0.22.0 -> HEAD) / e2e"
-BUILD = "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)"
+BUILD = "Build signed release candidates (darwin-x64) / bundled darwin-x64 (sign)"
 
 
 def test_a_retry_run_alone_decides_the_claims_state_and_its_auto_waivers():
@@ -452,9 +452,9 @@ def test_publish_reads_the_newest_run_of_the_claim():
 def test_a_retry_gate_reads_reused_jobs_as_passed_and_auto_waives_a_red_leg(tmp_path):
     from scripts.releases import waiver
 
-    required = ["admit", "install-e2e", "candidates-win32-x64"]
-    needs = {"admit": {"result": "success", "outputs": {"reused": '["candidates-win32-x64"]'}},
-             "install-e2e": {"result": "failure"}, "candidates-win32-x64": {"result": "skipped"}}
+    required = ["admit", "install-e2e", "candidates-darwin-x64"]
+    needs = {"admit": {"result": "success", "outputs": {"reused": '["candidates-darwin-x64"]'}},
+             "install-e2e": {"result": "failure"}, "candidates-darwin-x64": {"result": "skipped"}}
     env = {"RELEASE_NEEDS": json.dumps(needs), "LANES": json.dumps(lane_set.flags(lane_set.DEFAULT)),
            "POLICY": "stable", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
            "GITHUB_REPOSITORY": "example/hermes-agent", "GITHUB_RUN_ID": "200", "RELEASE_COMMIT": COMMIT,
@@ -471,6 +471,6 @@ def test_a_retry_gate_reads_reused_jobs_as_passed_and_auto_waives_a_red_leg(tmp_
     stable.gate(required, env, run=run, read_log=lambda job_id: "")
     report = json.loads((tmp_path / "report" / "failure-report.json").read_text())
     assert report["autoWaived"] == [LEG] and report["blocking"] == {}
-    assert "Reused from earlier runs of the claim (passed there): candidates-win32-x64" in \
+    assert "Reused from earlier runs of the claim (passed there): candidates-darwin-x64" in \
         (tmp_path / "report" / "failure-report.md").read_text()
     assert waiver.auto_waived({LEG: "failure", PASSED: "success", BUILD: "skipped"}, [], 200) == [LEG]

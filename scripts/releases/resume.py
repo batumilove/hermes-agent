@@ -50,6 +50,7 @@ FAILED = "failed"
 JOB_STAGE: dict[str, str] = {
     "archive-inputs": "build",
     "candidates-darwin-arm64": "build",
+    "candidates-darwin-x64": "build",
     "candidates-win32-arm64": "build",
     "candidates-win32-x64": "build",
     "candidates-termux": "build",
@@ -57,6 +58,7 @@ JOB_STAGE: dict[str, str] = {
     "candidates-linux-arm64": "build",
     "candidates-win32-bundle": "bundle",
     "smoke-darwin-arm64": "smoke",
+    "smoke-darwin-x64": "smoke",
     "smoke-win32-arm64": "smoke",
     "smoke-win32-x64": "smoke",
     "ci": "acceptance",
@@ -68,23 +70,27 @@ JOB_STAGE: dict[str, str] = {
     "bootstrap-version": "acceptance",
     "windows-packaged": "acceptance",
     "macos-packaged-arm64": "acceptance",
+    "macos-packaged-x64": "acceptance",
 }
 ARCHIVE_INPUTS = "archive-inputs"
-ARCHIVE_CONSUMERS = ("candidates-darwin-arm64", "candidates-win32-arm64", "candidates-win32-x64",
+ARCHIVE_CONSUMERS = ("candidates-darwin-arm64", "candidates-darwin-x64", "candidates-win32-arm64", "candidates-win32-x64",
                      "candidates-termux", "candidates-linux-x64", "candidates-linux-arm64")
 # A job that tests or assembles another job's artifact reruns whenever that job reruns.
 DEPENDS: dict[str, tuple[str, ...]] = {
     "candidates-win32-bundle": ("candidates-win32-arm64", "candidates-win32-x64"),
     "smoke-darwin-arm64": ("candidates-darwin-arm64",),
+    "smoke-darwin-x64": ("candidates-darwin-x64",),
     "smoke-win32-arm64": ("candidates-win32-arm64",),
     "smoke-win32-x64": ("candidates-win32-x64",),
     "macos-packaged-arm64": ("candidates-darwin-arm64",),
+    "macos-packaged-x64": ("candidates-darwin-x64",),
     "windows-packaged": ("candidates-win32-bundle",),
 }
 # The staged handoffs each build call leaves on R2, and the signed group receipt its
 # transitions job reads (stable.RECEIPT_TARGETS), with the job that reads it.
 ARTIFACTS: dict[str, tuple[tuple[str, ...], str | None, str | None]] = {
     "candidates-darwin-arm64": (("darwin-arm64",), "darwin-arm64", "transitions-darwin-arm64"),
+    "candidates-darwin-x64": (("darwin-x64",), "darwin-x64", "transitions-darwin-x64"),
     "candidates-win32-arm64": (("win32-arm64",), None, None),
     "candidates-win32-x64": (("win32-x64",), None, None),
     "candidates-win32-bundle": (("windows-universal",), "win32-bundle", "transitions-win32"),
@@ -96,7 +102,7 @@ OVERLAY_CALLERS = ("ci", "nix", "pm-bundle", "termux-checks", "windows-live")
 # Callers that bind package identity to `commit` (HERMES_TESTED_COMMIT is compared with the
 # packages' commit), so it stays the release commit; they check out the overlay's test code
 # through their separate `tested-commit` input.
-TESTED_COMMIT_CALLERS = ("install-e2e", "windows-packaged", "macos-packaged-arm64")
+TESTED_COMMIT_CALLERS = ("install-e2e", "windows-packaged", "macos-packaged-arm64", "macos-packaged-x64")
 OVERLAY_ROOT = "tests/"
 BAD_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out", "startup_failure",
                              "action_required", "stale", None})
