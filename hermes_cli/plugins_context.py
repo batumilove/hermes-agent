@@ -530,16 +530,21 @@ class PluginContext(PluginTurnContextMixin, PluginRoleContextMixin, PluginCapabi
     @_serialized_replacement
     def register_cli_command(
         self, name: str, help: str, setup_fn: Callable, handler_fn: Callable | None = None,
-        description: str = "",
+        description: str = "", *, parent: str | None = None,
     ) -> PluginRegistration:
         """Register a CLI subcommand (``hermes <name> ...``). *setup_fn* receives the argparse
-        subparser; *handler_fn* becomes ``set_defaults(func=...)``."""
+        subparser; *handler_fn* becomes ``set_defaults(func=...)``. An opt-in parent
+        such as ``state-db`` accepts new actions, never replacements for built-ins."""
         entry = {
             "name": name, "help": help, "description": description, "setup_fn": setup_fn,
             "handler_fn": handler_fn, "plugin": self.manifest.name, "plugin_key": self.plugin_id,
         }
-        return self._register_entry("cli_command", name, self._manager._cli_commands, entry,
-                                    "Plugin %s registered CLI command: %s", name)
+        key = name
+        if parent is not None:
+            entry["parent"] = parent
+            key = f"{parent} {name}"
+        return self._register_entry("cli_command", key, self._manager._cli_commands, entry,
+                                    "Plugin %s registered CLI command: %s", key)
 
     @_serialized_replacement
     def register_command(

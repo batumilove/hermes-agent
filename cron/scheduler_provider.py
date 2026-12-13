@@ -199,7 +199,14 @@ class CronScheduler(ABC):
         self, job_id: str, *, adapters: Any = None, loop: Any = None, force: bool = False,
         manual: bool = False,
     ) -> bool:
-        """Claim and register a run before releasing maintenance admission."""
+        """Store CAS claim (multi-machine at-most-once) then shared ``run_one_job``. True if THIS
+        caller claimed and processed the attempt (even if the job failed); False if the claim
+        was lost or the job is gone. ``manual`` marks an off-tick run-now (dashboard trigger): the
+        claim must not stamp ``next_run_at`` as the occurrence, or that slot is skipped when it
+        arrives. Webhook and misfire fires arriving at/after the due instant run that slot and keep
+        the stamp; a fire arriving BEFORE the stored instant is off-tick like ``manual`` and stays
+        occurrence-free (it cannot be the tick that owns a future slot). The claim and the run's
+        registration complete before maintenance admission is released; not admitted -> False."""
         from gateway.drain_control import cron_admission
         with ExitStack() as admission:
             if not admission.enter_context(cron_admission()):
@@ -216,11 +223,11 @@ class CronScheduler(ABC):
     def claim_fire(
         self, job_id: str, *, force: bool = False, manual: bool = False, occurrence: str | None = None,
     ) -> dict | None:
-        """Reserve and audit an external fire before the transport acknowledges it.
-
-        Refuse profiles a plugin runs elsewhere. ``occurrence`` names the external caller's
-        slot so a redelivery cannot take an occurrence a run already took.
-        """
+        """Durably claim one fire + create its audit attempt. Transports call this synchronously
+        before acknowledging, then pass the exact snapshot to ``fire_claimed`` off-thread. Nothing
+        is claimed for a profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``).
+        ``occurrence``: the slot an external caller says this fire is for (NAS ``fire_at``), so a
+        redelivery of a slot a run already took is refused (``redelivered_occurrence_taken``)."""
         from gateway.drain_control import cron_admission
         from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
         from hermes_constants import get_hermes_home
@@ -239,6 +246,7 @@ class CronScheduler(ABC):
     ) -> dict | None:
         from cron.executions import create_execution, finish_execution
         from cron.jobs import claim_job_for_fire, release_fire_claim
+        origin = "manual" if manual else "external"
         claim_kwargs = {"return_job": True}
         if force:
             claim_kwargs["force"] = True
@@ -249,25 +257,21 @@ class CronScheduler(ABC):
         try:
             claimed_job = claim_job_for_fire(job_id, **claim_kwargs)
         except BaseException as exc:
-            execution = create_execution(
-                job_id, source=self.name, trigger_origin="manual" if manual else "external",
-            )
+            execution = create_execution(job_id, source=self.name, trigger_origin=origin)
             finish_execution(
                 execution["id"], success=False,
                 error=f"Fire claim failed before dispatch: {type(exc).__name__}: {exc}",
             )
             raise
         if not isinstance(claimed_job, dict):
-            execution = create_execution(
-                job_id, source=self.name, trigger_origin="manual" if manual else "external",
-            )
+            execution = create_execution(job_id, source=self.name, trigger_origin=origin)
             finish_execution(execution["id"], success=False, error="Fire claim was not acquired")
             return None
         claim = claimed_job.get("fire_claim") or {}
         owner = str(claim["by"])
         try:
             execution = create_execution(
-                job_id, source=self.name, trigger_origin="manual" if manual else "external",
+                job_id, source=self.name, trigger_origin=origin,
                 scheduled_instant=claimed_job.get("_scheduled_instant"),
                 scheduled_for=claim.get("scheduled_for"),
             )
@@ -281,7 +285,8 @@ class CronScheduler(ABC):
         self, claimed_job: dict, *, adapters: Any = None, loop: Any = None,
         cancel_event: Any = None,
     ) -> bool:
-        """Admit an exact claimed snapshot under maintenance ownership."""
+        """Run an exact ``claim_fire`` snapshot; ``cancel_event`` lets the transport stop it
+        cooperatively (e.g. dashboard lifespan drain)."""
         from gateway.drain_control import cron_admission
         inherited = _fire_admission_stack.get()
         if inherited is not None:

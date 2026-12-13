@@ -96,7 +96,7 @@ def cmd_state_db(args: argparse.Namespace) -> int:
     return 0
 
 
-def register_cli(subparsers) -> None:
+def register_cli(subparsers):
     parser = subparsers.add_parser(
         "state-db",
         help="Safely inspect the active Hermes state database",
@@ -125,3 +125,4 @@ def register_cli(subparsers) -> None:
     from hermes_cli.delivery_recovery_cmd import register_cli as register_recovery_cli
 
     register_recovery_cli(subparsers)
+    return actions

@@ -16,8 +16,8 @@ def _attach_plugin_cli_command(subparsers, cmd_info) -> None:
         plugin_parser.set_defaults(func=cmd_info["handler_fn"])
 
 
-def register_plugin_cli_commands(subparsers) -> None:
-    """Register plugin-provided top-level commands (each plugin builds its own argparse tree).
+def register_plugin_cli_commands(subparsers, *, parents=None) -> None:
+    """Register plugin commands and actions under explicitly offered parsers.
 
     Skipped when the invocation targets a known built-in — eagerly importing
     every bundled plugin module costs 500-650ms.
@@ -44,7 +44,11 @@ def register_plugin_cli_commands(subparsers) -> None:
         # See #54678.
         main._resolve_deferred_platform_cli_command(main._first_positional_argv())
         for cmd_info in get_plugin_manager()._cli_commands.values():
-            if cmd_info["name"] not in seen_plugin_commands:
+            if "parent" in cmd_info:
+                actions = (parents or {}).get(cmd_info["parent"])
+                if actions is not None and cmd_info["name"] not in actions.choices:
+                    _attach_plugin_cli_command(actions, cmd_info)
+            elif cmd_info["name"] not in seen_plugin_commands:
                 _attach_plugin_cli_command(subparsers, cmd_info)
     except Exception as _exc:
         logging.getLogger(__name__).debug("Plugin CLI discovery failed: %s", _exc, exc_info=True)

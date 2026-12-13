@@ -75,21 +75,16 @@ class SessionPostResponseMixin:
             current_started_at = get_process_start_time(pid)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError):
             current_started_at = None
-        if current_started_at is None:
-            try:
-                from gateway.status import _pid_exists
-
-                return bool(_pid_exists(pid))
-            except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError):
-                # A failed liveness probe must never steal a live action.
-                return True
         try:
             from gateway.status import _pid_exists
+
+            if current_started_at is None:
+                return bool(_pid_exists(pid))
             # A matching incarnation can already be a zombie awaiting its parent's reap.
             return (started_at is None or int(current_started_at) == int(started_at)) and _pid_exists(pid)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError):
-            # Preserve the ledger's conservative behavior for malformed
-            # historical start stamps.
+            # A failed liveness probe or a malformed historical start stamp must
+            # never steal a live action.
             return True
 
     @staticmethod
@@ -428,52 +423,6 @@ class SessionPostResponseMixin:
         if not limit:
             return []
 
-        def _candidate_page(conn, cursor, page_size):
-            cursor_sql = ""
-            params: list[Any] = [now]
-            if cursor is not None:
-                priority, obligation_id, ordinal = cursor
-                cursor_sql = """
-                     AND (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END > ?
-                          OR (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END = ?
-                              AND (a.obligation_id > ?
-                                   OR (a.obligation_id = ? AND a.ordinal > ?))))"""
-                params.extend(
-                    (priority, priority, obligation_id, obligation_id, ordinal)
-                )
-            params.append(page_size)
-            return conn.execute(
-                """SELECT a.* FROM gateway_post_response_actions AS a
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM gateway_post_response_actions AS earlier
-                       WHERE earlier.obligation_id = a.obligation_id
-                         AND earlier.ordinal < a.ordinal AND earlier.state != 'done'
-                   )
-                     -- Delivery must finish, or a definitive dead target must be
-                     -- abandoned, before finalization releases the admission barrier.
-                     -- Failed/attempting/pending receipts remain eligible for
-                     -- ledger recovery, while earlier non-final actions can
-                     -- still drain in ordinal order.
-                     AND (a.action_kind != 'finalize_turn' OR EXISTS (
-                          SELECT 1 FROM delivery_obligations AS d
-                          WHERE d.obligation_id=a.obligation_id
-                            AND """ + _FINALIZABLE_DELIVERY + """
-                     ))
-                     AND (a.state = 'running'
-                          OR (a.state IN ('pending', 'failed')
-                              AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))
-                   -- Keep live running reclaim candidates from consuming the
-                   -- scan before due fresh/retry work. The NOT EXISTS predicate
-                   -- above continues to enforce ordinal barriers.
-                   """
-                + cursor_sql
-                + """
-                   ORDER BY CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END,
-                            a.obligation_id, a.ordinal
-                   LIMIT ?""",
-                params,
-            ).fetchall()
-
         ready = []
         scanned = 0
         scan_cursor = None
@@ -483,7 +432,7 @@ class SessionPostResponseMixin:
                     self._POST_RESPONSE_SCAN_PAGE_SIZE,
                     self._POST_RESPONSE_SCAN_CAP - scanned,
                 )
-                rows = _candidate_page(conn, scan_cursor, page_size)
+                rows = _post_response_candidate_page(conn, now, scan_cursor, page_size)
                 if not rows:
                     break
                 scanned += len(rows)
@@ -525,48 +474,6 @@ class SessionPostResponseMixin:
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
         def _do(conn):
-            def _candidate_page(cursor, page_size):
-                cursor_sql = ""
-                params: list[Any] = [now]
-                if cursor is not None:
-                    priority, obligation_id, ordinal = cursor
-                    cursor_sql = """
-                         AND (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END > ?
-                              OR (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END = ?
-                                  AND (a.obligation_id > ?
-                                       OR (a.obligation_id = ? AND a.ordinal > ?))))"""
-                    params.extend(
-                        (priority, priority, obligation_id, obligation_id, ordinal)
-                    )
-                params.append(page_size)
-                return conn.execute(
-                    """SELECT a.* FROM gateway_post_response_actions AS a
-                   WHERE NOT EXISTS (
-                       SELECT 1 FROM gateway_post_response_actions AS earlier
-                       WHERE earlier.obligation_id = a.obligation_id
-                         AND earlier.ordinal < a.ordinal AND earlier.state != 'done'
-                   )
-                     -- Keep the claim predicate identical to the readiness
-                     -- predicate: only a positive receipt may finalize.
-                     AND (a.action_kind != 'finalize_turn' OR EXISTS (
-                          SELECT 1 FROM delivery_obligations AS d
-                          WHERE d.obligation_id=a.obligation_id
-                            AND """ + _FINALIZABLE_DELIVERY + """
-                     ))
-                     AND (a.state = 'running'
-                          OR (a.state IN ('pending', 'failed')
-                              AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))
-                   -- Prefer due fresh/retry work before reclaim candidates
-                   -- without weakening ordinal barriers.
-                   """
-                    + cursor_sql
-                    + """
-                   ORDER BY CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END,
-                            a.obligation_id, a.ordinal
-                   LIMIT ?""",
-                    params,
-                ).fetchall()
-
             claimed = []
             scanned = 0
             scan_cursor = None
@@ -575,7 +482,7 @@ class SessionPostResponseMixin:
                     self._POST_RESPONSE_SCAN_PAGE_SIZE,
                     self._POST_RESPONSE_SCAN_CAP - scanned,
                 )
-                candidates = _candidate_page(scan_cursor, page_size)
+                candidates = _post_response_candidate_page(conn, now, scan_cursor, page_size)
                 if not candidates:
                     break
                 scanned += len(candidates)
@@ -745,6 +652,63 @@ class SessionPostResponseMixin:
                 (str(obligation_id),),
             ).fetchall()
         return [dict(row) for row in rows]
+
+
+def _post_response_candidate_page(
+    conn: sqlite3.Connection,
+    now: float,
+    cursor: Optional[tuple[int, str, int]],
+    page_size: int,
+) -> list[sqlite3.Row]:
+    """One bounded page of claimable actions, shared by readiness and claim.
+
+    Earlier unfinished actions block their successors. Finalization requires
+    delivery or definitive target abandonment. Due work precedes reclaim candidates.
+    """
+    cursor_sql = ""
+    params: list[Any] = [now]
+    if cursor is not None:
+        priority, obligation_id, ordinal = cursor
+        cursor_sql = """
+             AND (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END > ?
+                  OR (CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END = ?
+                      AND (a.obligation_id > ?
+                           OR (a.obligation_id = ? AND a.ordinal > ?))))"""
+        params.extend(
+            (priority, priority, obligation_id, obligation_id, ordinal)
+        )
+    params.append(page_size)
+    return conn.execute(
+        """SELECT a.* FROM gateway_post_response_actions AS a
+           WHERE NOT EXISTS (
+               SELECT 1 FROM gateway_post_response_actions AS earlier
+               WHERE earlier.obligation_id = a.obligation_id
+                 AND earlier.ordinal < a.ordinal AND earlier.state != 'done'
+           )
+             -- Delivery must finish, or a definitive dead target must be
+             -- abandoned, before finalization releases the admission barrier.
+             -- Failed/attempting/pending receipts remain eligible for
+             -- ledger recovery, while earlier non-final actions can
+             -- still drain in ordinal order.
+             AND (a.action_kind != 'finalize_turn' OR EXISTS (
+                  SELECT 1 FROM delivery_obligations AS d
+                  WHERE d.obligation_id=a.obligation_id
+                    AND """ + _FINALIZABLE_DELIVERY + """
+             ))
+             AND (a.state = 'running'
+                  OR (a.state IN ('pending', 'failed')
+                      AND (a.next_retry_at IS NULL OR a.next_retry_at <= ?)))
+           -- Keep live running reclaim candidates from consuming the
+           -- scan before due fresh/retry work. The NOT EXISTS predicate
+           -- above continues to enforce ordinal barriers.
+           """
+        + cursor_sql
+        + """
+           ORDER BY CASE WHEN a.state IN ('pending', 'failed') THEN 0 ELSE 1 END,
+                    a.obligation_id, a.ordinal
+           LIMIT ?""",
+        params,
+    ).fetchall()
 
 
 def _heal_gateway_post_response_action_state(cursor: sqlite3.Cursor) -> None:
