@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
+from gateway.run_exit_backstop import record_systemd_stop
 from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 
@@ -218,6 +219,9 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     planned_stop_seen = [False]
 
     def shutdown_signal_handler(received_signal=None):
+        if received_signal == signal.SIGTERM:
+            record_systemd_stop(runner)
+
         # Planned --replace takeover (sibling marked this PID): exit 0 so systemd won't revive us.
         def _takeover() -> bool:
             from gateway.status import consume_takeover_marker_for_self
