@@ -63,6 +63,16 @@ class TestGatewayPidState:
 
         assert status.is_gateway_runtime_lock_active() is False
 
+    def test_runtime_lock_probe_never_creates_the_lock_file(self, tmp_path):
+        class RemovedSinceItsCheck(type(tmp_path)):
+            def exists(self, *, follow_symlinks=True):  # the file was there when the probe looked
+                return True
+
+        lock = RemovedSinceItsCheck(tmp_path / "gateway.lock")
+
+        assert status.is_gateway_runtime_lock_active(lock) is False
+        assert not (tmp_path / "gateway.lock").exists()
+
 
     def test_get_running_pid_cached_invalidates_when_pid_file_changes(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1924,3 +1934,12 @@ class TestRuntimeStatusWriteLockBounded:
             release.set()
             holder.join(timeout=5)
             status_sequence._latest_serial_status_sequence = 0
+
+
+@pytest.mark.platforms("windows")
+def test_runtime_lock_probe_writes_nothing_into_an_empty_lock_file(tmp_path):
+    lock = tmp_path / "gateway.lock"
+    lock.write_bytes(b"")
+
+    assert status.is_gateway_runtime_lock_active(lock) is False
+    assert lock.read_bytes() == b""

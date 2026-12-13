@@ -8,9 +8,6 @@ from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 
-from hermes_cli.config_defaults_cron import CRON_DEFAULTS
-
-
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
 #: user pins one. LEGACY_SANDBOX_IMAGES are the plain defaults that preceded the desktop stack
 #: (the 3.14 pin shipped between the two without a migration); a saved config still holding one
@@ -662,9 +659,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Hermes' summarizer cannot shrink it. native = codex decides; hermes = Hermes' threshold
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
-        # Opt in to OpenAI server-side compaction on the Responses API. Only gpt-5.6-family on
-        # api.openai.com or the Codex backend; local compression stays as fallback.
-        "codex_responses_native": False,
+        # auto: official Codex subscription only. True also opts in on other eligible
+        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
@@ -682,8 +679,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # front, before the first reply. Time-based complement to `threshold`; skipped when already at/below
         # threshold × target_ratio; honors the same cooldown/anti-thrash/lock guards. Example: 1800 = 30 min.
         "idle_compact_after_seconds": 0,
-        # Opt-in: write the next summary in the background near the trigger; compaction uses (or waits for) it if it still covers the same messages.
-        "prepare_ahead": False,
+        # Write the next summary in the background near the trigger (false: write each one when compaction runs).
+        "prepare_ahead": True,
     },
     # Anthropic prompt caching (Claude via OpenRouter or native API). cache_ttl: "auto" (default) | "5m" | "1h"
     # (auto = 1h for human-paced sessions — cli/tui/desktop/messaging — and 5m for subagent, cron,
@@ -775,7 +772,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "memory_query_rewrite": _aux(8, reasoning_effort=False),
         "tts_audio_tags": _aux(30),
-        "voice_chat": {**_aux(120), "reasoning_effort": "none"},  # agent/voice_turn_route.py; off = lowest valid
+        "voice_chat": {**_aux(120), "reasoning_effort": "none"},  # agent/voice_turn_route.py; "" = session's
         # Kanban: triage_specifier expands a Triage one-liner into a spec; kanban_decomposer a JSON graph.
         "triage_specifier": _aux(120),
         "kanban_decomposer": _aux(180),
@@ -825,7 +822,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cli_multiline_shortcuts": True,
         # `hermes`/`hermes chat` launches "cli" (prompt_toolkit REPL) | "tui" (Ink); --cli, --tui, HERMES_TUI=1 win.
         # cli_layout = the REPL's look: "modern" (glyph rows, status under the composer) | "classic" (boxed panels).
-        "interface": "cli", "cli_layout": "modern",
+        "interface": "cli", "cli_layout": "modern", "answer_wrap": "word",  # answer_wrap: word | terminal (cli.mdx)
         # Native TUI uses the terminal's primary buffer and scrollback instead of the custom
         # alternate-screen viewport. Flags win: `--native` / `--tui-native` and `--cli`.
         "tui_native": False,
@@ -1081,11 +1078,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "openai": {
             "model": "gpt-4o-mini-tts",
-            # gpt-4o-mini-tts voices: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova,
-            # onyx, sage, shimmer, verse
-            "voice": "alloy",
-            # Forwarded verbatim in the request body for OpenAI-compatible servers whose cloned
-            # voices demand it (400 consent_required otherwise); "" sends nothing.
+            # gpt-4o-mini-tts: alloy ash ballad cedar coral echo fable marin nova onyx sage shimmer verse.
+            # Empty: marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1(-hd) and a custom base_url.
+            "voice": "",
+            "instructions": "Speak warmly and conversationally, at a natural, relaxed pace.",
+            # Body field for compatible servers whose cloned voices demand it (400 consent_required).
             "consent_attestation": "",
             # Raw PCM rate for streaming playback. OpenAI emits 24 kHz; a compatible endpoint that
             # reports its rate (X-Audio-Sample-Rate header) overrides this automatically.
@@ -1143,7 +1140,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Echo the raw transcript of gateway voice messages back as a 🎙️ message.
         "echo_transcripts": True,
         # No seeded "provider" (a stored value is an explicit pick; unset = autodetect): local | groq |
-        # openai | mistral | elevenlabs | deepinfra | xai. Global language hint unless a per-provider one
+        # openai | mistral | elevenlabs | deepinfra | xai | gemini. Global language hint unless a per-provider one
         # overrides it; "en" because Whisper auto-detect misreads short clips; "" = auto; "es", ...
         "language": "en",
         "streaming": False,  # live partial text while speaking (openai/xai/elevenlabs); failure = file path
@@ -1190,10 +1187,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "tag_audio_events": False,
             "diarize": False,
         },
-        "deepinfra": {
-            "model": "",  # empty = first stt-tagged model from the live catalog
-            # optional "base_url" key overrides DEEPINFRA_BASE_URL for STT only
-        },
+        # deepinfra: empty model = first stt-tagged model from the live catalog; optional "base_url" overrides it for STT
+        "deepinfra": {"model": ""},
+        # gemini mode: verbatim | smart (drops fillers, applies spoken self-corrections); blank language = stt.language
+        "gemini": {"model": "gemini-transcribe-1", "language": "", "mode": "verbatim"},
     },
 
     "voice": VOICE_DEFAULTS,
@@ -1665,13 +1662,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # skipped with the reason "load timed out" and the rest keep loading; the stuck worker thread is
         # abandoned. 0 = no deadline (load inline). Max 600.
         "load_timeout_seconds": 10,
-        # Read-only plugin update-check cadence, hours (gateway tick; 0 disables). Applying stays
-        # explicit: `hermes plugins update <name>`, or auto_apply below (catalog and tracked git
-        # plugins, scan-gated by that same pipeline).
+        # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
+        # Updates found are applied by auto_apply; `hermes plugins update <name>` applies one now
+        # (catalog and tracked git plugins, scan-gated by that same pipeline).
         "auto_update_check_hours": 24,
-        # Opt-in unattended apply (`hermes plugins auto-update on`, Desktop's Plugins tab): catalog +
-        # tracked git plugins, same scan/consent pipeline as the manual update (never a widened pin).
-        "auto_apply": False,
+        # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
+        # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
+        "auto_apply": True,
         # Where third-party Python plugins run. in_process: imported into Hermes (default).
         # host: one plugin-host process per profile runs them and they reach Hermes only through
         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
@@ -1742,7 +1739,89 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_lazy_installs": True,
     },
 
-    "cron": CRON_DEFAULTS,
+    "cron": {
+        "catch_up_missed": True,  # False skips recurring misses beyond the local grace window.
+        # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by
+        # default: policy-denied in cron context to prevent unattended scheduling loops. Jobs
+        # created this way are user-owned in the same flat jobs table. Interactive toolsets
+        # (messaging/clarify) stay denied in cron regardless.
+        "allow_agent_scheduling": False,
+        # Pre-dispatch validation: before building any agent machinery, verify the provider API key
+        # resolves (unless a fallback chain exists), attached skills are ready, and delivery
+        # platforms are configured. Failure -> last_status=blocked_config, ONE alert, no LLM call.
+        # False = fail during the run instead.
+        "preflight": True,
+        # Default model for cron jobs (WHAT model runs). Fire-time resolution: per-job pin >
+        # cron.model > model.default (the main agent model). An unpinned job follows the main
+        # model on every run; cron.model decouples the whole fleet from chat. "" = fall through.
+        "model": "",
+        # Inference provider paired with cron.model (NOT the scheduler provider below). "" = resolve
+        # from global config.
+        "model_provider": "",
+        # Cron SCHEDULER provider (WHEN a due job fires). "" = built-in in-process 60s ticker. Name
+        # an installed provider (plugins/cron_providers/<name>/ or $HERMES_HOME/plugins/ <name>/),
+        # e.g. "chronos" (NAS-mediated managed cron for scale-to-zero). An unknown or unavailable
+        # provider falls back to the built-in so cron never loses its trigger.
+        "provider": "",
+        # Chronos settings; consulted only when provider == "chronos". All non-secret — the agent
+        # holds NO scheduler credentials (provision reuses the Nous Portal token).
+        "chronos": {
+            # NAS/portal base URL that arms/cancels one-shots and mints the inbound fire JWT (used
+            # as the expected issuer).
+            "portal_url": "https://portal.nousresearch.com",
+            # This agent's publicly reachable base URL; NAS POSTs {callback_url}/api/cron/fire. ""
+            # -> Chronos unavailable, resolver falls back to the built-in ticker.
+            "callback_url": "",
+            "expected_audience": "",  # Expected JWT audience (e.g. "agent:{instance_id}").
+            # NAS JWKS URL for verifying the fire JWT signature. "" -> the fire endpoint refuses all
+            # tokens (never an unsigned decode).
+            "nas_jwks_url": "",
+        },
+        # Include the task-name header and visibility footer in delivered cron responses.
+        "wrap_response": True,
+        "telegram_new_thread_per_output": False,
+        "delivery": {  # Delivery behaviour for cron output sent through a live gateway adapter.
+            # Mark cron deliveries FINAL so the platform pushes them (Telegram's "important" mode
+            # otherwise sends with disable_notification=True and briefs look undelivered). False =
+            # silent, no-push deliveries.
+            "notify": True,
+        },
+        # Make cron deliveries CONTINUABLE (user can reply to a brief with it in context). False
+        # keeps deliveries isolated to the job's session; per-job `attach_to_session` overrides.
+        # Thread-capable platforms (Telegram topics, Discord/Slack threads) get a seeded thread per
+        # job via create_handoff_thread; DM-only platforms mirror the brief into the target DM
+        # session. Appended at a turn boundary via mirror_to_session, cached system prompt
+        # untouched. User-written bare platforms address home conversations, unlike `all`
+        # broadcast expansions, which do not gain mirror eligibility.
+        "mirror_delivery": False,
+        # Max due jobs run in parallel per tick. None/0 = unbounded (thread count only); 1 = serial.
+        # Env override: HERMES_CRON_MAX_PARALLEL.
+        "max_parallel_jobs": None,
+        # save_job_output keeps the N most recent .md files per job; 0 or negative disables pruning
+        # (for externally managed cleanup).
+        "output_retention": 50,
+        # Timeout (seconds) for a no-agent cron script. Env: HERMES_CRON_SCRIPT_TIMEOUT. Keep in
+        # sync with cron.scheduler._DEFAULT_SCRIPT_TIMEOUT.
+        "script_timeout_seconds": 3600,
+        # Timeout (seconds) for SessionDB() init inside cron jobs: state.db open/migrate has no
+        # timeout of its own against a wedged sqlite3.connect, and an unbounded hang wedges the
+        # job's dispatch guard forever. Env: HERMES_CRON_SESSION_DB_TIMEOUT. 0 = unlimited.
+        "session_db_timeout_seconds": 10,
+        # Timeout (seconds) per media attachment send during gateway delivery; large attachments
+        # (long TTS audio, big exports) need more than 30s. Env: HERMES_CRON_MEDIA_SEND_TIMEOUT.
+        # Keep in sync with cron.scheduler._DEFAULT_MEDIA_SEND_TIMEOUT.
+        "media_send_timeout_seconds": 300,
+        # Managed systemd gateway with no user session (containers, no linger): false runs
+        # cron jobs as a direct external subprocess (warns once; no cgroup isolation), true
+        # fails closed with the enable-linger remedy. Kanban always requires a scope.
+        "require_restart_safe_scope": False,
+        # A job failing with the SAME error alerts once, then stays silent for this many hours
+        # before one reminder ping (the run is still recorded; `hermes cron incidents` shows it).
+        # A green run or a different error alerts again immediately; `hermes cron incidents ack`
+        # silences a signature for good. 0 = re-alert on every failing run. Keep in sync with
+        # cron.scheduler.DEFAULT_FAILURE_REPEAT_ALERT_HOURS.
+        "failure_repeat_alert_hours": 6,
+    },
     # Kanban multi-agent coordination. The dispatcher ticks every N seconds, reclaims stale claims,
     # promotes dependency-satisfied todos to ready, and fires `hermes -p <assignee> chat -q ...` per
     # claimable task. Run ONE dispatcher per profile; two on the same kanban.db race for claims.
@@ -1880,7 +1959,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # tool eager. The runtime fallback in tools/deferral.py derives from this value.
             "defer": [
                 "computer_use", "session_search", "image_generate",
-                "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech", "manage_connections",
+                "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",
                 # Desktop GUI surface (desktop_ui, project and catalog toolsets)
                 "drive_preview", "gui_tour", "desktop_preview", "annotate_preview", "manage_catalog",
                 "show_tip", "desktop_project", "close_terminal",
@@ -2297,14 +2376,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # X (Twitter) Search via xAI's x_search Responses tool. Registers when xAI creds exist
     # (SuperGrok OAuth or XAI_API_KEY) AND the toolset is enabled in `hermes tools`.
     "x_search": {
-        # xAI model for the Responses call; any Grok model with x_search access works.
-        "model": "grok-4.5",
-        # Reasoning effort for models that support it; null keeps the model default.
-        "reasoning_effort": None,
-        # Request timeout in seconds (minimum 30); complex queries can take 60-120s.
-        "timeout_seconds": 180,
-        # Retries on 5xx / ReadTimeout / ConnectionError (backoff 1.5x attempt s, cap 5s).
-        "retries": 2,
+        "provider": None,  # "xai-oauth" | "xai" | null (auto: prefers XAI_API_KEY, falls back to OAuth)
+        "model": "grok-4.5",  # xAI model for Responses call; any Grok model with x_search access works.
+        "reasoning_effort": None,  # Optional reasoning effort; null keeps the model default.
+        "timeout_seconds": 180,  # Request timeout in seconds (minimum 30); complex queries take 60-120s.
+        "retries": 2,  # Retries on 5xx / ReadTimeout / ConnectionError (backoff 1.5x attempt s, cap 5s).
     },
     # External secret sources — pull credentials from secret managers at startup instead of storing
     # them in ~/.hermes/.env.
@@ -2581,7 +2657,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 57,  # Config schema version - bump this when adding new required fields
+    "_config_version": 59,  # Config schema version - bump this when adding new required fields
 }
 
 
@@ -2950,14 +3026,14 @@ OPTIONAL_ENV_VARS = OptionalEnvVars({
     "WEBHOOK_SECRET": _msg(
         "Global HMAC secret for webhook signature validation (overridable per route in "
         "config.yaml).", "Webhook secret", None, password=True),
-    # ── Agent settings ── (MESSAGING_CWD is gone: use terminal.cwd in config.yaml, which the
-    # gateway bridges to TERMINAL_CWD.)
+    # ── Agent settings ── (MESSAGING_CWD is gone: use terminal.cwd, which the gateway bridges to TERMINAL_CWD.)
     "SUDO_PASSWORD": _setting(
         "Sudo password for terminal commands requiring root access; set to an explicit empty "
         "string to try empty without prompting", "Sudo password", None, password=True),
-    # HERMES_TOOL_PROGRESS_MODE (deprecated; use display.tool_progress) is intentionally NOT listed:
-    # this dict feeds user-facing surfaces (dashboard keys page, setup checklists), so deprecated
-    # knobs stay in config._EXTRA_ENV_KEYS only. HERMES_TOOL_PROGRESS is unsupported.
+    "HERMES_PROXY_TOKEN": _setting("Pins the token `hermes proxy` clients must send as their API key (unset: the "
+        "proxy_token file's, else a minted one)", "hermes proxy caller token", None, password=True, advanced=True),
+    # HERMES_TOOL_PROGRESS_MODE (deprecated; use display.tool_progress) is intentionally NOT listed: this dict feeds
+    # user-facing surfaces, so deprecated knobs stay in config._EXTRA_ENV_KEYS only. HERMES_TOOL_PROGRESS is unsupported.
     "HERMES_PREFILL_MESSAGES_FILE": _setting(
         "Path to JSON file with ephemeral prefill messages for few-shot priming",
         "Prefill messages file path", None),

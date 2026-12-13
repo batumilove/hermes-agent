@@ -5,45 +5,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from cron.scheduler import (
-    _deliver_result,
-    _maybe_assign_fresh_telegram_cron_thread,
-)
+from cron.scheduler import _deliver_result
 from gateway.config import GatewayConfig, Platform
 from gateway.delivery import DeliveryRouter, DeliveryTarget
 from tests.gateway.test_dm_topics import _make_adapter
 
 
 def test_cron_topic_generation_is_config_only_and_private_chat_scoped():
-    config = {"cron": {"telegram_new_thread_per_output": True}}
-    private = {"platform": "telegram", "chat_id": "722341991"}
-
-    adjusted = _maybe_assign_fresh_telegram_cron_thread(
-        {"id": "abcdef123456", "name": "Nightly report"},
-        private,
-        config,
-    )
-
-    assert adjusted is not private
-    assert adjusted["thread_id"].startswith("Cron: Nightly report · abcdef12 · ")
-    assert len(adjusted["thread_id"]) <= 128
-    assert (
-        _maybe_assign_fresh_telegram_cron_thread(
-            {"id": "job"},
-            {"platform": "telegram", "chat_id": "-100123", "thread_id": "17"},
-            config,
-        )["thread_id"]
-        == "17"
-    )
-    assert (
-        _maybe_assign_fresh_telegram_cron_thread(
-            {"id": "job"},
-            private,
-            config,
-            can_create_named_dm_topic=False,
-        )
-        is private
-    )
+    config = {"telegram_new_thread_per_output": True}
+    adapter = _make_adapter()
+    job_id = "abcdef123456"
+    topic = adapter.cron_output_topic_name("722341991", job_id, "Nightly report", config)
+    assert topic.startswith("Cron: Nightly report · abcdef12 · ")
+    assert adapter.cron_output_topic_name("-100123", job_id, None, config) is None
+    assert adapter.cron_output_topic_name("722341991", job_id, None, {}) is None
+    assert len(adapter.cron_output_topic_name("722341991", job_id, "long " * 80, config)) <= 128
 
 
 @pytest.mark.asyncio
@@ -188,7 +164,7 @@ def test_scheduler_marks_only_generated_named_topic_as_ephemeral():
                 },
             },
             "hello",
-            adapters={Platform.TELEGRAM: MagicMock()},
+            adapters={Platform.TELEGRAM: _make_adapter()},
             loop=Loop(),
         )
 

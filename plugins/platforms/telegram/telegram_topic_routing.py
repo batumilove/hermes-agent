@@ -14,8 +14,12 @@ processing guarantees nothing from this chat lands in between.
 """
 
 import logging
+import re
 import time
+from datetime import UTC, datetime
 from typing import Any, Optional
+
+from plugins.platforms.telegram.telegram_dm_topic_send import private_chat
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -34,6 +38,22 @@ class TelegramTopicRoutingMixin:
     _NEW_TOPIC_RECORD_TTL_SECONDS = 600.0
     # Per-message decisions, held from update admission until that message's handler runs.
     _NEW_TOPIC_DECISIONS_CAP = 4096
+
+    @staticmethod
+    def cron_output_topic_name(chat_id, job_id, job_name, cron: Optional[dict]) -> Optional[str]:
+        """Name a one-off private topic without recording a named-topic binding."""
+        if not isinstance(cron, dict) or not cron.get("telegram_new_thread_per_output"):
+            return None
+        if not private_chat(chat_id):
+            return None
+        name = re.sub(r"\s+", " ", str(job_name or job_id or "cron")).strip() or "cron"
+        job_id = str(job_id or "")[:8]
+        timestamp = datetime.now(UTC).strftime("%m-%d %H:%M:%S UTC")
+        suffix = f" · {job_id} · {timestamp}" if job_id else f" · {timestamp}"
+        room = 128 - len("Cron: ") - len(suffix)
+        if len(name) > room:
+            name = name[:room - 1].rstrip() + "…"
+        return f"Cron: {name}{suffix}"
 
     @staticmethod
     def _creator_key(message) -> str:

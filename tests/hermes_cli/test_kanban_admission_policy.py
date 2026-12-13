@@ -11,7 +11,7 @@ POLICY_GENERATION = 12
 
 
 def _api() -> tuple[Any, Any]:
-    module = importlib.import_module("hermes_cli.kanban_admission")
+    module = importlib.import_module("plugins.kanban.admission")
     return module.AdmissionPolicy, module.AdmissionRequest
 
 

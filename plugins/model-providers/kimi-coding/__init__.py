@@ -71,11 +71,18 @@ class KimiProfile(ProviderProfile):
         return extra_body, top_level
 
 
+def _classify_kimi_error(error, *, status_code, message, **kwargs):
+    if status_code == 403 and "usage limit for this billing cycle" in message:
+        return {"reason": "billing", "retryable": False, "should_rotate_credential": True, "should_fallback": True}
+    return None
+
+
 def _kimi(name: str, aliases: tuple, env_vars: tuple, base_url: str) -> KimiProfile:
     return KimiProfile(
         name=name, aliases=aliases, env_vars=env_vars, base_url=base_url,
         fixed_temperature=OMIT_TEMPERATURE, default_max_tokens=32000,
         default_headers=LazyHeaders(_HEADERS), default_aux_model="kimi-k2-turbo-preview",
+        classify_api_error=_classify_kimi_error,
     )
 
 

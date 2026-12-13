@@ -1,3 +1,40 @@
+# Upstream reconciliation candidate, 2026-12-13
+
+This candidate combines fork `main` at `463bbd8f2156` (including #569) with
+official `7927b03e7f8790966cdc82a7cc921fbb63342622`, 2,264 commits beyond
+`a484ba0bd9e7`. The immutable source records the official parent. The linear
+review import carries the same tree and a version-2 receipt in a separate
+commit. Keep the source ref reachable after the review lands.
+
+## Fork boundaries
+
+The audit reduced 144 patch records to 143 by retiring the obsolete Browserslist
+record and removed stale path claims. The plugin catalog matches upstream.
+
+- Kimi Coding handles its own 403 classification through the provider hook. The
+  shared error classifier is unchanged from upstream. Telegram owns ephemeral
+  private-chat cron topic selection and naming; explicit topics take priority.
+- Kanban admission policy, profiles and routing contracts now live with Kanban.
+  The reference dispatcher is test-only. Live worker launch and rollback remain
+  mandatory host operations, not optional plugin callbacks.
+- Turn evidence spans plugin lifetimes. Its host bookkeeping and the verified
+  Feishu install overlay stay outside optional plugins. Keep the external Honcho
+  overlay and Langfuse fixture pinned. The browser-harness wheel still supplies
+  corrected package metadata that a resolver override alone does not change.
+- Use upstream replay and compression APIs while preserving scoped delivery
+  records, restart persistence and stale-route rejection. Keep fork CI on standard
+  Linux and macOS runners; upstream-only jobs remain repository-gated.
+
+## Local validation
+
+All 25 `scripts/check` checks passed against `7927b03e7f87`. The fork contract
+run passed 2,257 tests with 69 skips. Follow-up suites covered the final provider,
+Kanban, Telegram and workflow changes. The final upstream refresh passed 730
+Python tests (56 skipped) and 416 desktop tests, including plugin auto-update,
+session routing and live voice coverage. Boundary lint, the Python lock check,
+frozen pnpm install, Linux Nix dependency checks and prompt fixtures passed.
+These checks do not replace import provenance verification or hosted CI.
+
 # Official upstream reconciliation, 2026-12-10
 
 This batch advances the accepted upstream base from `c55af2c93b9d` to

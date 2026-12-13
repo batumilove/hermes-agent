@@ -1,75 +1,9 @@
-"""Telegram cron topic naming and continuable thread persistence."""
+"""Continuable cron thread persistence and surface selection."""
 
 import contextlib
 import logging
-import re
-from typing import Optional
 
 logger = logging.getLogger("cron.scheduler")
-
-
-def _cron_new_telegram_thread_per_output_enabled(config: Optional[dict]) -> bool:
-    """Return whether cron should create a fresh Telegram DM topic per output."""
-    try:
-        return bool(
-            (config or {})
-            .get("cron", {})
-            .get("telegram_new_thread_per_output", False)
-        )
-    except (AttributeError, TypeError):
-        return False
-
-
-
-def _cron_output_topic_name(job: dict) -> str:
-    """Build a Telegram-safe topic name for one cron output."""
-    raw_name = str(job.get("name") or job.get("id") or "cron")
-    clean_name = re.sub(r"\s+", " ", raw_name).strip() or "cron"
-    job_id = str(job.get("id") or "")[:8]
-    from cron import scheduler as _sched
-
-    try:
-        timestamp = _sched._hermes_now().astimezone().strftime("%m-%d %H:%M:%S UTC")
-    except (OSError, ValueError):
-        timestamp = "now UTC"
-    prefix = "Cron: "
-    suffix = f" · {job_id} · {timestamp}" if job_id else f" · {timestamp}"
-    room = max(8, 128 - len(prefix) - len(suffix))
-    if len(clean_name) > room:
-        clean_name = clean_name[: max(0, room - 1)].rstrip() + "…"
-    return f"{prefix}{clean_name}{suffix}"[:128]
-
-
-
-def _maybe_assign_fresh_telegram_cron_thread(
-    job: dict,
-    target: dict,
-    config: Optional[dict],
-    *,
-    can_create_named_dm_topic: bool = True,
-) -> dict:
-    """Replace a private Telegram target's thread with a fresh topic name."""
-    if target.get("thread_id") is not None:
-        return target  # Explicit scheduled destinations take precedence over topic preferences.
-    if not can_create_named_dm_topic:
-        return target
-    if not _cron_new_telegram_thread_per_output_enabled(config):
-        return target
-    if str(target.get("platform", "")).lower() != "telegram":
-        return target
-
-    from gateway.delivery import looks_like_telegram_private_chat_id
-
-    chat_id = target.get("chat_id")
-    if not looks_like_telegram_private_chat_id(
-        str(chat_id) if chat_id is not None else None
-    ):
-        return target
-
-    adjusted = dict(target)
-    adjusted["thread_id"] = _cron_output_topic_name(job)
-    return adjusted
-
 
 
 def _persist_cron_thread_binding(job: dict, platform_name: str, chat_id: str, thread_id: str) -> None:

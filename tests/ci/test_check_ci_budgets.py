@@ -26,7 +26,7 @@ _EXPR_RE = re.compile(r"\$\{\{\s*([^}]+?)\s*\}\}")
 EXEMPT_CI_JOBS: tuple[str, ...] = (
     "All required checks pass (v2)",
     "All required checks pass",
-    "e2e",
+    "e2e (*/*)",
     "e2e-upgrade-plan",
     "e2e-upgrade (*)",
     "Windows install + update E2E",
