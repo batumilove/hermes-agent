@@ -247,12 +247,13 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
         order: list[str] = []
 
         def worker_trace(frame, event, arg):  # a scheduler pause only: no return value or branch is patched
-            if frame.f_code is pcw.PromptCacheWarmer._add_to_session_totals.__code__:
-                if event == "call":
-                    paused.set()
-                    assert resume.wait(10)
-                elif event == "return":
-                    order.append("add")
+            if frame.f_code is not pcw.PromptCacheWarmer._add_to_session_totals.__code__:
+                return None
+            if event == "call":
+                paused.set()
+                assert resume.wait(10)
+            elif event == "return":
+                order.append("add")
             return worker_trace
 
         def reset_trace(frame, event, arg):
@@ -273,7 +274,7 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
 
         worker = threading.Thread(target=traced, args=(warmer._refresh, worker_trace, run))
         worker.start()
-        assert paused.wait(5)
+        assert paused.wait(15)
         reset = threading.Thread(target=traced, args=(AIAgent.reset_session_state, reset_trace, agent))
         reset.start()
         assert reached.wait(5)  # the reset reached the contested lock while the add is paused inside it

@@ -46,12 +46,11 @@ def tick(verbose=True, adapters=None, loop=None, sync=True, *, can_dispatch=None
     # prepare after the check but before a due job enters the running-job ledger.
     from gateway.drain_control import cron_admission
 
-    from contextlib import ExitStack
-    with ExitStack() as admission, retirement.work() as runtime_admitted:
-        if not admission.enter_context(cron_admission()) or not runtime_admitted:
+    with contextlib.ExitStack() as admission, retirement.work() as admitted:
+        if not admission.enter_context(cron_admission()) or not admitted:
             return 0
-        return _tick_admitted(
-            verbose, adapters, loop, sync, can_dispatch=can_dispatch, admission_stack=admission, headless=headless)
+        return _tick_admitted(verbose, adapters, loop, sync, can_dispatch=can_dispatch,
+                              headless=headless, admission_stack=admission)
 
 
 def _acquire_tick_lock_or_degrade(_sched):

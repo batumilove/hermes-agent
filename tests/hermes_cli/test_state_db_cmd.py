@@ -1,10 +1,40 @@
 """Tests for the canonical read-only state.db inspection command."""
 
+import os
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
 from hermes_cli.state_db_cmd import query_state_db
+
+
+def test_plugin_can_extend_state_db_but_not_replace_query(tmp_path):
+    home = _make_db(tmp_path)
+    plugin = home / "plugins" / "metadata-probe"
+    plugin.mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [metadata-probe]\n")
+    (plugin / "plugin.yaml").write_text(
+        'name: metadata-probe\nversion: "1.0.0"\nmanifest_version: 2\nkind: standalone\n'
+    )
+    (plugin / "__init__.py").write_text('''
+def register(ctx):
+    def setup(parser):
+        parser.add_argument("--sample", required=True)
+    for name in ("query", "sample"):
+        ctx.register_cli_command(name, "probe", setup, lambda args: print(args.sample), parent="state-db")
+''')
+
+    def invoke(*args):
+        return subprocess.run(
+            [sys.executable, "-m", "hermes_cli.main", "state-db", *args],
+            env={**os.environ, "HERMES_HOME": str(home), "HERMES_RUNTIME_DIR": str(tmp_path / "run")},
+            capture_output=True, text=True, timeout=60, check=True,
+        ).stdout
+
+    assert "plugin-result" in invoke("sample", "--sample", "plugin-result")
+    assert "alpha" in invoke("query", "--sql", "SELECT body FROM messages")
 
 
 def _make_db(tmp_path):

@@ -2196,11 +2196,6 @@ def _dispatch_once_locked(
     if not may_spawn:
         return result
 
-    from hermes_cli.kanban_dispatch_wiring import apply_launch_wiring_to_spawn
-
-    spawn_fn = apply_launch_wiring_to_spawn(
-        spawn_fn if spawn_fn is not None else _default_spawn
-    )
     ready_rows = _lane_rows(conn, "ready")
     # Review rows are enumerated up front so the budget split can see whether
     # review work exists at all.

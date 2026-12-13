@@ -21,6 +21,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from hermes_cli._subprocess_compat import process_start_time_stdlib
+
 
 _PATH_LOCKS_GUARD = threading.Lock()
 _PATH_LOCKS: dict[str, threading.Lock] = {}
@@ -41,11 +43,8 @@ class DrainGeneration:
 
 
 def _process_start_ticks(pid: int) -> str:
-    try:
-        stat_text = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
-        return stat_text.rsplit(")", 1)[1].split()[19]
-    except (OSError, ValueError, IndexError):
-        return ""
+    ticks = process_start_time_stdlib(pid)
+    return "" if ticks is None else str(ticks)
 
 
 def current_drain_generation() -> DrainGeneration:

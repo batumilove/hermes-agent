@@ -1012,7 +1012,7 @@ class TestSlashRestartRecovery:
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
         gateway.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
-        gateway.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        gateway.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend(["shutdown"] * len(keys)) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1041,7 +1041,7 @@ class TestSlashRestartRecovery:
         authority, wire, find, gates, _failing = await _shared_session_drain(adapter, monkeypatch)
         runner, stand_in, marks = authority.runner, authority.runner._handle_message, []
         runner.session_store.mark_turn_active = lambda _sk: marks.append("active") or "tok"
-        runner.session_store.mark_resume_pending = lambda _sk, _why: marks.append("shutdown")
+        runner.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend(["shutdown"] * len(keys)) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **_kw: marks.append("ledger"))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1113,7 +1113,7 @@ class TestSlashRestartRecovery:
         gateway, _ = make_restart_runner(adapter)
         gateway.adapters = {Platform.SLACK: adapter}
         marks = []
-        gateway.session_store.mark_resume_pending = lambda sk, _why: marks.append(sk)
+        gateway.session_store.mark_resume_pending_batch = lambda keys, _why: marks.extend(keys) or keys
         monkeypatch.setattr(ledger, "ledger_enabled", lambda: True)
         monkeypatch.setattr(ledger, "record_obligation", lambda **kw: marks.append(kw["content"]))
         monkeypatch.setattr(ledger, "mark_attempting", lambda _oid: None)
@@ -1593,8 +1593,9 @@ class TestSlashInBandTurnRecovery:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("private_terminal", [True, False])
+    @pytest.mark.parametrize("active_token", [None, "opener-token"])
     async def test_chain_final_is_ledgered_only_for_a_public_terminal_turn(
-            self, adapter, monkeypatch, tmp_path, private_terminal):
+            self, adapter, monkeypatch, tmp_path, private_terminal, active_token):
         """The outer final of a queued chain answers the chain's last turn: opened by a normal
         message, it gets no ledger row when that last turn is a channel slash invocation, and keeps
         it when the last turn is a normal message."""
@@ -1619,13 +1620,23 @@ class TestSlashInBandTurnRecovery:
 
         outer = _runner(monkeypatch, tmp_path)
         outer.adapters = {}
+        from persistence_assembly import profile_scope
+        outer.session_store.persistence.scope = profile_scope()
+        outer.session_store.mark_turn_active.return_value = active_token
         outer._run_agent = AsyncMock(return_value={
             **{k: v for k, v in merged.items() if k != "queued_terminal_source"},
             "tools": [], "history_offset": 0, "last_prompt_tokens": 0, "api_calls": 1, "failed": False,
             "messages": [{"role": "user", "content": "x"}, {"role": "assistant", "content": "terminal"}]})
         key = adapter._event_session_key(opener)
         response = await outer._handle_message_with_agent(opener, opener.source, key, 1)
+        handoff = getattr(opener, "_gateway_post_response_handoff", None)
+        assert (handoff is not None) == bool(active_token and not private_terminal)
         rows = _record_ledger_rows(monkeypatch)
+        if handoff is not None:
+            assert await asyncio.to_thread(outer._prepare_final_response_handoff, handoff, text_content=str(response), event=opener)
+            receipt = outer.session_store.persistence.coordination.create_final_delivery_and_barrier
+            receipt.assert_called_once()
+            rows.append(receipt.call_args.kwargs["content"])
         await adapter.send_final_ledgered(opener, key, response, {"slack_team_id": "T1"}, reply_to=None)
         assert rows == ([] if private_terminal else ["terminal"])
 

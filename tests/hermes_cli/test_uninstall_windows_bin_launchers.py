@@ -19,16 +19,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import _launchers, gui_uninstall, uninstall
-
-
-def _write_cmd_launcher(bin_dir: Path, name: str, checkout: Path, python: Path) -> None:
-    """The ``.cmd`` form ``_launchers`` publishes, starting *checkout*."""
-    with pytest.MonkeyPatch.context() as mp:
-        # Mint through the real publisher's ``.cmd`` fallback (no distlib).
-        mp.setattr(_launchers, "_is_windows", lambda: True)
-        mp.setattr(_launchers, "_load_script_maker", lambda: None)
-        mp.setattr(_launchers, "_store_script_maker", lambda _python: None)
-        assert _launchers.mint_launcher(name, checkout, bin_dir, python, None) is not None
+from tests.hermes_cli.fixtures.legacy_cmd import write_cmd_launcher as _write_cmd_launcher
 
 
 @pytest.fixture

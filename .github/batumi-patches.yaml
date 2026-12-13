@@ -122,6 +122,13 @@ patches:
   - hermes_cli/insights_metadata_read.py
   - hermes_cli/insights_refresh_stage.py
   - hermes_cli/insights_summary_schema.sql
+  - hermes_cli/data/plugin_api.json
+  - apps/docs/content/en/developer-guide/plugins/public-api.md
+  - hermes_cli/main.py
+  - hermes_cli/plugin_cli_registration.py
+  - hermes_cli/plugins_context.py
+  - hermes_cli/state_db_cmd.py
+  - tests/hermes_cli/test_state_db_cmd.py
   - tests/hermes_cli/fixtures/insights/consumer.py.txt
   - tests/hermes_cli/test_insights_metadata_read.py
   - tests/hermes_cli/test_insights_refresh_stage.py
@@ -518,6 +525,9 @@ patches:
   - tests/hermes_cli/test_launcher_fixture_child.py
   - tests/hermes_cli/test_source_launcher_publication.py
   - tests/hermes_cli/test_ensure_windows_bin_launchers.py
+  - tests/hermes_cli/fixtures/legacy_cmd.py
+  - tests/hermes_cli/test_bundle_migration_shim_repair.py
+  - tests/hermes_cli/test_uninstall_windows_bin_launchers.py
   - tests/hermes_cli/test_hermes_home_shared_launchers.py
   - tests/hermes_cli/test_launcher_runtime_selection.py
   - tests/installation_launcher_fixture.py
@@ -1058,6 +1068,7 @@ patches:
   - scripts/ci/reviewed_npm_archive.py
   - scripts/ci/check_profile_archive_boundary.py
   - tests/scripts/test_check_profile_archive_boundary.py
+  - tests/ci/docker_preview/test_preview_workflow.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
   - tests-js/css-what-compat.test.mjs
@@ -1144,6 +1155,7 @@ patches:
   - .github/workflows/ci.yaml
   - .github/workflows/docker.yml
   - .github/workflows/nix.yml
+  - tests/ci/test_gha_expr.py
   - .github/workflows/rust-tests.yml
   - .github/workflows/tests-os.yml
   - .github/workflows/tests.yml
@@ -1886,14 +1898,14 @@ patches:
   - persistence/sqlite/gateway/routing.py
   - persistence/sqlite/_schema.py
   - persistence/sqlite/_schema_ddl.py
-  - tests/persistence_sqlite/gateway/test_routing_delete.py
-  - tests/persistence_sqlite/gateway/test_routing_replace_delta.py
+  - tests/persistence_sqlite/gateway/test_routing_structural_writes.py
   - persistence/conversation/sessions.py
   - persistence/sqlite/conversation/sessions.py
   - tests/contracts/_reference/gateway/routing.py
   - tests/contracts/gateway/test_routing_delta_delete_contract.py
   tests:
   - scripts/run_tests.sh tests/contracts/gateway/test_routing_delta_delete_contract.py tests/persistence_sqlite/gateway/test_routing_replace_delta.py
+    tests/persistence_sqlite/gateway/test_routing_delete.py tests/persistence_sqlite/gateway/test_routing_structural_writes.py
   - scripts/run_tests.sh tests/test_gateway_routing_reconcile.py tests/gateway/test_routing_save_fast_path.py
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_write_latency_logging.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
     tests/gateway/test_session.py
@@ -1918,7 +1930,7 @@ patches:
   paths:
   - gateway/channel_directory.py
   - hermes_state.py
-  - tests/gateway/test_channel_directory.py
+  - tests/gateway/test_channel_routing_projection.py
   - persistence/sqlite/_holder.py
   - tests/persistence_sqlite/conversation_store/test_session_listing.py
   - persistence/conversation/sessions.py
@@ -1929,7 +1941,7 @@ patches:
   - tests/contracts/conversation/test_gateway_origins_expiry_contract.py
   tests:
   - scripts/run_tests.sh tests/contracts/conversation/test_gateway_origins_expiry_contract.py
-  - scripts/run_tests.sh tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py tests/gateway/test_channel_directory.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py tests/gateway/test_channel_directory.py tests/gateway/test_channel_routing_projection.py
   retirement: Remove when upstream channel discovery uses an equivalent indexed routing-only SessionDB
     projection with the same fallback and lifecycle contracts.
 - id: relay-scope-concurrency-lifecycle
@@ -1949,7 +1961,7 @@ patches:
   - tests/agent/test_relay_tools.py
   - tests/gateway/test_finalize_session_off_loop.py
   - tests/gateway/test_session_boundary_hooks.py
-  - tests/gateway/test_session_model_reset.py
+  - tests/gateway/test_session_reset_finalization.py
   - tests/hermes_cli/test_lifecycle.py
   - tests/hermes_cli/test_relay_shared_metrics_runtime.py
   - tests/hermes_cli/test_shared_metrics_closed_turn_marks.py
@@ -1964,7 +1976,7 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_relay_shared_metrics_runtime.py tests/hermes_cli/test_relay_shared_metrics.py
     tests/agent/test_relay_llm.py tests/agent/test_relay_tools.py tests/agent/test_auxiliary_relay.py
   - scripts/run_tests.sh tests/hermes_cli/test_lifecycle.py tests/gateway/test_finalize_session_off_loop.py
-    tests/gateway/test_session_boundary_hooks.py tests/gateway/test_session_model_reset.py
+    tests/gateway/test_session_boundary_hooks.py tests/gateway/test_session_model_reset.py tests/gateway/test_session_reset_finalization.py
   retirement: Remove when upstream isolates overlapping Relay scope lifetimes, preserves owner-loop execution
     for nested synchronous LLM calls and streams, and passes the same real-binding lifecycle contracts.
 - id: provider-telemetry-runtime-ownership
@@ -2065,6 +2077,8 @@ patches:
   rationale: Let external plugins register terminal execution environments without adding product-specific
     branches to the core terminal tool.
   paths:
+  - hermes_cli/data/plugin_api.json
+  - apps/docs/content/en/developer-guide/plugins/public-api.md
   - hermes_cli/plugins.py
   - tools/terminal_tool.py
   - tests/tools/test_environment_registry.py
@@ -2103,9 +2117,7 @@ patches:
   - hermes_state.py
   - run_agent.py
   - tests/agent/test_side_effect_evidence_reconciliation.py
-  - tests/agent/test_turn_finalizer_final_response_persistence.py
-  - tests/agent/transports/test_chat_completions.py
-  - tests/agent/test_tool_call_incremental_persistence.py
+  - tests/agent/test_side_effect_evidence_pipeline.py
   - agent/session_persistence.py
   - gateway/session_transcript.py
   - persistence/sqlite/conversation/_store/identity.py
@@ -2124,6 +2136,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
+    tests/agent/test_side_effect_evidence_pipeline.py
     tests/tools/test_execute_code_approval_cluster.py tests/agent/test_daemon_pool.py tests/agent/test_sequential_tool_timeout.py
     tests/agent/test_tool_call_incremental_persistence.py tests/agent/test_tool_call_guardrail_runtime.py
     tests/agent/test_tool_batch_segmentation.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
@@ -2240,11 +2253,11 @@ patches:
   - tests/gateway/test_telegram_network.py
   - tests/gateway/test_telegram_request_phase_real_socket.py
   - tests/gateway/test_telegram_terminal_close_regression.py
-  - tests/gateway/test_telegram_fallback_pool_release.py
+  - tests/gateway/test_telegram_caller_pool_limits.py
   - tests/gateway/test_telegram_network_fallback_transport.py
   - tests/gateway/test_telegram_closewait_limits.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_telegram_fallback_pool_release.py tests/gateway/test_telegram_network.py
+  - scripts/run_tests.sh tests/gateway/test_telegram_fallback_pool_release.py tests/gateway/test_telegram_caller_pool_limits.py tests/gateway/test_telegram_network.py
     tests/gateway/test_telegram_request_phase_real_socket.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_platform_reconnect_fd_leak.py
   retirement: Remove when upstream passes the repeated-cancel real-socket contract.
@@ -2298,6 +2311,7 @@ patches:
   - persistence/sqlite/authority/coordination.py
   - persistence/sqlite/gateway/_delivery_ledger.py
   - tests/persistence_sqlite/authority/test_coordination_obligations.py
+  - tests/persistence_sqlite/authority/test_delivery_claim_recovery.py
   - persistence/conversation/codec.py
   - gateway/platforms/base_post_delivery.py
   - gateway/run_agent_cache.py
@@ -2312,6 +2326,7 @@ patches:
   - tests/gateway/test_platform_allow_silence.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py
+    tests/persistence_sqlite/authority/test_coordination_obligations.py tests/persistence_sqlite/authority/test_delivery_claim_recovery.py
     tests/gateway/test_delivery_ledger_producer.py tests/gateway/test_gateway_shutdown.py tests/gateway/test_restart_drain.py
     tests/gateway/test_shutdown_aggregate_budget_contract.py
   - scripts/run_tests.sh tests/gateway/test_session_hygiene.py tests/gateway/test_telegram_send_path_degraded_retry.py
@@ -2700,6 +2715,7 @@ patches:
   - gateway/delivery_recovery_consumer.py
   - gateway/delivery_recovery_scheduler.py
   - gateway/relay/obligation_replay.py
+  - tests/gateway/test_relay_obligation_routing.py
   - tests/gateway/test_saved_reply_resume_hold.py
   - gateway/post_response.py
   - hermes_cli/delivery_recovery_cmd.py
@@ -2738,12 +2754,13 @@ patches:
   - tests/gateway/test_post_response_delivery.py
   - tests/gateway/test_signal.py
   - persistence/sqlite/authority/post_response.py
+  - tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
   - tests/gateway/test_delivery_dead_owner.py
   - tests/hermes_cli/test_gateway_snapshot_restore_live.py
   - gateway/post_response_delivery.py
   - hermes_cli/auth_zai_kimi.py
   - tests/hermes_cli/test_zai_configured_endpoint.py
-  - tests/gateway/test_control_socket_peer_security.py
+  - tests/gateway/test_control_socket_publication.py
   - tests/hermes_cli/test_gitlock.py
   - gateway/session_retained.py
   - tests/persistence_sqlite/core/test_post_response_adapter_owner.py
@@ -2794,6 +2811,7 @@ patches:
   - scripts/run_tests.sh tests/contracts/authority/test_delivery_claim_generation_contract.py tests/contracts/authority/test_post_response_contract.py tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - scripts/run_tests.sh tests/gateway/test_post_response_runtime_scope.py
   - scripts/run_tests.sh tests/gateway/test_post_response_actions.py tests/gateway/test_post_response_delivery.py
+    tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
   - scripts/run_tests.sh tests/gateway/test_duplicate_user_message.py tests/gateway/test_first_turn_session_meta_rebaseline.py
     tests/gateway/test_internal_notification_marker.py tests/gateway/test_multiplex_session_db_profile_scope.py
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py tests/gateway/test_delivery_ledger_producer.py tests/gateway/test_gateway_shutdown.py tests/gateway/test_routing_save_fast_path.py tests/persistence_sqlite/core/test_session_db_write_admission.py tests/persistence_sqlite/conversation/test_session_git_metadata_generation.py
@@ -2806,7 +2824,7 @@ patches:
     transaction boundary, bounded worker handoff, and behavioral regression coverage.
 - id: kanban-worker-pid-race-guard
   kind: core
-  rationale: 'Guard _set_worker_pid against the fast-worker completion race in the Kanban admission kernel:
+  rationale: 'Guard _set_worker_pid against the fast-worker completion race in the Kanban dispatcher:
     CAS the PID write on (task id, status=running, current_run_id) so a worker that completes before the
     dispatcher persists its PID causes a zero-write lost race (no compensating NULL that could erase a
     replacement dispatcher''s PID), fire the on_kanban_worker_spawned hook only when the CAS persisted
@@ -2824,7 +2842,7 @@ patches:
     upstream.
 - id: kanban-dispatch-test-hardening
   kind: operations
-  rationale: 'Test-only hardening for the Kanban admission kernel: restore sys.modules state in the dispatch-passthrough
+  rationale: 'Test-only hardening for the Kanban dispatcher: restore sys.modules state in the dispatch-passthrough
     fixture so later tests in the same pytest session do not import duplicate hermes_cli module instances,
     and assert dispatch_once leaves no claim residue (claim_lock and worker_pid NULL on every non-running
     task) after spawn failure and after real complete_task, pinned against memory-pressure vacuity.'
@@ -2835,36 +2853,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_kanban_db.py tests/hermes_cli/kanban_db/test_infrastructure_spawn.py tests/hermes_cli/test_kanban_cli_dispatch_passthrough.py
   - scripts/run_tests.sh tests/hermes_cli/test_kanban_dispatch_races.py
-  retirement: Fold into the upstream Kanban test suite when the admission kernel lands upstream.
-- id: kanban-admission-kernel
-  kind: core
-  rationale: The Kanban plugin owns admission policy, the routing contract and seven profiles used
-    by the acceptance harness. The live dispatcher retains the mandatory launch protocol, lease
-    checks, claim rollback and terminal run outcomes even when plugins are disabled.
-  paths:
-  - plugins/kanban/admission.py
-  - hermes_cli/kanban_dispatch_wiring.py
-  - hermes_cli/kanban_launch_protocol.py
-  - plugins/kanban/profiles.py
-  - plugins/kanban/route_contract.py
-  - tests/hermes_cli/kanban_wired_dispatcher.py
-  - tests/hermes_cli/kanban_harness_invariants.py
-  - tests/hermes_cli/kanban_test_helpers.py
-  - tests/hermes_cli/test_kanban_secure_home_fixture.py
-  - tests/hermes_cli/test_kanban_admission_policy.py
-  - tests/hermes_cli/test_kanban_dispatch_wiring.py
-  - tests/hermes_cli/test_kanban_launch_protocol.py
-  - tests/hermes_cli/test_kanban_profiles.py
-  - tests/hermes_cli/test_kanban_route_contract.py
-  - tests/hermes_cli/test_kanban_stage3_harness.py
-  - tests/hermes_cli/test_kanban_terminal_handoff.py
-  - hermes_cli/kanban_db_dispatch.py
-  - tests/hermes_cli/test_kanban_dispatch_races.py
-  tests:
-  - scripts/run_tests.sh tests/hermes_cli/test_kanban_admission_policy.py tests/hermes_cli/test_kanban_launch_protocol.py
-    tests/hermes_cli/test_kanban_dispatch_wiring.py tests/hermes_cli/test_kanban_stage3_harness.py
-    tests/hermes_cli/test_kanban_profiles.py tests/hermes_cli/test_kanban_route_contract.py
-  retirement: Fold into the upstream Kanban admission kernel when it lands upstream.
+  retirement: Remove when upstream tests enforce the same dispatch isolation and claim cleanup invariants.
 - id: kanban-mandatory-restart-policy-skills
   kind: operations
   rationale: Force-load the Kanban worker lifecycle and restart-window policy skills in every dispatcher-owned
@@ -2900,12 +2889,22 @@ patches:
     timeout test must simulate an unbounded CLOSE-WAIT hang (never-set Event) so loop scheduling delay
     cannot let the fake stop() complete before the wall-clock deadline resolves, and shutdown aggregate-budget
     tests must give phase-completion assertions watchdog leash room proportional to CI scheduling delay.
-    API-worker cleanup waits for concurrent module initialization before retiring its executor.'
+    API-worker cleanup waits for concurrent module initialization before retiring its executor.
+    The cache reset race traces only the contested method and allows for local SDK startup.
+    Telegram rich markdown keeps its one-second CPU budget independent of runner contention.
+    Cold pooled workers use committed weights to avoid batching several slow daemon suites together.'
   paths:
+  - scripts/run_tests_pooled.py
+  - tests/scripts/test_run_tests_pooled.py
+  - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
   - tests/gateway/test_telegram_network_reconnect.py
+  - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
   tests:
+  - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
+  - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
@@ -2914,6 +2913,7 @@ patches:
   rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup ownership handoff contracts in the shared daemon owners.
   paths:
   - tests/gateway/fixtures/native_reply_crash_daemon.py
+  - tests/tui_gateway/test_protocol.py
   - tests/e2e/core/windows/test_prompt_paths.py
   - tests/hermes_cli/test_plugin_uninstall_windows_live.py
   - tests/gateway/test_reset_tip_unknown_barrier.py
@@ -2924,6 +2924,7 @@ patches:
   - tests/gateway/test_daemon_cache_boundary.py
   - gateway/run_turn_hygiene.py
   - gateway/run_turn_persistence.py
+  - tests/gateway/test_slack_slash_private_reply.py
   - gateway/session_execution.py
   - tests/gateway/fixtures/kanban_owner_probe.py
   - tests/gateway/test_managed_turn_shutdown_drain.py
@@ -2933,6 +2934,7 @@ patches:
   - tests/gateway/fixtures/kanban_recovery_probe.py
   - tests/gateway/test_boundary_evict_commits_memory.py
   - tests/gateway/test_session_mutation_retirement.py
+  - tests/gateway/test_session_authority_cancel_settlement.py
   - gateway/session_authority.py
   - hermes_cli/kanban_worker_scope.py
   - tests/gateway/test_daemon_external_drain.py
@@ -2950,6 +2952,7 @@ patches:
   - tests/persistence_sqlite/workers/test_runtime_worker_operations.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_bootstrap_browse_reservation.py tests/hermes_cli/test_browse_schema_drift.py
+  - scripts/run_tests.sh tests/tui_gateway/test_protocol.py
   - scripts/run_tests.sh tests/gateway/test_agent_cache.py tests/gateway/test_shutdown_runtime_ownership.py tests/gateway/test_managed_turn_shutdown_drain.py tests/gateway/test_session_kanban.py
   retirement: Remove after upstream provides equivalent retained cleanup ownership, mandatory worker policy and bounded shutdown contracts.
 - id: browser-vault-authorized-otp-instructions
@@ -3200,6 +3203,7 @@ patches:
   - tests/scripts/test_release_channels.py
   - tests/scripts/test_release_entrypoint.py
   - tests/scripts/test_release_lanes.py
+  - tests/scripts/test_release_resume.py
   - tests/scripts/test_release_artifacts.py
   - tests/scripts/test_release_darwin.py
   - tests/scripts/test_render_builds_binding.py
@@ -3251,6 +3255,7 @@ patches:
   - tests/scripts/test_commit_release_pipeline.py
   - tests/scripts/test_release_build_commit.py
   - tests/scripts/test_release_waiver.py
+  - tests/scripts/test_release_failure_report.py
   - tests/scripts/test_stable_download_surface.py
   - tests/scripts/test_windows_autoupdate_promotion.py
   - tests/scripts/test_per_arch_msixbundle.py
@@ -3294,9 +3299,9 @@ patches:
   - locales/zh.yaml
   - locales/zh-hant.yaml
   - tests/agent/test_turn_liveness_watchdog.py
-  - tests/gateway/test_normalize_empty_agent_response.py
+  - tests/gateway/test_interrupted_turn_cause.py
   tests:
-  - scripts/run_tests.sh tests/agent/test_turn_liveness_watchdog.py tests/gateway/test_normalize_empty_agent_response.py
+  - scripts/run_tests.sh tests/agent/test_turn_liveness_watchdog.py tests/gateway/test_normalize_empty_agent_response.py tests/gateway/test_interrupted_turn_cause.py
   retirement: Remove when upstream dumps the stalled turn thread ahead of the cap and reports system interruption
     issuers by name with equivalent coverage.
 

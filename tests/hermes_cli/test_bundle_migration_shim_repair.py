@@ -378,17 +378,13 @@ def test_custom_wrapper_mentioning_managed_command_survives_inspection_and_repai
 
 
 def test_windows_forwarder_and_minted_cmd_are_repaired(env, monkeypatch):
-    from hermes_cli import _launchers
+    from tests.hermes_cli.fixtures.legacy_cmd import write_cmd_launcher
 
     tmp_path, _, home = env
     managed = home / "hermes-agent"
     bin_dir = home / "bin"
     bin_dir.mkdir()
-    monkeypatch.setattr(_launchers, "_is_windows", lambda: True)
-    monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
-    monkeypatch.setattr(_launchers, "_store_script_maker", lambda _py: None)
-    cmd = _launchers.mint_launcher("hermes", managed, bin_dir, tmp_path / "Python Tools" / "python.exe", None)
-    assert cmd is not None and cmd == bin_dir / "hermes.cmd"
+    cmd = write_cmd_launcher(bin_dir, "hermes", managed, tmp_path / "Python Tools" / "python.exe")
     ps1 = bin_dir / "hermes.ps1"
     ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
     # Discovery can decode the embedded checkout even in a commented-out .cmd.

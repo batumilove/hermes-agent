@@ -965,19 +965,19 @@ class GatewayForkContractsMixin:
                                    f"agent-evict-{str(session_key)[:24]}",
                                    inline_fallback=True, session_key=session_key)
 
+    def _eviction_state(self, registry_attr: str) -> tuple[dict, Any]:
+        """Return the named eviction registry and its lock, created on first use."""
+        from gateway.run import threading
+        attrs = self.__dict__
+        lock_attr = f"{registry_attr}_lock"
+        if registry_attr not in attrs or lock_attr not in attrs:
+            attrs.setdefault(registry_attr, {})
+            attrs.setdefault(lock_attr, threading.Lock())
+        return attrs[registry_attr], attrs[lock_attr]
+
     def _failed_evicted_agent_cleanup_state(self) -> tuple[dict, Any]:
         """Return the durable registry for every evicted cleanup owner."""
-        from gateway.run import threading
-        registry = self.__dict__.get("_failed_evicted_agent_cleanups")
-        lock = self.__dict__.get("_failed_evicted_agent_cleanups_lock")
-        if registry is None or lock is None:
-            self.__dict__.setdefault("_failed_evicted_agent_cleanups", {})
-            self.__dict__.setdefault(
-                "_failed_evicted_agent_cleanups_lock", threading.Lock()
-            )
-            registry = self.__dict__["_failed_evicted_agent_cleanups"]
-            lock = self.__dict__["_failed_evicted_agent_cleanups_lock"]
-        return registry, lock
+        return self._eviction_state("_failed_evicted_agent_cleanups")
 
     def _retain_failed_evicted_agent_cleanup(
         self, agent: Any, session_key: str = "", *, boundary: bool = False
@@ -1011,17 +1011,7 @@ class GatewayForkContractsMixin:
 
     def _pending_evicted_release_state(self) -> tuple[dict, Any]:
         """Return the lazy deferred-release registry and its lock."""
-        from gateway.run import threading
-        registry = self.__dict__.get("_pending_evicted_agent_releases")
-        lock = self.__dict__.get("_pending_evicted_agent_releases_lock")
-        if registry is None or lock is None:
-            self.__dict__.setdefault("_pending_evicted_agent_releases", {})
-            self.__dict__.setdefault(
-                "_pending_evicted_agent_releases_lock", threading.Lock()
-            )
-            registry = self.__dict__["_pending_evicted_agent_releases"]
-            lock = self.__dict__["_pending_evicted_agent_releases_lock"]
-        return registry, lock
+        return self._eviction_state("_pending_evicted_agent_releases")
 
     def _defer_evicted_agent_release(
         self, agent: Any, session_key: str = ""

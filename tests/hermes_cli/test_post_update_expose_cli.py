@@ -13,7 +13,6 @@ gate gets its own test.
 
 from __future__ import annotations
 
-import base64
 import io
 import json
 import os
@@ -25,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import _launchers
+from tests.hermes_cli.fixtures.legacy_cmd import write_cmd_launcher
 
 posix_only = pytest.mark.platforms("posix")
 
@@ -255,11 +255,7 @@ def test_review_tree_leaves_the_installed_commands_alone(form, path_registration
         # Legacy commands remain readable even though new publication requires native launchers.
         (home / "bin").mkdir()
         for name in _launchers.WINDOWS_BIN_LAUNCHERS:
-            script = _launchers._launcher_script(name, installed, None)
-            encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
-            code = f"import base64; exec(base64.b64decode('{encoded}'))"
-            (home / "bin" / f"{name}.cmd").write_text(
-                f'@echo off\n"{_store_python(home)}" -I -c "{code}" %*\n', encoding="utf-8")
+            write_cmd_launcher(home / "bin", name, installed, _store_python(home))
     before = {path.name: path.read_bytes() for path in (home / "bin").iterdir()}
 
     result = _launchers._expose_windows_user_bin(review, create=True)
