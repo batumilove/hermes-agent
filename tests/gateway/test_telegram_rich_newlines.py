@@ -123,3 +123,10 @@ class TestRichOrderedListAfterProse:
 
         assert _rich_separate_ordered_lists(once) == once
 
+
+
+@pytest.mark.parametrize("prefix", ["", "```broken\n"])
+def test_unclosed_backticks_preserve_following_table(adapter, prefix):
+    table = ("" if prefix else "```") + "name | value\n--- | ---\na | b"
+    payload = adapter._rich_message_payload(prefix + table + "\nend")
+    assert payload["markdown"] == prefix.replace("\n", "  \n") + table + "  \nend"
