@@ -1058,6 +1058,7 @@ patches:
   - scripts/ci/reviewed_npm_archive.py
   - scripts/ci/check_profile_archive_boundary.py
   - tests/scripts/test_check_profile_archive_boundary.py
+  - tests/ci/docker_preview/test_preview_workflow.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
   - tests-js/css-what-compat.test.mjs
@@ -1144,6 +1145,7 @@ patches:
   - .github/workflows/ci.yaml
   - .github/workflows/docker.yml
   - .github/workflows/nix.yml
+  - tests/ci/test_gha_expr.py
   - .github/workflows/rust-tests.yml
   - .github/workflows/tests-os.yml
   - .github/workflows/tests.yml
@@ -3269,6 +3271,7 @@ patches:
   - tests/scripts/test_commit_release_pipeline.py
   - tests/scripts/test_release_build_commit.py
   - tests/scripts/test_release_waiver.py
+  - tests/scripts/test_release_failure_report.py
   - tests/scripts/test_stable_download_surface.py
   - tests/scripts/test_windows_autoupdate_promotion.py
   - tests/scripts/test_per_arch_msixbundle.py
