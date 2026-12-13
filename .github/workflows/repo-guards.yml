@@ -370,7 +370,6 @@ jobs:
           # reviewed test data; every other line (including altered specimens) remains scanned.
           BASE="$BASE" HEAD="$HEAD" SCAN_BASE="$SCAN_BASE" python3 - <<'PY'
           import os
-          import subprocess
 
           from scripts.ci.reviewed_supply_chain_fixtures import filter_reviewed_fixture
           from scripts.ci import scan_supply_chain as scan
@@ -378,18 +377,8 @@ jobs:
           base, head = os.environ["BASE"], os.environ["HEAD"]
           scan_base = os.environ["SCAN_BASE"]
           revisions = (f"{base}...{head}",) if scan_base == base else (scan_base, head)
-
-
-          def fork_diff(*pathspec: str) -> str:
-              result = subprocess.run(("git", "diff", "--no-renames", *revisions, "--", *pathspec, ":!package-lock.json"),
-                                      stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
-              return filter_reviewed_fixture(result.stdout.decode("utf-8", "surrogateescape"))
-
-
-          # Fail closed if the scan no longer takes its diff through this function.
-          assert callable(scan.pr_diff)
-          scan.pr_diff = fork_diff
-          raise SystemExit(scan.main(["patterns"]))
+          scan.scan_patterns(revisions, ".", *scan.LOCKFILE_EXCLUDES, ":!package-lock.json",
+                             filter_diff=filter_reviewed_fixture)
           PY
 
       - name: Emit review_status (supply-chain scan)

@@ -1336,6 +1336,7 @@ patches:
   - tests/scripts/test_fork_check_base.py
   - tests/scripts/test_fork_contributors.py
   - tests/scripts/test_supply_chain_import_scan.py
+  - scripts/ci/scan_supply_chain.py
   - hermes_cli/plugin_cli_registration.py
   - ruff.toml
   - .github/upstream-reconciliation.md

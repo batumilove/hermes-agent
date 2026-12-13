@@ -12,8 +12,8 @@ and head commits in ``_HERMES_PR_BASE_SHA`` and ``_HERMES_PR_HEAD_SHA``. Each su
 ``patterns`` is a narrow, high-signal scanner: only critical indicators of supply chain attacks
 (the litellm-style payloads). Low-signal heuristics were removed on purpose because they fired
 on nearly every PR and trained reviewers to ignore the scanner; keep it ruthlessly narrow.
-Both diff base...head, from the merge base, so only changes this PR introduces are judged, not
-changes that landed on main after the PR branched off. An added line that the same diff also
+The CLI compares base...head. For a verified upstream import the workflow passes both trees
+explicitly, so rename detection and added lines use the same comparison. An added line that the same diff also
 removes from a file of the same name is a moved line and is not judged; see ``numbered_added_lines``.
 """
 
@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,19 +65,17 @@ INDICATORS = (
 UNBOUNDED_DEP = re.compile(r'"[a-zA-Z0-9_-]+(?:\[[^\\]\]*\])?>=[ 0-9.]+"')
 
 
-def pr_diff(*pathspec: str) -> str:
-    """Three-dot diff of the PR; a git failure yields an empty diff, as ``|| true`` did."""
-    commits = f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}"
-    result = subprocess.run(("git", "diff", "--no-renames", commits, "--", *pathspec), stdout=subprocess.PIPE,
-                            stdin=subprocess.DEVNULL, timeout=300, check=False)
+def pr_diff(revisions: tuple[str, ...], *pathspec: str) -> str:
+    """Read added and removed lines separately, even for renamed files."""
+    result = subprocess.run(("git", "diff", "--no-renames", *revisions, "--", *pathspec), stdout=subprocess.PIPE,
+                            stdin=subprocess.DEVNULL, timeout=300, check=True)
     return result.stdout.decode("utf-8", "surrogateescape")
 
 
-def pr_renames(*pathspec: str) -> dict[str, str]:
+def pr_renames(revisions: tuple[str, ...], *pathspec: str) -> dict[str, str]:
     """Map ``old_path -> new_path`` for files git rename detection identifies in the PR."""
-    commits = f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}"
-    result = subprocess.run(("git", "diff", "-M", "--name-status", "-z", commits, "--", *pathspec),
-                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
+    result = subprocess.run(("git", "diff", "-M", "--name-status", "-z", *revisions, "--", *pathspec),
+                            stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=True)
     tokens = result.stdout.decode("utf-8", "surrogateescape").split("\0")
     renames: dict[str, str] = {}
     i = 0
@@ -162,22 +161,32 @@ def _write_report(name: str, text: str) -> None:
                                                      errors="surrogateescape")
 
 
+def _publish(name: str, report: str) -> None:
+    _set_found(bool(report))
+    if report:
+        _write_report(name, report)
+
+
+def scan_patterns(revisions: tuple[str, ...], *pathspec: str,
+                  filter_diff: Callable[[str], str] | None = None) -> None:
+    """Use the same revision range and file selection for both views of the diff."""
+    diff = pr_diff(revisions, *pathspec)
+    if filter_diff is not None:
+        diff = filter_diff(diff)
+    report = critical_findings(diff, renames=pr_renames(revisions, *pathspec))
+    _publish("supply-chain-findings.md", report)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Scan a PR diff for supply-chain risks.")
     parser.add_argument("scan", choices=("patterns", "dependency-bounds"))
     args = parser.parse_args(argv)
+    revisions = (f"{os.environ['_HERMES_PR_BASE_SHA']}...{os.environ['_HERMES_PR_HEAD_SHA']}",)
     if args.scan == "patterns":
-        report = critical_findings(
-            pr_diff(".", *LOCKFILE_EXCLUDES),
-            renames=pr_renames(".", *LOCKFILE_EXCLUDES),
-        )
-        report_name = "supply-chain-findings.md"
+        scan_patterns(revisions, ".", *LOCKFILE_EXCLUDES)
     else:
-        report = "\n".join(unbounded_dependencies(pr_diff("pyproject.toml")))
-        report_name = "supply-chain-unbounded.txt"
-    _set_found(bool(report))
-    if report:
-        _write_report(report_name, report)
+        report = "\n".join(unbounded_dependencies(pr_diff(revisions, "pyproject.toml")))
+        _publish("supply-chain-unbounded.txt", report)
     return 0
 
 
