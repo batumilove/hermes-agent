@@ -113,14 +113,18 @@ def test_verified_initial_import_does_not_rescan_unchanged_official_payload(scan
     assert output == "found=false\n"
 
 
-def test_initial_import_still_scans_retained_fork_payload(scan_import, tmp_path):
+@pytest.mark.parametrize("rename_only", [False, True], ids=["new-file", "renamed-official-file"])
+def test_initial_import_distinguishes_new_lines_from_official_renames(scan_import, tmp_path, rename_only):
     repo, base, old_tip, _official = scan_import
     proof_file = repo / PROOF_PATH
     proof = json.loads(proof_file.read_bytes()) if proof_file.exists() else None
     _git(repo, "checkout", "source")
-    (repo / "risk.py").write_text(_encoded_execution(), encoding="utf-8")
-    _git(repo, "add", "risk.py")
-    _git(repo, "commit", "-qm", "retained fork payload in source")
+    if rename_only:
+        _git(repo, "mv", "launcher.py", "moved.py")
+    else:
+        (repo / "risk.py").write_text(_encoded_execution(), encoding="utf-8")
+        _git(repo, "add", "risk.py")
+    _git(repo, "commit", "-qm", "adjust import source")
     source = _git(repo, "rev-parse", "HEAD")
     if proof is not None:
         tree = _git(repo, "rev-parse", "HEAD^{tree}")
@@ -129,11 +133,11 @@ def test_initial_import_still_scans_retained_fork_payload(scan_import, tmp_path)
         proof.update(source_head=source, import_tree=tree)
         proof_file.write_text(json.dumps(proof) + "\n", encoding="utf-8")
         _git(repo, "add", PROOF_PATH)
-        _git(repo, "commit", "-qm", "review source with retained fork payload")
+        _git(repo, "commit", "-qm", "review updated source")
     head = _git(repo, "rev-parse", "HEAD")
     result, output = _run_scan(repo, base, head, tmp_path)
     assert result.returncode == 0, result.stderr
-    assert output == "found=true\n"
+    assert output == ("found=false\n" if rename_only else "found=true\n")
 
 
 @pytest.mark.parametrize("payload", [_encoded_execution, _encoded_subprocess])
