@@ -67,6 +67,16 @@ def test_foreign_unit_home_is_read_only_and_busy_lease_blocks_restart(tmp_path, 
     monkeypatch.setattr("gateway.lifecycle_lease.inspect_lifecycle_lease", lambda **kwargs: {"status": "active"})
     with pytest.raises(lifecycle_coordination.LifecycleCoordinationBlocked):
         _restart_lease_home(_args(system=True))
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: service)
+    monkeypatch.setattr("gateway.lifecycle_lease.inspect_lifecycle_lease", lambda **kwargs: {"status": "absent"})
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards._candidate_homes", lambda system: [service])
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda *args: {"active_agents": 1})
+    with pytest.raises(SystemExit) as refused:
+        _restart_lease_home(_args(system=True))
+    assert refused.value.code == 1
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda *args: None)
+    with pytest.raises(lifecycle_coordination.LifecycleCoordinationBlocked):
+        _restart_lease_home(_args(system=True))
     assert not list(service.iterdir())
 
 
