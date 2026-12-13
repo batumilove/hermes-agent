@@ -4255,10 +4255,6 @@ from cron.scheduler_tick import tick
 # Split modules. Imported at the bottom (import cycle: they late-bind ``cron.scheduler`` as
 # ``_sched``). Only names this module itself calls; everything else lives in the split module.
 # ---------------------------------------------------------------------------
-from cron.scheduler_topics import (
-    _cron_new_telegram_thread_per_output_enabled, _cron_output_topic_name,
-    _maybe_assign_fresh_telegram_cron_thread, _persist_cron_thread_binding,
-)
 from cron.scheduler_delivery import (
     _deliver_result, _delivery_lane_value, _normalize_deliver_value, _origin_unresolved,
     _resolve_delivery_target, _resolve_delivery_targets,

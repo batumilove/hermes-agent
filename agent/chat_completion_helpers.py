@@ -56,7 +56,7 @@ from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from agent.image_token_cost import _payload_chars
+from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -360,6 +360,30 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     if text.strip():
         return _error({}, None)
     return None
+
+
+def _image_part_chars(part: dict[str, Any], image_cost: int) -> int:
+    """Char-equivalent of one image content part: the per-image cost learned from provider usage
+    (x4 chars/token), never the base64 payload length. A single native screenshot priced as text
+    read as ~100K+ tokens and selected the giant-conversation watchdog tiers (#63871, #76411)."""
+    text = part.get("text")
+    return image_cost * 4 + (len(text) if isinstance(text, str) else 0)
+
+
+def _payload_chars(value: Any, image_cost: int) -> int:
+    """``len(str(value))`` with image content parts priced at ``image_cost`` tokens each."""
+    if value is None:
+        return 0
+    if isinstance(value, dict):
+        part_type = value.get("type")
+        # JSON-Schema nodes may hold a sub-schema (``properties.type``) or a multi-type list
+        # under the "type" key; only scalar content-part types can ever match (#104793).
+        if isinstance(part_type, str) and part_type in _IMAGE_PART_TYPES and any(k in value for k in ("image_url", "image", "source", "file_id")):
+            return _image_part_chars(value, image_cost)
+        return sum(len(str(k)) + 6 + _payload_chars(v, image_cost) for k, v in value.items())
+    if isinstance(value, list):
+        return sum(_payload_chars(item, image_cost) for item in value) + 2 * len(value)
+    return len(str(value))
 
 
 def estimate_request_context_tokens(api_payload: Any) -> int:
@@ -1370,7 +1394,6 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
     from agent.codex_responses_adapter import classify_responses_route
     from agent.native_compaction import native_compaction_context_management
     is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
-    # Native server-side compaction (gpt-5.6 on direct OpenAI / ChatGPT Codex routes only); None elsewhere.
     context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
         is_xai_responses=is_xai_responses, endpoint=endpoint)
     # xAI's /responses 400s on ``pattern``/``format`` keywords and ``enum`` values containing ``/`` (#27197).
@@ -1809,23 +1832,20 @@ def _rebind_fallback_credential_pool(agent, fb_provider: str, fb_model: str, pre
 
 
 def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider) -> None:
-    from agent.fallback_notifications import _log_fallback_activated as _implementation
-    return _implementation(agent, reason, old_model, old_provider, fb_model, fb_provider)
-
-
-def _reset_fallback_episode(agent) -> None:
-    from agent.fallback_observers import _reset_fallback_episode as _implementation
-    return _implementation(agent)
-
-
-def _emit_fallback_observer(name: str, **payload) -> None:
-    from agent.fallback_observers import _emit_fallback_observer as _implementation
-    return _implementation(name, **payload)
-
-
-def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
-    from agent.fallback_observers import _fallback_chain_exhausted as _implementation
-    return _implementation(agent, reason)
+    """A billing switch is a WARNING naming the profile, both models and the remedy: the gateway
+    persists the turn as a transient failure otherwise, and nothing in the log says the paid
+    model was refused for credits or how to fix it (#115702). Other reasons stay INFO."""
+    if reason != FailoverReason.billing:
+        logger.info("Fallback activated: %s → %s (%s)", old_model, fb_model, fb_provider)
+        return
+    from hermes_constants import get_hermes_home, profile_name_for_home
+    profile = profile_name_for_home(get_hermes_home()) or "default"
+    remedy = "hermes model" if profile == "default" else f"hermes -p {profile} model"
+    logger.warning(
+        "Profile %s: %s via %s refused for billing/credits — using fallback %s via %s. "
+        "Top up credits, or run `%s` to pick a model this account can use.",
+        profile, old_model, old_provider, fb_model, fb_provider, remedy,
+    )
 
 
 def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
@@ -1949,9 +1969,8 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
     """Switch to the next fallback model/provider in the chain; False when exhausted. Swaps client,
     model slug and provider in place so the retry loop continues on the new backend; client
     construction goes through resolve_provider_client (no duplicated provider→key mappings)."""
-    from agent.fallback_cooldown import (
-        _arm_rate_limit_cooldown, switch_deferred_by_reset,
-    )
+    from agent.fallback_cooldown import _arm_rate_limit_cooldown, switch_deferred_by_reset
+    from agent.fallback_observers import _fallback_chain_exhausted, notify_fallback_activated
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
     if switch_deferred_by_reset(agent, reason, reset_at):
         return False
@@ -1993,11 +2012,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             agent._provider_fallback_active = True
             agent._provider_fallback_route = (str(fb_model), str(fb_provider))
             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
-            _emit_fallback_observer(
-                "on_fallback_activated", from_provider=old_provider, from_model=old_model,
-                to_provider=fb_provider, to_model=fb_model, reason=getattr(reason, "value", reason),
-                session_id=getattr(agent, "session_id", None) or "", platform=getattr(agent, "platform", None) or "",
-            )
+            notify_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
             from hermes_cli.observability.shared_metrics_events import record_fallback
             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
             # The stale-call streak measured the OLD provider; carrying it over would

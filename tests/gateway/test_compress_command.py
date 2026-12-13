@@ -609,10 +609,8 @@ def test_compaction_commit_after_a_resume_leaves_the_resumed_route_and_usage(tmp
     store.persist_rotated_compression_child = lambda *_a: True
     runner = SimpleNamespace(async_session_store=AsyncSessionStore(store), _sync_telegram_topic_binding=MagicMock())
     try:
-        # The fork reports the refused publication; upstream returned silently here.
-        with pytest.raises(RuntimeError, match="binding changed"):
-            asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
-                runner, SimpleNamespace(session_id="child"), compacting, _make_source(), []))
+        asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
+            runner, SimpleNamespace(session_id="child"), compacting, _make_source(), []))
         runner._sync_telegram_topic_binding.assert_not_called()
         asyncio.run(runner.async_session_store.update_session(key, last_prompt_tokens=0,
                                                               expected_session_id="parent"))

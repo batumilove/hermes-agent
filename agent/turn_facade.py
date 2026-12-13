@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Dict, Generator, Iterator, List, Optional, cast
 
 from agent.lazy_forward import forward as _forward
+from terminal_backends.terminal_scope import bind_terminal_task
 
 if TYPE_CHECKING:
     from agent.client_lifecycle import ClientLifecycleMixin
@@ -176,6 +177,7 @@ class TurnFacadeMixin:
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
                   bind_session_data_use(data_use_requirement(conversation_history)),
+                  bind_terminal_task(effective_task_id),
                   turn_boundary(get_plugin_manager(), relay_turn_id) as evidence_boundary):
                 try:
                     if lease is not None:

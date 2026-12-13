@@ -2,7 +2,7 @@
 
 Hermetic: temporary SQLite DB, stub spawn_fn, real kernel APIs, no live DB,
 no systemd, no real subprocess, no network. RED/GREEN: these tests run
-against the reference wiring in hermes_cli.kanban_wired_dispatcher; the live
+against the reference wiring in tests.hermes_cli.kanban_wired_dispatcher; the live
 dispatcher is not touched.
 """
 
@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import kanban_wired_dispatcher as wiring
-from hermes_cli.kanban_admission import AdmissionPolicy
+from plugins.kanban.admission import AdmissionPolicy
 from hermes_cli.kanban_launch_protocol import (
     acquire_dispatcher_owner,
     canonical_board_identity,
 )
-from hermes_cli.kanban_profiles import LANE_PROFILE_NAMES
-from hermes_cli.kanban_route_contract import RouteContract
+from plugins.kanban.profiles import LANE_PROFILE_NAMES
+from plugins.kanban.route_contract import RouteContract
+from tests.hermes_cli import kanban_wired_dispatcher as wiring
 from tests.hermes_cli.kanban_harness_invariants import assert_holds, check_all
 
 BOARD_UUID = "11111111-1111-4111-8111-111111111111"
@@ -658,7 +658,7 @@ def test_pr1_registry_valid_spawn_proceeds(harness: Harness) -> None:
 
 def test_pr2_registry_tampering_refuses_spawn(harness: Harness, monkeypatch) -> None:
     harness.board.add_task(_task_id(17), lane="review")
-    from hermes_cli import kanban_profiles as kp
+    from plugins.kanban import profiles as kp
 
     original = dict(kp.PROFILES["kanban-review"].toolsets)
     object.__setattr__(
