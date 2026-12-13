@@ -16,7 +16,7 @@ from gateway.relay.adapter import RelayAdapter
 from gateway.relay.transport import RelayTransport
 from gateway.relay.ws_transport import WebSocketRelayTransport
 from gateway.session import SessionSource
-from persistence_assembly import profile_scope
+from persistence_assembly import close_stores_under, open_persistence, profile_scope
 from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.gateway.relay.stub_connector import StubConnector
 from tests.gateway.relay.test_relay_adapter import make_desc
@@ -212,10 +212,29 @@ def test_ledger_snapshot_excludes_unrelated_metadata():
     assert dl.sweep_recoverable()[0]["routing_metadata"] == ROUTING
 
 
+def test_deferred_final_captures_the_receiving_route_before_a_restart(tmp_path, monkeypatch):
+    adapter, _ = relay()
+    adapter._dm_user_by_chat["C1"] = "another-user"
+    runner = _ReplayHarness._runner()
+    runner._delivery_adapter_for = lambda source: adapter
+    source = SessionSource(platform=Platform.SLACK, chat_id="C1", **ROUTING)
+    event = SimpleNamespace(source=source, message_id="event")
+    handoff = SimpleNamespace(session_key="agent:worker:slack:shared", session_lineage="first",
+                              actions_for_text=lambda text: [{"action_kind": "finalize_turn", "payload": {}}])
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner.session_store = SimpleNamespace(persistence=store)
+        assert runner._prepare_final_response_handoff(handoff, text_content="reply", event=event)
+    close_stores_under(tmp_path)
+    monkeypatch.setattr(dl, "_owner_alive", lambda *_: False)
+    rows = dl.sweep_recoverable(db_path=tmp_path / "state.db")
+    assert [row["routing_metadata"] for row in rows] == [ROUTING]
+
+
 def test_existing_ledger_migrates_without_inventing_routing():
     _record()
     _orphan("ob-1")
     _execute("ALTER TABLE delivery_obligations DROP COLUMN routing_metadata")
+    close_stores_under(dl._scope().profile_dir)
     row = dl.sweep_recoverable()[0]
     assert row["content"] == "the final answer"
     assert row["routing_metadata"] == {}
@@ -327,11 +346,11 @@ async def test_a_failed_delivery_record_is_retried_without_sending_the_reply_aga
     runner = replay_runner(adapter)
     record, writes = dl.mark_delivered, []
 
-    def busy_once(obligation_id):
+    def busy_once(obligation_id, **kwargs):
         writes.append(obligation_id)
         if len(writes) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return record(obligation_id)
+        return record(obligation_id, **kwargs)
 
     monkeypatch.setattr(dl, "mark_delivered", busy_once)
     monkeypatch.setattr("gateway.relay.obligation_replay.SETTLE_RETRY_DELAYS", (0.001, 0.001), raising=False)

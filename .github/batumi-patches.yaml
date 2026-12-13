@@ -2292,6 +2292,7 @@ patches:
   - gateway/delivery_failure.py
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
+  - tests/gateway/test_relay_obligation_routing.py
   - hermes_cli/sqlite_util.py
   - gateway/run_adapters_recovery.py
   - persistence/authority/coordination.py

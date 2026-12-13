@@ -159,7 +159,6 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             from gateway.delivery_ledger import (
                 RECOVERED_MARKER,
                 mark_attempting,
-                mark_delivered,
                 mark_failed,
                 release_recoverable_claims,
                 release_runtime_claim,
@@ -168,7 +167,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
         from gateway.relay.obligation_replay import (
-            relay_refused_before_sending, resolve_obligation_adapter, send_relay_obligation,
+            record_delivered, relay_refused_before_sending, resolve_obligation_adapter, send_relay_obligation,
         )
 
         db_paths = {row.get("db_path") for row in claimed}
@@ -256,10 +255,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 result = None
             try:
                 if result is not None and getattr(result, "success", False):
-                    settled = await _receipt_ledger_call(self, row,
-                        mark_delivered, row["obligation_id"], expected_attempts=row["attempts"],
-                    )
-                    if settled is False:
+                    if not await record_delivered(self, row):
                         continue
                     # The post-response worker may be sleeping after it
                     # correctly observed this receipt as failed.  Delivery is
