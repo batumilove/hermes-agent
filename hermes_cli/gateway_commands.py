@@ -20,7 +20,12 @@ def _restart_lease_home(args):
                 from hermes_cli.lifecycle_coordination import LifecycleCoordinationBlocked
 
                 caller = account_default_hermes_home()
-                if caller.resolve() == home.resolve() or inspect_lifecycle_lease(home=home)["status"] != "absent":
+                if caller.resolve() == home.resolve():
+                    from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
+
+                    refuse_while_sessions_live("restart", args)
+                    raise LifecycleCoordinationBlocked("the system unit shares the caller's default lease home")
+                if inspect_lifecycle_lease(home=home)["status"] != "absent":
                     raise LifecycleCoordinationBlocked("cannot claim another service account's lifecycle lease")
                 return caller
     return home
