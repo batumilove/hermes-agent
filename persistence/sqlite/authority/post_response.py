@@ -313,6 +313,22 @@ class SessionPostResponseMixin:
             ).fetchone()
         return row is not None
 
+    def stranded_telegram_obligation_id(self: StoreHolder, session_key: str, session_lineage: str) -> Optional[str]:
+        """Return one exact blocked receipt for operator correlation, without changing it."""
+        with self._read_ctx() as conn:
+            row = conn.execute(
+                """SELECT d.obligation_id FROM gateway_post_response_actions AS a
+                   JOIN delivery_obligations AS d ON d.obligation_id=a.obligation_id
+                   WHERE (a.session_key_hash=? OR a.session_lineage_hash=?)
+                     AND a.action_kind='finalize_turn' AND a.state='pending'
+                     AND d.platform='telegram' AND d.state='abandoned'
+                     AND d.last_error IN ('send_path_degraded', 'operator_retry_outcome_uncertain',
+                                          'recovery_send_cancelled')
+                   ORDER BY d.created_at, d.obligation_id LIMIT 1""",
+                (SessionPostResponseMixin._post_response_hash(session_key), SessionPostResponseMixin._post_response_hash(session_lineage)),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
+
     def mark_final_delivery_attempting(self: StoreHolder, obligation_id: str) -> bool:
         """Prove the exact precommitted obligation crossed the send boundary."""
 

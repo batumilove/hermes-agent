@@ -26,6 +26,17 @@ async def _receipt_ledger_call(runner, row, operation, *args, **kwargs):
     return await runner._run_delivery_ledger_sync(operation, *args, **kwargs)
 
 
+def _recovery_metadata(platform, row):
+    metadata = dict(row.get("routing_metadata") or {})
+    thread_id = row.get("thread_id")
+    if thread_id:
+        metadata["thread_id"] = thread_id
+        if platform == Platform.TELEGRAM and str(thread_id) != "1":
+            # Thread 1 is General. Recovery for real topics must never fall back to root.
+            metadata["strict_topic"] = True
+    return metadata or None
+
+
 class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
     if TYPE_CHECKING:
         async def _arm_flood_timers_for_waiting_rows(self, *, db_path: Path | None = None) -> None: ...
@@ -145,6 +156,19 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             logger.debug("delivery ledger sweep failed", exc_info=True)
             return []
 
+    async def _cancel_runtime_send(self, platform, row, claimed):
+        if not row.get("runtime_recovery"):
+            return
+        if platform != Platform.TELEGRAM:
+            claimed.append(row)  # Other platforms retain their runtime retry contract.
+            return
+        from gateway.delivery_ledger import mark_recovery_send_cancelled
+
+        # Telegram may have accepted the send. Only its never-started siblings can be refunded.
+        await self._finish_runtime_claim_cleanup(_receipt_ledger_call(
+            self, row, mark_recovery_send_cancelled, row["obligation_id"], expected_attempts=row["attempts"],
+        ))
+
     async def _redeliver_claimed_obligations(self, claimed: list, *, relay_adapter=None) -> int:
         """Redeliver final responses for rows already claimed (and
         resume-cleared) by :meth:`_claim_pending_obligations`.
@@ -159,7 +183,6 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             from gateway.delivery_ledger import (
                 RECOVERED_MARKER,
                 mark_attempting,
-                mark_delivered,
                 mark_failed,
                 release_recoverable_claims,
                 release_runtime_claim,
@@ -168,7 +191,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
         from gateway.relay.obligation_replay import (
-            relay_refused_before_sending, resolve_obligation_adapter, send_relay_obligation,
+            record_delivered, relay_refused_before_sending, resolve_obligation_adapter, send_relay_obligation,
         )
 
         db_paths = {row.get("db_path") for row in claimed}
@@ -182,17 +205,14 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
             if adapter is None:
                 claimed.remove(row)
                 continue
+            platform = Platform(row["platform"])
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = dict(row.get("routing_metadata") or {})
-            if row.get("thread_id"):
-                metadata["thread_id"] = row["thread_id"]
-            metadata = metadata or None
             # Pre-metadata cron receipts cannot prove whether a Telegram topic
             # was a forum thread or native DM topic. Never guess and risk root
-            # fallback; interactive receipts retain their existing recovery.
-            if (row["platform"] == Platform.TELEGRAM.value and row.get("thread_id")
+            # fallback. Interactive receipts already carry their exact thread.
+            if (platform == Platform.TELEGRAM and row.get("thread_id")
                     and str(row.get("session_key") or "").startswith("cron:")
                     and not (row.get("routing_metadata") or {}).get("strict_topic")):
                 await _receipt_ledger_call(self, row, mark_failed,
@@ -200,6 +220,8 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                     expected_attempts=row["attempts"])
                 claimed.remove(row)
                 continue
+
+            metadata = _recovery_metadata(platform, row)
 
             # The row's platform is the one the reply is for; only a relay
             # row proper is sent as "relay".
@@ -248,6 +270,9 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                         content=content,
                         metadata=metadata,
                     )
+            except asyncio.CancelledError:
+                await self._cancel_runtime_send(platform, row, claimed)
+                raise
             except Exception as send_err:
                 logger.warning(
                     "obligation %s: redelivery send raised: %s",
@@ -256,9 +281,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 result = None
             try:
                 if result is not None and getattr(result, "success", False):
-                    settled = await _receipt_ledger_call(self, row,
-                        mark_delivered, row["obligation_id"], expected_attempts=row["attempts"],
-                    )
+                    settled = await record_delivered(self, row)
                     if settled is False:
                         continue
                     # The post-response worker may be sleeping after it

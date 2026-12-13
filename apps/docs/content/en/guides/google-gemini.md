@@ -13,6 +13,12 @@ Hermes Agent lets you run **Gemini models from Google** in two ways:
 
 For enterprise Google Cloud billing using service accounts or Application Default Credentials (ADC), see the [Google Vertex AI guide](./google-vertex.md).
 
+## Which login do I need?
+
+For Gemini to answer Hermes turns, select the **Google** provider in `hermes model`. Choose the Ultra plan sign-in (`google-ai-ultra`) or the API key option (`gemini`). To check the plan connection in the current profile, run `hermes auth status google-ai-ultra`.
+
+For a task delegated to the Antigravity CLI, use `agy acp --login` on the machine that runs `agy`. That sign-in uses Antigravity's own allowance. Hermes keeps its existing default model and provider credentials. [Antigravity CLI skill](../user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-antigravity-cli.md)
+
 ## Choose an Authentication Path
 
 | Feature | Google AI Ultra plan | Gemini API key |
@@ -36,7 +42,8 @@ Requests made with your Google AI Ultra plan follow Google's [Gemini API Unpaid 
 
 ### Prerequisites
 
-- An active **Google AI Ultra** subscription on a personal Google Account ([view Google AI plans](https://ai.dev/ultra)). Non-Ultra subscriptions (such as Google AI Pro) are not eligible for plan sign-in.
+- Google's pilot runs through **January 9, 2027**. Eligibility requires a personal Google AI Ultra subscription as the individual subscriber or paying family plan manager. Eligible apps share a monthly Gemini allowance independent of Antigravity's limits. [Google's pilot dates and eligibility](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)
+- For forks and redistributions, Google must approve the fork's own OAuth client for Ultra plan access. Until then, use the Gemini API key option. [Fork registration details](#forks-and-redistributions)
 - Hermes Agent installed (CLI, TUI, or Hermes Desktop).
 
 ### Sign In Locally (CLI and Desktop)

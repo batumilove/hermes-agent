@@ -2700,6 +2700,7 @@ patches:
   - gateway/delivery_recovery_consumer.py
   - gateway/delivery_recovery_scheduler.py
   - gateway/relay/obligation_replay.py
+  - tests/gateway/test_relay_obligation_routing.py
   - tests/gateway/test_saved_reply_resume_hold.py
   - gateway/post_response.py
   - hermes_cli/delivery_recovery_cmd.py
@@ -2750,6 +2751,9 @@ patches:
   - tests/e2e/test_platform_commands.py
   - gateway/run_inbound_finalization.py
   - tests/gateway/test_post_response_media_identity.py
+  - tests/gateway/test_telegram_recovery_topic_notice.py
+  - tests/gateway/test_telegram_send_path_recovery_sweep.py
+  - plugins/platforms/telegram/telegram_send_path_recovery.py
   - tests/hermes_cli/test_session_recovery.py
   - tests/hermes_cli/test_session_recovery_post_response.py
   - tests/conformance/persistence/test_cell5_delivery_outbox_exactly_once.py
@@ -2793,6 +2797,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/contracts/authority/test_delivery_claim_generation_contract.py tests/contracts/authority/test_post_response_contract.py tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - scripts/run_tests.sh tests/gateway/test_post_response_runtime_scope.py
+  - scripts/run_tests.sh tests/gateway/test_telegram_recovery_topic_notice.py tests/gateway/test_telegram_send_path_recovery_sweep.py
   - scripts/run_tests.sh tests/gateway/test_post_response_actions.py tests/gateway/test_post_response_delivery.py
   - scripts/run_tests.sh tests/gateway/test_duplicate_user_message.py tests/gateway/test_first_turn_session_meta_rebaseline.py
     tests/gateway/test_internal_notification_marker.py tests/gateway/test_multiplex_session_db_profile_scope.py
@@ -2804,6 +2809,19 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_session_hygiene_turnhold_adoption.py tests/gateway/test_status_command.py
   retirement: Remove when upstream contains the equivalent SessionDB-owned durable post-response schema,
     transaction boundary, bounded worker handoff, and behavioral regression coverage.
+- id: vm-managed-kanban-workers
+  kind: core
+  rationale: Preserve the VM worker handoff and allow parent-owned local delivery
+    to finish idle scheduled tasks only when their recorded identity still matches.
+  paths:
+  - hermes_cli/kanban_db.py
+  - hermes_cli/kanban_completion_guards.py
+  - hermes_cli/kanban_worker_backend.py
+  - hermes_cli/kanban_worker_client.py
+  - tests/hermes_cli/test_kanban_managed_workers.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_kanban_managed_workers.py tests/hermes_cli/test_kanban_worker_self_register.py
+  retirement: Remove when native dispatch supports the VM handoff and guarded scheduled completion.
 - id: kanban-worker-pid-race-guard
   kind: core
   rationale: 'Guard _set_worker_pid against the fast-worker completion race in the Kanban admission kernel:
@@ -3535,3 +3553,113 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_fork_overlay.py
   retirement: Remove when the official catalog plugin provides equivalent authenticated and bounded
     webhook ingress and quota behavior with reviewed install/update and tamper-refusal contracts.
+- id: deploy-cron-drain-retry-and-delivery-alert
+  kind: core
+  rationale: Retry recurring fires that were refused before submission during a drain, and
+    notify the owner when a completed cron result cannot reach its delivery target.
+  paths:
+  - cron/delivery_outcome.py
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py tests/cron/test_cron_failure_deliver.py
+  retirement: Remove when upstream retries drain-refused fires and reports undelivered results
+    with equivalent deduplication and regression coverage.
+- id: deploy-full-update-backup-cap
+  kind: core
+  rationale: Estimate the size of a full update backup before archiving so oversized backups
+    do not hold the update fence for an unbounded period.
+  paths:
+  - hermes_cli/update_cmd_maint.py
+  - tests/hermes_cli/test_update_full_backup_cap.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_update_full_backup_cap.py
+  retirement: Remove when upstream enforces a configurable full-backup size cap before archiving.
+- id: deploy-skill-write-admission-fence
+  kind: core
+  rationale: Bind skill writes to the persisted admission epoch and check repair ownership
+    inside the transaction that mutates the skill store.
+  paths:
+  - docs/skill-write-admission-fence.md
+  - tests/tools/test_skill_write_fence.py
+  - tools/skill_manager_batch.py
+  - tools/skill_manager_tool.py
+  - tools/skill_write_fence.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_skill_write_fence.py
+  retirement: Remove when upstream enforces equivalent ownership and epoch checks on skill writes.
+- id: gateway-independent-bounded-stderr
+  kind: core
+  rationale: Keep gateway stderr writes and formatting off the event loop using an
+    independent bounded console queue, without blocking file logging or lifecycle
+    operations behind stalled stderr. Preserve bounded console close and natural
+    process exit; file I/O shutdown bounds are deliberately outside this patch.
+    Offline tests require the existing repository venv and candidate source cwd;
+    no live gateway, credentials, dependency installation or restart is required.
+  paths:
+  - gateway/run_bootstrap.py
+  - hermes_logging.py
+  - tests/test_gateway_logging_nonblocking.py
+  - tests/test_hermes_logging.py
+  tests:
+  - scripts/run_tests.sh tests/test_gateway_logging_nonblocking.py tests/test_hermes_logging.py tests/test_log_isolation.py tests/gateway/test_multiplex_log_routing.py tests/hermes_cli/test_profile_delete_log_handlers.py tests/hermes_cli/test_web_logs_async.py
+  retirement: Remove when upstream provides equivalent independent bounded stderr
+    production and close, stalled-stream file/lifecycle isolation and natural-exit
+    regression coverage without changing file logging ownership.
+- id: antigravity-cli-and-gemini-provider-guidance
+  kind: skill
+  rationale: Document how to verify an Antigravity CLI turn and choose the correct
+    Google sign-in for delegated work or for Gemini as the Hermes provider.
+  paths:
+  - apps/docs/content/en/guides/google-gemini.md
+  - apps/docs/content/en/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-antigravity-cli.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/SKILL.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/references/cli-docs.md
+  - skills/autonomous-ai-agents/hermes-agent/references/providers-and-models.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_generate_skill_docs.py tests/skills/test_authoring_standards.py
+  - just docs-check
+  retirement: Remove when upstream documents CLI JSON response verification,
+    target-host sign-in and the separate Google provider setup for forks.
+- id: lsp-hermes-data-roots
+  kind: core
+  rationale: A Git-backed Hermes home can become the fallback language server workspace
+    for scratch files. Skip the shared and active profile data directories by exact
+    resolved path while keeping diagnostics available to projects nested inside them.
+  paths:
+  - agent/lsp/eventlog.py
+  - agent/lsp/manager.py
+  - tests/agent/lsp/test_root_policy.py
+  tests:
+  - scripts/run_tests.sh tests/agent/lsp/test_root_policy.py
+  retirement: Remove when upstream guards both preflight and server startup against
+    using the shared or profile home as the workspace without excluding nested projects.
+- id: gateway-reply-diagnostics-docs
+  kind: operations
+  rationale: Explain how to distinguish a delayed model response from a connector
+    failure and how the fork protects Hermes data roots during diagnostics.
+  paths:
+  - apps/docs/content/en/user-guide/features/lsp.md
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/developer-guide/gateway-monitoring.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_content_syntax.py tests/docs_site/test_check_doc_links.py
+  - python3 apps/docs/scripts/check_doc_links.py
+  retirement: Remove when upstream documents equivalent root selection and the
+    distinction between gateway health, provider delays and confirmed delivery.
+- id: proxy-quota-eager-fallback
+  kind: core
+  rationale: Try the configured fallback before a long transport retry when a
+    proxy explicitly reports exhausted upstream quota in a structured 503.
+  paths:
+  - agent/turn_recovery.py
+  - agent/turn_recovery_proxy.py
+  - tests/agent/test_run_agent_conversation_recovery.py
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  tests:
+  - scripts/run_tests.sh tests/agent/test_run_agent_conversation_recovery.py tests/agent/test_error_classifier.py
+  retirement: Remove when upstream handles proxy-wrapped quota exhaustion before
+    transport backoff while preserving ordinary 503 retries and partial replies.

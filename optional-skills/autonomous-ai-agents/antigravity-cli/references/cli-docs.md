@@ -11,11 +11,13 @@ Source pages reviewed:
 - Windows CMD: `curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd`
 
 ## Authentication
-- Tries secure keyring first.
-- If no saved session exists, falls back to browser-based Google sign-in.
-- Local machine: opens the default browser.
-- SSH/remote: prints a secure authorization URL, then expects the auth code to be pasted back.
-- `/logout` removes saved credentials.
+- Start `agy acp --login` under the target OS account. For SSH, open the link in your browser and paste the code or redirect URL privately into the waiting CLI on the remote host.
+- `agy models` lists available models. `agy -p /usage` reports quota and reset times by model group.
+- `/logout` removes the saved session.
+
+## Scripted output
+
+On 1.5.29, `--output-format json` returns a result envelope in print mode. Check the process exit code, `status`, and `response`. For an example with an exact expected reply, see **Verification** in the skill.
 
 ## Config and files
 - Settings: `~/.gemini/antigravity-cli/settings.json`

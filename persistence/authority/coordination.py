@@ -633,6 +633,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Whether unfinished durable response actions fence this key or lineage; read failures propagate."""
         ...
 
+    def stranded_telegram_obligation_id(self, session_key: str, session_lineage: str) -> Optional[str]:
+        """Return the blocked Telegram receipt for an exhausted automatic delivery."""
+        ...
+
     def post_response_finalization_ready(self, session_key: str, session_lineage: str) -> bool:
         """Whether every unfinished response barrier has a terminal delivery outcome."""
         ...

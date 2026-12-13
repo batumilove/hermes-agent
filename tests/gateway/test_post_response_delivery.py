@@ -35,8 +35,8 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 class CaptureSlackAdapter(BasePlatformAdapter):
     """Real base-adapter processing with a deterministic Slack network edge."""
 
-    def __init__(self, before_send=None):
-        super().__init__(PlatformConfig(enabled=True, token="test-token"), Platform.SLACK)
+    def __init__(self, before_send=None, *, platform=Platform.SLACK):
+        super().__init__(PlatformConfig(enabled=True, token="test-token"), platform)
         self.before_send = before_send
         self.sent = []
         self.send_started = threading.Event()
@@ -61,7 +61,7 @@ class CaptureSlackAdapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-@pytest.fixture
+@pytest.fixture(name="phase2_env")
 def phase2_env(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     home.mkdir()
@@ -86,11 +86,11 @@ def _event(source, message_id="phase2-message", text="hello"):
 
 def _runner(home: Path, adapter: CaptureSlackAdapter, result=None):
     config = GatewayConfig(
-        platforms={Platform.SLACK: PlatformConfig(enabled=True, token="test-token")},
+        platforms={adapter.platform: PlatformConfig(enabled=True, token="test-token")},
         sessions_dir=home / "sessions",
     )
     runner = GatewayRunner(config)
-    runner.adapters = {Platform.SLACK: adapter}
+    runner.adapters = {adapter.platform: adapter}
     runner._is_user_authorized = lambda _source: True
     runner._run_agent = AsyncMock(
         return_value=result
@@ -157,9 +157,9 @@ def _seed_barrier(db, entry, *, obligation_id="phase2-obligation", actions=None)
         obligation_id=obligation_id,
         session_key=entry.session_key,
         session_lineage=entry.session_id,
-        platform="slack",
-        chat_id="C-phase2",
-        thread_id="T-phase2",
+        platform=entry.origin.platform.value,
+        chat_id=entry.origin.chat_id,
+        thread_id=entry.origin.thread_id,
         content="phase-2 final",
         actions=actions,
     )

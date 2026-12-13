@@ -178,6 +178,21 @@ def _is_read_only_gateway_status(command: list[str]) -> bool:
     return command[:2] == ["gateway", "status"]
 
 
+def _is_read_only_cron_command(command: list[str]) -> bool:
+    """Whether *command* only inspects the scheduler and so must not run an update tail.
+
+    ``cron list|runs|history|status`` and a listing ``cron incidents`` answer from the cron
+    store; running minutes of dependency sync under the update fence first — which fails every
+    cron worker that fires meanwhile — buys them nothing. ``incidents ack``, ``notepad``,
+    ``run`` and ``cancel`` write and keep the tail.
+    """
+    if command[:1] != ["cron"]:
+        return False
+    if command[1:2] in (["list"], ["runs"], ["history"], ["status"]):
+        return True
+    return command[1:2] == ["incidents"] and command[2:3] != ["ack"]
+
+
 def completion_pending_path(project_root: Path) -> Path:
     """Marker for a source update whose dependency sync committed but whose tail
     (launchers, products, maintenance) has not finished.
@@ -569,6 +584,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             # fenced the gateway. Completing that same tail first can take minutes and
             # leaves the user without the fence diagnosis or a usable restart remedy.
             or _is_read_only_gateway_status(command)
+            or _is_read_only_cron_command(command)
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):
@@ -640,10 +656,22 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 # Live updater descendants took the no-tail branch above, so they
                 # never attempt to reacquire their controller's lifecycle lease.
                 from hermes_constants import get_hermes_home
-                from hermes_cli.lifecycle_coordination import cli_update_transaction
+                from hermes_cli.lifecycle_coordination import (
+                    LifecycleCoordinationBlocked,
+                    cli_update_transaction,
+                )
 
-                with cli_update_transaction(home=get_hermes_home(), repo_root=root):
-                    _finish_source_update(root, current=current, pending=pending)
+                try:
+                    with cli_update_transaction(
+                        home=get_hermes_home(), repo_root=root, exit_on_blocked=not _supervised_child(),
+                    ):
+                        _finish_source_update(root, current=current, pending=pending)
+                except LifecycleCoordinationBlocked as exc:
+                    # A supervised child (the gateway under its manager) must not die here: exit
+                    # 2 is a restart loop until the blocking lease clears, not a refusal. The tail
+                    # stays owed; boot on the previous generation like the checkout-lock path
+                    # above. An operator's shell still gets exit 2 and the reconcile remedy.
+                    raise RuntimeError(f"an update is still running ({exc}); wait for it to exit, then relaunch Hermes") from exc
         finally:
             lock.release()
     python = resolve_store_python(root)

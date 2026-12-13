@@ -216,6 +216,7 @@ def test_existing_ledger_migrates_without_inventing_routing():
     _record()
     _orphan("ob-1")
     _execute("ALTER TABLE delivery_obligations DROP COLUMN routing_metadata")
+    _holder().close()
     row = dl.sweep_recoverable()[0]
     assert row["content"] == "the final answer"
     assert row["routing_metadata"] == {}
@@ -327,11 +328,11 @@ async def test_a_failed_delivery_record_is_retried_without_sending_the_reply_aga
     runner = replay_runner(adapter)
     record, writes = dl.mark_delivered, []
 
-    def busy_once(obligation_id):
+    def busy_once(obligation_id, **kwargs):
         writes.append(obligation_id)
         if len(writes) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return record(obligation_id)
+        return record(obligation_id, **kwargs)
 
     monkeypatch.setattr(dl, "mark_delivered", busy_once)
     monkeypatch.setattr("gateway.relay.obligation_replay.SETTLE_RETRY_DELAYS", (0.001, 0.001), raising=False)

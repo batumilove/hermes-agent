@@ -14,6 +14,7 @@ Full docs: https://hermesagent.com/docs/integrations/providers
 | openai-codex | OAuth | `hermes auth add openai-codex` |
 | qwen-oauth | OAuth (discontinued) | Existing `~/.qwen/oauth_creds.json` only; new users pick `alibaba-token-plan`, `alibaba-coding-plan` or `alibaba` |
 | minimax-oauth | OAuth | `hermes auth add minimax-oauth` |
+| google-ai-ultra | Google AI Ultra plan | `hermes auth add google-ai-ultra` |
 | gemini | API key | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
 | xai | API key | `XAI_API_KEY` (SuperGrok OAuth also supported) |
 | deepseek | API key | `DEEPSEEK_API_KEY` |
@@ -26,6 +27,8 @@ Full docs: https://hermesagent.com/docs/integrations/providers
 | fireworks / novita / nvidia / deepinfra / gmi / arcee / stepfun / upstage / kilocode / ai-gateway / opencode-zen / opencode-go / ollama-cloud | API key | `<NAME>_API_KEY` |
 | bedrock / vertex / azure-foundry | Cloud SDK / key | AWS SDK creds / Vertex ADC / `AZURE_FOUNDRY_API_KEY` |
 | custom | Config | `model.base_url` + `model.api_key` in config.yaml |
+
+The official Google plugin supplies both Google providers. Run `hermes auth status google-ai-ultra` in the target Hermes profile to check plan sign-in. Antigravity's `agy acp --login` signs in the CLI for delegated work. Hermes keeps its own provider credentials and default model. Forks need a Google-approved OAuth client to offer plan sign-in. [Gemini setup and remote sign-in](https://hermesagent.com/docs/guides/google-gemini)
 
 GitHub Copilot (`copilot`, `copilot-acp`) is a labs plugin, not core: `hermes plugins install github-copilot`, then `hermes auth add copilot` (https://github.com/NousResearch/hermes-labs-plugins/tree/main/github-copilot).
 
