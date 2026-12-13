@@ -518,6 +518,9 @@ patches:
   - tests/hermes_cli/test_launcher_fixture_child.py
   - tests/hermes_cli/test_source_launcher_publication.py
   - tests/hermes_cli/test_ensure_windows_bin_launchers.py
+  - tests/hermes_cli/fixtures/legacy_cmd.py
+  - tests/hermes_cli/test_bundle_migration_shim_repair.py
+  - tests/hermes_cli/test_uninstall_windows_bin_launchers.py
   - tests/hermes_cli/test_hermes_home_shared_launchers.py
   - tests/hermes_cli/test_launcher_runtime_selection.py
   - tests/installation_launcher_fixture.py
@@ -2944,6 +2947,7 @@ patches:
   - tests/gateway/test_daemon_cache_boundary.py
   - gateway/run_turn_hygiene.py
   - gateway/run_turn_persistence.py
+  - tests/gateway/test_slack_slash_private_reply.py
   - gateway/session_execution.py
   - tests/gateway/fixtures/kanban_owner_probe.py
   - tests/gateway/test_managed_turn_shutdown_drain.py
@@ -3272,6 +3276,7 @@ patches:
   - tests/scripts/test_release_build_commit.py
   - tests/scripts/test_release_waiver.py
   - tests/scripts/test_release_failure_report.py
+  - tests/scripts/test_release_resume.py
   - tests/scripts/test_stable_download_surface.py
   - tests/scripts/test_windows_autoupdate_promotion.py
   - tests/scripts/test_per_arch_msixbundle.py
