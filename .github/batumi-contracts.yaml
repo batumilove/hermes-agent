@@ -75,6 +75,8 @@ contracts:
 - id: state-and-sqlite
   rationale: Preserve existing databases, handoff state, and concurrent reads.
   tests:
+  - tests/hermes_cli/test_state_db_cmd.py
+  - tests/gateway/test_channel_routing_projection.py
   - tests/persistence_sqlite/core/test_database_pragmas.py
   - tests/persistence_sqlite/conversation_store/test_message_search.py
   - tests/persistence_sqlite/conversation_store/test_session_titles.py
@@ -85,6 +87,10 @@ contracts:
   - tests/persistence_sqlite/core/test_async_write_admission.py
   - tests/agent/test_serial_daemon_reservations.py
   - tests/persistence_sqlite/core/test_side_effect_evidence_roundtrip.py
+  - tests/agent/test_side_effect_evidence_pipeline.py
+  - tests/persistence_sqlite/gateway/test_routing_structural_writes.py
+  - tests/persistence_sqlite/authority/test_delivery_claim_recovery.py
+  - tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
   - tests/persistence_sqlite/core/test_post_response_adapter_owner.py
   - tests/persistence_sqlite/core/test_performance_pragmas.py
   - tests/persistence_sqlite/core/test_fts_sanitizer.py
@@ -110,6 +116,7 @@ contracts:
   rationale: Preserve cancellation, topic routing, reconnect, and delivery behavior.
   tests:
   - tests/gateway/test_telegram_network.py
+  - tests/gateway/test_telegram_caller_pool_limits.py
   - tests/gateway/test_telegram_request_phase_real_socket.py
   - tests/gateway/test_telegram_terminal_close_regression.py
   - tests/gateway/test_telegram_network_reconnect.py
@@ -135,6 +142,9 @@ contracts:
   rationale: Preserve restart continuation, delivery ledger, and close cleanup.
   tests:
   - tests/gateway/test_restart_resume_pending.py
+  - tests/gateway/test_control_socket_publication.py
+  - tests/gateway/test_interrupted_turn_cause.py
+  - tests/gateway/test_session_reset_finalization.py
   - tests/gateway/test_completion_delivery.py
   - tests/gateway/test_delivery_ledger.py
   - tests/gateway/test_delivery_ledger_producer.py

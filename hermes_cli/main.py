@@ -2970,7 +2970,7 @@ def _build_cli_parser():
     from hermes_cli.subcommands.lifecycle_lease import build_lifecycle_lease_parser
     from hermes_cli.lifecycle_lease_cmd import run_lifecycle_lease_command
 
-    register_state_db_cli(subparsers)
+    state_actions = register_state_db_cli(subparsers)
     build_lifecycle_lease_parser(
         subparsers, cmd_lifecycle_lease=run_lifecycle_lease_command
     )
@@ -3043,7 +3043,7 @@ def _build_cli_parser():
     build_plugins_parser(subparsers, cmd_plugins=cmd_plugins)
 
     from hermes_cli.plugin_cli_registration import register_plugin_cli_commands
-    register_plugin_cli_commands(subparsers)
+    register_plugin_cli_commands(subparsers, parents={"state-db": state_actions})
 
     build_curator_parser(subparsers)
     build_pets_parser(subparsers)

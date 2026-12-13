@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
 import logging
 import os
 import signal
@@ -24,6 +26,25 @@ logger = logging.getLogger(__name__)
 POST_TEARDOWN_EXIT_GRACE_S = 10.0
 # Bound on best-effort warning log + graceful cleanup before invoking os._exit directly (#165416).
 POST_TEARDOWN_CLEANUP_TIMEOUT_S = 2.0
+
+
+@dataclass
+class _ExitBudget:
+    # Signal callbacks inherit a copy of the lifecycle context. Mutate the shared
+    # budget so the awaiting task sees the first signal's deadline.
+    deadline: Optional[float] = None
+
+
+_budget: ContextVar[Optional[_ExitBudget]] = ContextVar("gateway_exit_budget", default=None)
+
+
+def record_systemd_stop(runner: Any) -> None:
+    """Carry the service's existing shutdown margin through asyncio.run cleanup."""
+    budget = _budget.get()
+    timeout = getattr(runner, "_systemd_timeout_stop_s", None)
+    if budget is None or budget.deadline is not None or not isinstance(timeout, (int, float)) or timeout <= 0:
+        return
+    budget.deadline = asyncio.get_running_loop().time() + timeout - runner._SYSTEMD_SHUTDOWN_MARGIN_S
 
 
 def _graceful_exit(code: int) -> None:
@@ -98,6 +119,8 @@ async def exit_after_teardown(start: Callable[..., Awaitable[bool]], *args: Any,
     """Await ``start(*args, **kwargs)`` (``start_gateway``); when it ends, arm the bounded exit with
     the code it chose. Called lazily so a wrapper that never runs leaves no unawaited coroutine."""
     code = 1
+    budget = _ExitBudget()
+    token = _budget.set(budget)
     try:
         result = await start(*args, **kwargs)
         code = 0 if result else 1
@@ -109,4 +132,10 @@ async def exit_after_teardown(start: Callable[..., Awaitable[bool]], *args: Any,
         code = 0
         raise
     finally:
-        arm_post_teardown_exit(code, grace_s=grace_s, hard_exit=hard_exit)
+        _budget.reset(token)
+        cleanup = POST_TEARDOWN_CLEANUP_TIMEOUT_S
+        if budget.deadline is not None:
+            remaining = max(0.0, budget.deadline - asyncio.get_running_loop().time())
+            cleanup = min(cleanup, remaining)
+            grace_s = min(POST_TEARDOWN_EXIT_GRACE_S if grace_s is None else grace_s, remaining - cleanup)
+        arm_post_teardown_exit(code, grace_s=grace_s, cleanup_timeout_s=cleanup, hard_exit=hard_exit)

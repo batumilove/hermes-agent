@@ -2654,6 +2654,21 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
         heartbeat_thread.join(timeout=1.0)
 
 
+def _execution_for_dispatch(job: dict, *, source: str) -> dict:
+    pending_id = job.get("_execution_id")
+    provenance = execution_provenance(job, default_origin="unknown" if source == "builtin" else "direct")
+    if pending_id:
+        pending = get_execution(str(pending_id))
+        manual = (pending is not None and pending.get("job_id") == job["id"]
+                  and pending.get("trigger_origin") == "manual")
+        if manual and pending.get("status") in {"claimed", "running"}:
+            return pending
+        provenance.update(trigger_origin="manual" if manual else "unknown", scheduled_for=None)
+    elif source == "builtin" and provenance["trigger_origin"] in {"scheduled", "catchup"}:
+        provenance["scheduled_for"] = job.get("_execution_scheduled_for", job.get("next_run_at"))
+    return create_execution(job["id"], source=source, scheduled_instant=job.get("_scheduled_instant"), **provenance)
+
+
 def run_one_job(
     job: dict, *, adapters=None, loop=None, verbose: bool = False,
     extra_prompt: Optional[str] = None, cancel_event: Optional[_CancelEventLike] = None,
@@ -2666,18 +2681,11 @@ def run_one_job(
     # Every gateway path (built-in scheduler, external providers, and direct
     # API fires) crosses this seam.  Ensure the detached worker has a durable
     # attempt to adopt before any launch can occur.
-    if not job.get("execution_id") and job.get("_execution_id"):
-        pending = get_execution(str(job["_execution_id"]))
-        if (pending and pending.get("job_id") == job["id"]
-                and pending.get("trigger_origin") == "manual"
-                and pending.get("status") in {"claimed", "running"}):
-            job["execution_id"] = pending["id"]
-            clear_pending_trigger(job["id"], pending["id"])
     if not job.get("execution_id"):
-        execution = create_execution(
-            job["id"], source="direct", scheduled_instant=job.get("_scheduled_instant"),
-            **execution_provenance(job))
+        execution = _execution_for_dispatch(job, source="direct")
         job["execution_id"] = execution["id"]
+        if job.get("_execution_id"):
+            clear_pending_trigger(job["id"], str(job["_execution_id"]))
 
     execution_id = str(job["execution_id"])
     note_cron_execution(job)
@@ -4176,20 +4184,8 @@ def _submit_with_guard(job: dict, pool: concurrent.futures.ThreadPoolExecutor, p
     execution = None
     try:
         pending_id = job.get("_execution_id")
-        execution = get_execution(str(pending_id)) if pending_id else None
-        if (execution is None or execution.get("job_id") != job_id
-                or execution.get("trigger_origin") != "manual"
-                or execution.get("status") not in {"claimed", "running"}):
-            provenance = execution_provenance(job, default_origin="unknown")
-            if pending_id:
-                recovered_manual = (execution is not None and execution.get("job_id") == job_id
-                                    and execution.get("trigger_origin") == "manual")
-                provenance.update(trigger_origin="manual" if recovered_manual else "unknown", scheduled_for=None)
-            elif provenance["trigger_origin"] in {"scheduled", "catchup"}:
-                provenance["scheduled_for"] = job.get("_execution_scheduled_for", job.get("next_run_at"))
-            execution = create_execution(
-                job_id, source="builtin", scheduled_instant=job.get("_scheduled_instant"), **provenance)
-        elif pending_id:
+        execution = _execution_for_dispatch(job, source="builtin")
+        if pending_id:
             clear_pending_trigger(job_id, str(pending_id))
         dispatched_job = dict(job, execution_id=execution["id"])
         note_cron_execution(dispatched_job)

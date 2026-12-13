@@ -251,29 +251,17 @@ def _canonical_home(home: Optional[Path] = None) -> Path:
     return base.expanduser().resolve(strict=False)
 
 
-def _activation_lock_name(canonical_home: Path) -> str:
+def _profile_lock_name(kind: str, canonical_home: Path) -> str:
     profile_id = hashlib.sha256(os.fsencode(str(canonical_home))).hexdigest()[:16]
-    return f"hermes-gateway-activation-{profile_id}.lock"
+    return f"hermes-gateway-{kind}-{profile_id}.lock"
 
 
-def _drain_owner_lock_name(canonical_home: Path) -> str:
-    profile_id = hashlib.sha256(os.fsencode(str(canonical_home))).hexdigest()[:16]
-    return f"hermes-gateway-drain-owner-{profile_id}.lock"
-
-
-def _fallback_activation_lock_path(home: Optional[Path] = None) -> Path:
+def _fallback_profile_lock_path(kind: str, home: Optional[Path] = None) -> Path:
     canonical_home = _canonical_home(home)
-    return canonical_home / _activation_lock_name(canonical_home)
+    return canonical_home / _profile_lock_name(kind, canonical_home)
 
 
-def _fallback_drain_owner_lock_path(home: Optional[Path] = None) -> Path:
-    canonical_home = _canonical_home(home)
-    return canonical_home / _drain_owner_lock_name(canonical_home)
-
-
-def _preferred_profile_lock_path(
-    home: Optional[Path], name_factory: Callable[[Path], str]
-) -> Path:
+def _preferred_profile_lock_path(home: Optional[Path], kind: str) -> Path:
     canonical_home = _canonical_home(home)
     runtime_dir = _user_runtime_dir()
     try:
@@ -283,7 +271,7 @@ def _preferred_profile_lock_path(
     except OSError:
         runtime_usable = False
     base = runtime_dir if runtime_usable else canonical_home
-    return base / name_factory(canonical_home)
+    return base / _profile_lock_name(kind, canonical_home)
 
 
 def activation_lock_path(home: Optional[Path] = None) -> Path:
@@ -294,12 +282,12 @@ def activation_lock_path(home: Optional[Path] = None) -> Path:
     controllers that target the same home therefore converge on the same safe
     fallback instead of interpreting an inaccessible runtime path as ownership.
     """
-    return _preferred_profile_lock_path(home, _activation_lock_name)
+    return _preferred_profile_lock_path(home, "activation")
 
 
 def drain_owner_lock_path(home: Optional[Path] = None) -> Path:
     """Return the profile-scoped lock used only by real drain owners."""
-    return _preferred_profile_lock_path(home, _drain_owner_lock_name)
+    return _preferred_profile_lock_path(home, "drain-owner")
 
 
 def _lock_handle(handle: TextIOWrapper, *, shared: bool = False) -> None:
@@ -337,10 +325,7 @@ def _lock_handle_with_retry(handle: TextIOWrapper, *, shared: bool = False) -> N
     """Acquire a lock despite a bounded transient inspection collision."""
     for attempt in range(3):
         try:
-            if shared:
-                _lock_handle(handle, shared=True)
-            else:
-                _lock_handle(handle)
+            _lock_handle(handle, shared=shared)
             return
         except BlockingIOError:
             if attempt == 2:
@@ -378,10 +363,11 @@ def _release_activation_lock(lock: _ActivationLock) -> None:
 def _acquire_profile_lock(
     *,
     primary: Path,
-    fallback: Path,
-    label: str,
+    kind: str,
+    home: Optional[Path],
     shared: bool = False,
 ) -> _ActivationLock:
+    fallback = _fallback_profile_lock_path(kind, home)
     paths = [primary] if primary == fallback else [primary, fallback]
     last_error: Optional[OSError] = None
     handles: list[TextIOWrapper] = []
@@ -400,7 +386,7 @@ def _acquire_profile_lock(
             handle.close()
             _release_activation_lock(_ActivationLock(handles))
             raise DrainControlBusyError(
-                f"gateway {label} lock is already held: {path}"
+                f"gateway {kind} lock is already held: {path}"
             ) from exc
         except OSError as exc:
             handle.close()
@@ -417,7 +403,7 @@ def _acquire_profile_lock(
         _release_activation_lock(_ActivationLock(handles))
 
     raise DrainControlUnavailableError(
-        f"cannot open gateway {label} lock: {paths[-1]}"
+        f"cannot open gateway {kind} lock: {paths[-1]}"
     ) from last_error
 
 
@@ -426,8 +412,8 @@ def _acquire_activation_lock(
 ) -> _ActivationLock:
     return _acquire_profile_lock(
         primary=activation_lock_path(home),
-        fallback=_fallback_activation_lock_path(home),
-        label="activation",
+        kind="activation",
+        home=home,
         shared=shared,
     )
 
@@ -437,8 +423,8 @@ def _acquire_drain_owner_lock(
 ) -> _ActivationLock:
     return _acquire_profile_lock(
         primary=drain_owner_lock_path(home),
-        fallback=_fallback_drain_owner_lock_path(home),
-        label="drain-owner",
+        kind="drain-owner",
+        home=home,
         shared=shared,
     )
 
@@ -450,7 +436,7 @@ def _activation_probe_guard(home: Optional[Path] = None):
         yield
         return
 
-    path = _fallback_activation_lock_path(home).with_suffix(".probe.lock")
+    path = _fallback_profile_lock_path("activation", home).with_suffix(".probe.lock")
     with path.open("a+b") as handle:  # pragma: no cover - Windows only
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
@@ -465,38 +451,32 @@ def _activation_probe_guard(home: Optional[Path] = None):
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def activation_lock_held(*, home: Optional[Path] = None) -> bool:
-    """Return whether the activation-serialization lock is held exclusively."""
+def _profile_lock_held(
+    acquire: Callable[..., _ActivationLock], kind: str, home: Optional[Path]
+) -> bool:
+    """Probe one profile lock: shared on POSIX, so concurrent probes never report an owner."""
     try:
         with _activation_probe_guard(home):
-            handle = _acquire_activation_lock(home, shared=fcntl is not None)
-            _release_activation_lock(handle)
+            _release_activation_lock(acquire(home, shared=fcntl is not None))
             return False
     except DrainControlBusyError:
         return True
     except DrainControlUnavailableError as exc:
-        _log.error("drain-control: cannot inspect activation lock: %s", exc)
+        _log.error("drain-control: cannot inspect %s lock: %s", kind, exc)
         return False
     except OSError as exc:
-        _log.error("drain-control: cannot inspect activation lock: %s", exc)
+        _log.error("drain-control: cannot inspect %s lock: %s", kind, exc)
         return True
+
+
+def activation_lock_held(*, home: Optional[Path] = None) -> bool:
+    """Return whether the activation-serialization lock is held exclusively."""
+    return _profile_lock_held(_acquire_activation_lock, "activation", home)
 
 
 def drain_owner_lock_held(*, home: Optional[Path] = None) -> bool:
     """Return whether a real drain owner holds its dedicated signal lock."""
-    try:
-        with _activation_probe_guard(home):
-            handle = _acquire_drain_owner_lock(home, shared=fcntl is not None)
-            _release_activation_lock(handle)
-            return False
-    except DrainControlBusyError:
-        return True
-    except DrainControlUnavailableError as exc:
-        _log.error("drain-control: cannot inspect drain-owner lock: %s", exc)
-        return False
-    except OSError as exc:
-        _log.error("drain-control: cannot inspect drain-owner lock: %s", exc)
-        return True
+    return _profile_lock_held(_acquire_drain_owner_lock, "drain-owner", home)
 
 
 def _drain_payload(
@@ -774,12 +754,7 @@ def drain_requested(*, home: Optional[Path] = None) -> bool:
     """
     if drain_owner_lock_held(home=home):
         return True
-    body = read_drain_request(home=home)
-    if body is None:
-        return False
-    if _marker_is_stale(body):
-        return False
-    return True
+    return _active_drain_body(home) is not None
 
 
 @contextmanager
@@ -803,8 +778,7 @@ def cron_admission(*, home: Optional[Path] = None):
         return
 
     try:
-        body = read_drain_request(home=home)
-        yield body is None or _marker_is_stale(body)
+        yield _active_drain_body(home) is None
     finally:
         _release_activation_lock(lock)
 

@@ -14,9 +14,9 @@ record and removed stale path claims. The plugin catalog matches upstream.
 - Kimi Coding handles its own 403 classification through the provider hook. The
   shared error classifier is unchanged from upstream. Telegram owns ephemeral
   private-chat cron topic selection and naming; explicit topics take priority.
-- Kanban admission policy, profiles and routing contracts now live with Kanban.
-  The reference dispatcher is test-only. Live worker launch and rollback remain
-  mandatory host operations, not optional plugin callbacks.
+- The experimental Kanban launch protocol and reference dispatcher were never
+  activated. Their last complete snapshot is `7e9ff6d744`. The live dispatcher
+  owns worker launch, claim rollback, PID fencing and required policy skills.
 - Turn evidence spans plugin lifetimes. Its host bookkeeping and the verified
   Feishu install overlay stay outside optional plugins. Keep the external Honcho
   overlay and Langfuse fixture pinned. The browser-harness wheel still supplies
