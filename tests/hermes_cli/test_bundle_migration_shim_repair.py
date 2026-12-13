@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 from pathlib import Path
@@ -381,18 +380,10 @@ def test_custom_wrapper_mentioning_managed_command_survives_inspection_and_repai
 def test_windows_forwarder_and_legacy_cmd_are_repaired(env, monkeypatch):
     tmp_path, _, home = env
     managed = home / "hermes-agent"
-    bin_dir = home / "bin"
-    bin_dir.mkdir()
-    # Current installs mint native launchers only. Reproduce the old .cmd format on disk.
-    payload = base64.b64encode(f"sys.path.insert(0, {str(managed)!r})".encode()).decode()
-    cmd = bin_dir / "hermes.cmd"
-    python = tmp_path / "Python Tools" / "python.exe"
-    cmd.write_bytes((
-        f"@echo off\r\n\"{python}\" -I -c \"import base64; exec(base64.b64decode('{payload}'))\" %*\r\n"
-    ).encode())
-    ps1 = bin_dir / "hermes.ps1"
+    cmd = _win_cmd(home, "hermes.cmd", managed)
+    ps1 = cmd.with_suffix(".ps1")
     ps1.write_text(f"& '{managed}/venv/Scripts/hermes.exe' @args\nexit $LASTEXITCODE\n", encoding="utf-8-sig")
-    # Discovery can decode the embedded checkout even in a commented-out .cmd.
+    # Discovery can find the checkout path even in a commented-out .cmd.
     original = cmd.read_bytes()
     cmd.write_bytes(original.replace(b'"', b'rem "', 1) + b'"C:\\other\\hermes.exe" %*\r\n')
     assert _inspect(tmp_path, home, monkeypatch, "win32")["repairable_shims"] == [str(ps1)]
