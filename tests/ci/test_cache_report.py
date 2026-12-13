@@ -36,3 +36,33 @@ Cache restored from key: unknown
         ("failed", None, "unknown", None),
         ("exact", None, "not-attempted", None),
     ]
+
+
+def test_restore_key_marker_is_not_a_key_substring() -> None:
+    log = """##[group]Run actions/cache@fixture
+##[endgroup]
+Cache hit for: linux-restore-key-primary
+Cache restored from key: linux-restore-key-primary
+##[group]Run actions/cache@fixture
+  key: linux-restore-key-primary
+##[endgroup]
+Cache hit for: linux-restore-key-primary
+Cache restored from key: linux-restore-key-primary
+##[group]Run actions/cache@fixture
+  key: linux-primary
+  restore-keys: linux-restore-key
+##[endgroup]
+Cache hit for restore-key: linux-restore-key
+Cache restored from key: linux-restore-key
+##[group]Run actions/cache@fixture
+##[endgroup]
+Cache hit for restore-key: linux-restore-key
+Cache restored from key: linux-restore-key
+"""
+    entries = parse_cache_log(log)
+    assert [(e["restore_status"], e["requested_key"], e["matched_key"]) for e in entries] == [
+        ("exact", "linux-restore-key-primary", "linux-restore-key-primary"),
+        ("exact", "linux-restore-key-primary", "linux-restore-key-primary"),
+        ("fallback", "linux-primary", "linux-restore-key"),
+        ("fallback", None, "linux-restore-key"),
+    ]
