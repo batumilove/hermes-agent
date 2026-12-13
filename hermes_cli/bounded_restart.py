@@ -38,6 +38,8 @@ from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any, Mapping, Protocol
 
+from hermes_cli._subprocess_compat import process_start_time_stdlib
+
 SCHEMA = "hermes-bounded-handoff-force-restart/v1"
 RESULT_SCHEMA = "hermes-bounded-handoff-force-restart-result/v1"
 HANDOFF_DEADLINE_SECONDS = 180
@@ -937,16 +939,6 @@ class SystemdOperations:
             raise ControllerBlocked("bounded restart v1 supports only user systemd units")
         return ["systemctl", "--user"]
 
-    @staticmethod
-    def _proc_start_ticks(pid: int) -> str:
-        if pid <= 0:
-            return ""
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8-sig")
-            return stat.rsplit(")", 1)[1].split()[19]
-        except (OSError, IndexError):
-            return ""
-
     def source_identity(self, manifest: Manifest) -> SourceIdentity:
         repo = manifest.repo
         def git(*args: str) -> str:
@@ -1019,10 +1011,11 @@ class SystemdOperations:
         except ValueError:
             pid = 0
             n_restarts = -1
+        ticks = process_start_time_stdlib(pid) if pid > 0 else None
         return ServiceIdentity(
             pid=pid,
             invocation_id=values.get("InvocationID", ""),
-            proc_start_ticks=self._proc_start_ticks(pid),
+            proc_start_ticks="" if ticks is None else str(ticks),
             active_state=values.get("ActiveState", ""),
             sub_state=values.get("SubState", ""),
             control_group=values.get("ControlGroup", ""),

@@ -263,7 +263,10 @@ _ALREADY_RUNNING_ERROR = (
 
 
 def _claim_for_manual_run(job_id: str, log_label: str, *, trigger_origin: str = "manual"):
-    """Publish a claimed attempt and in-flight owner before releasing drain admission."""
+    """At-most-once claim shared by the sync and background run paths: ``(claimed_job, None)`` or
+    ``(None, error_dict)`` in the ``_execute_job_now`` shape. A lost claim is labelled precisely —
+    claim_job_for_fire also returns False for paused/disabled/missing jobs, not just in-flight ones.
+    Publishes the claimed attempt and its in-flight owner before releasing drain admission."""
     owner, future = object(), Future()
     future.set_running_or_notify_cancel()
     home = get_hermes_home()
