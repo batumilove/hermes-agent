@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import sys
 
-_FIXTURE_PATH = "tests/hermes_cli/test_post_update_expose_cli.py"
+_FIXTURE_PATH = "tests/hermes_cli/fixtures/legacy_cmd.py"
 # This string is written into a temporary .cmd file for ownership inspection;
 # the fixture never executes it. Keep every other line in the security scan.
 _FIXTURE_LINE = (
-    '+            code = f"import base64; exec('
+    '+    code = f"import base64; exec('
     "base64.b64decode('{encoded}'))\""
 )
 

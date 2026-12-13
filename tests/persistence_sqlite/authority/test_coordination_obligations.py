@@ -170,6 +170,20 @@ def test_a_read_on_a_store_without_the_table_creates_it_outside_any_write_then_r
     assert "delivery_obligations" in dump(store_for(scope_a), TABLES)
 
 
+def test_pending_obligation_sessions_probe_creates_no_table_and_keeps_handle_wait(backend, scope_a, monkeypatch):
+    seed_rows(store_for(scope_a), [], table=False)
+    store = backend.open(scope_a)
+    store.holder()
+    coord = store.coordination
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        conn.execute("DROP TABLE IF EXISTS delivery_obligations")
+    conn.close()
+    writes, reads = _record_patience(monkeypatch)
+    assert coord.list_pending_obligation_sessions() == frozenset()
+    assert (writes, reads) == ([], [])
+    assert "delivery_obligations" not in dump(store_for(scope_a), TABLES)
+
+
 def test_the_table_step_runs_once_per_writer_connection_outside_any_transaction(backend, scope_a, monkeypatch):
     """As main's gateway/delivery_ledger.py ran ``_initialize_schema`` on connect, before any transaction."""
     seed_rows(store_for(scope_a), [], table=False)
@@ -350,7 +364,8 @@ def test_failed_record_does_not_claim_an_uncertain_final_was_saved(monkeypatch):
     adapter = SimpleNamespace(typed_command_prefix="/")
     event = SimpleNamespace(text="hello", source=SimpleNamespace(platform="slack", chat_id="1"))
     adapter._final_delivery_adapter = lambda source: adapter
-    adapter._record_delivery_obligation = lambda *args: record_final_obligation(adapter, *args)
+    adapter._final_delivery_metadata = lambda source, metadata: metadata
+    adapter._record_delivery_obligation = lambda *args, **kwargs: record_final_obligation(adapter, *args, **kwargs)
     monkeypatch.setattr(dl, "ledger_enabled", lambda: True)
     def fail_record(**kwargs):
         raise RuntimeError("store unavailable")

@@ -23,7 +23,7 @@ LANES = (
 
 
 def _api() -> Any:
-    return importlib.import_module("hermes_cli.kanban_route_contract")
+    return importlib.import_module("plugins.kanban.route_contract")
 
 
 def _contract(**overrides: object) -> dict[str, object]:

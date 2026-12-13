@@ -14,17 +14,17 @@ description: "在标准 Linux、macOS 或 WSL2 上安装此分支（x86_64 / ARM
 
 ### 一行安装命令（Linux / macOS / WSL2） [#linux--macos--wsl2]
 
-基于 Git 的安装方式，跟踪此分支的 `batumi/live`：
+基于 Git 的安装方式，跟踪此分支的 `main`：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
 ```
 
 ### 支持的平台与安装目录
 
 此分支仅支持标准 Linux 和 macOS，架构为 x86_64 或 ARM64；WSL2 内的 Linux 也受支持。
 不支持原生 Windows 或 Android/Termux。请勿使用上游的 PowerShell、MSIX、Microsoft Store 或 Termux 安装路线。
-完整政策见[平台支持（英文）](https://github.com/batumilove/hermes-agent/blob/batumi/live/apps/docs/content/en/getting-started/platform-support.md)。
+完整政策见[平台支持（英文）](https://github.com/batumilove/hermes-agent/blob/main/apps/docs/content/en/getting-started/platform-support.md)。
 
 macOS 使用此分支构建的 DMG/ZIP 软件包。`Hermes-Setup.dmg` 引导安装器仅支持 Apple Silicon；
 Intel Mac 使用源码安装器或 `darwin-x64` 软件包。Linux 桌面从源码安装后运行 `hermes desktop`。

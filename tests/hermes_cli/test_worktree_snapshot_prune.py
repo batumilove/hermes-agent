@@ -404,7 +404,7 @@ def test_archive_dirty_false_keeps_the_classic_never_delete_dirty_pruner(repo):
 def test_cron_sweep_visits_only_the_active_profiles_registered_repos(repo, tmp_path, monkeypatch):
     """I7: a worktree made under profile A registers its repo for A's sweep only, and a
     registered repo that was deleted drops out."""
-    import cron.scheduler_worktree as sched
+    import cron.scheduler as sched
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     home_a, home_b = tmp_path / "home-a", tmp_path / "home-b"

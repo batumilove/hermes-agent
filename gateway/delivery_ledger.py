@@ -36,6 +36,9 @@ _HOT_PATH_SQLITE_TIMEOUT_SECONDS = 0.1
 # ``gateway.delivery_ledger`` and these only matter in the rare recovery path).
 MAX_ATTEMPTS = 3
 STALE_AFTER_SECONDS = 24 * 60 * 60
+# A scheduled delivery's row is keyed by its destination under this namespace (``cron:<platform>:<chat>``),
+# and its producer hands the ledger the route a cold replay must re-read whole.
+_SCHEDULED_SESSION_PREFIX = "cron:"
 
 # Visible prefixes for redeliveries that might duplicate an already-received message (crash mid-send /
 # post-rejection retry) — honest at-least-once. Runtime recovery uses a distinct marker: no restart
@@ -56,7 +59,7 @@ FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit 
 # used to strand the reply in ``failed`` until the next restart), but only after a backoff that grows
 # with the attempts already spent, so a platform-side outage is not hammered by the redelivery timer.
 # A whole-chat death (blocked bot, deleted group, deactivated user) is never retried: the target is gone.
-_RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded"})
+_RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded", "relay routing metadata unavailable"})
 # One tier per in-process retry; the last budgeted attempt is left to the boot sweep (retry_not_before).
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0)
 assert len(_RETRY_BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
@@ -251,7 +254,7 @@ def compute_obligation_id(session_key: str, message_ref: str, content: str) -> s
 
 def record_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
-                      routing_metadata: Optional[dict[str, Any]] = None) -> None:
+                      routing_metadata: Optional[dict] = None) -> None:
     """Record a final response as owed to the platform (state='pending'); the store prunes old rows
     in the same write."""
     from agent.redact import redact_sensitive_text
@@ -261,7 +264,8 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
         store.coordination.record_delivery_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
             thread_id=thread_id, content=content, adapter_profile=adapter_profile,
-            owner=OwnerStamp(pid=pid, started_at=started), routing_metadata=routing_metadata, patience_s=patience)
+            owner=OwnerStamp(pid=pid, started_at=started),
+            routing_metadata=_routing_snapshot(session_key, routing_metadata), patience_s=patience)
 
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
@@ -321,6 +325,17 @@ def release_runtime_claim(obligation_id: str, error: str = "", *, db_path=None) 
             obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
+def _routing_snapshot(session_key: str, metadata: Optional[dict]) -> dict[str, Any]:
+    """Persist only the routing discriminators, never arbitrary outbound metadata (reply anchors,
+    files, credentials). A scheduled delivery's route is the explicit address its producer built
+    for a cold replay, so that one is kept whole."""
+    metadata = metadata or {}
+    if session_key.startswith(_SCHEDULED_SESSION_PREFIX):
+        return dict(metadata)
+    return {key: value for key in ("scope_id", "user_id", "profile")
+            if isinstance(value := metadata.get(key), str) and value.strip()}
+
+
 def _claimed_dict(row: ClaimedObligation, *, db_path=None) -> dict[str, Any]:
     """Claimed-row dict handed back for redelivery. A marked row names its own cause: a flood row gets
     FLOOD_MARKER, a runtime reconnect replay RECONNECTED_MARKER, and a boot-recovered crash keeps the
@@ -377,7 +392,8 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
 
 
 def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
-                             profile: Optional[str] = None, db_path=None) -> list[dict[str, Any]]:
+                             profile: Optional[str] = None, db_path=None,
+                             relay_reconnected: bool = False) -> list[dict[str, Any]]:
     """Claim this process's failed rows that are due for another send, for one adapter.
 
     ``profile`` scopes multiplexed gateways to the bot identity that owned the failed send (``None`` =
@@ -395,13 +411,39 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
     with _DB_LOCK, _store(db_path=db_path) as store:
         # Deadlines are computed between the candidate read and the claim, which takes a row only while
         # it is as the read saw it; a row with no deadline is left alone.
-        due = [RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at, last_error=row.last_error,
-                        attempts=row.attempts, not_before=not_before)
-               for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner)
-               if (not_before := _receipt_retry_deadline(row)) is not None]
+        due = []
+        for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner):
+            if relay_reconnected and row.last_error == "relay transport not connected":
+                # The handshake is the recovery signal for a send refused before writing a frame.
+                not_before = now
+            else:
+                not_before = _receipt_retry_deadline(row)
+            if not_before is not None:
+                due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
+                                    last_error=row.last_error, attempts=row.attempts, not_before=not_before))
         claimed = store.coordination.sweep_failed_obligations_for_runtime(
             platform, now=now, profile=profile, owner=owner, due=due, include_recovery_context=True)
     return [_claimed_dict(row, db_path=db_path) for row in claimed]
+
+
+def pending_resume_sessions() -> set[str]:
+    """Sessions whose turn already has a saved reply that is not delivered yet.
+
+    Auto-resume must leave these alone: resuming would generate a second answer while recovery
+    still owes the first. Covers in-flight claims and flood waits as well as failed rows.
+    Read-only and non-blocking, for the synchronous resume pass: it never creates the database
+    and never waits on a writer. A failure is uncertainty, so callers defer the resume.
+    It reads on its own connection and does not take ``_DB_LOCK``: that lock only serializes this
+    process's writes, and an unrelated reply being recorded on another thread must not cancel the
+    whole resume pass.
+    """
+    from persistence_assembly import open_persistence_reader, store_exists
+
+    scope = _scope()
+    if not store_exists(scope):
+        return set()
+    with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
+        return set(reader.coordination.list_pending_obligation_sessions())
 
 
 def pending_retries(now: Optional[float] = None, *, db_path=None) -> list[dict[str, Any]]:

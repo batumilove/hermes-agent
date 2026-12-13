@@ -1,3 +1,40 @@
+# Upstream reconciliation candidate, 2026-12-13
+
+This candidate combines fork `main` at `463bbd8f2156` (including #569) with
+official `7927b03e7f8790966cdc82a7cc921fbb63342622`, 2,264 commits beyond
+`a484ba0bd9e7`. The immutable source records the official parent. The linear
+review import carries the same tree and a version-2 receipt in a separate
+commit. Keep the source ref reachable after the review lands.
+
+## Fork boundaries
+
+The audit reduced 144 patch records to 143 by retiring the obsolete Browserslist
+record and removed stale path claims. The plugin catalog matches upstream.
+
+- Kimi Coding handles its own 403 classification through the provider hook. The
+  shared error classifier is unchanged from upstream. Telegram owns ephemeral
+  private-chat cron topic selection and naming; explicit topics take priority.
+- Kanban admission policy, profiles and routing contracts now live with Kanban.
+  The reference dispatcher is test-only. Live worker launch and rollback remain
+  mandatory host operations, not optional plugin callbacks.
+- Turn evidence spans plugin lifetimes. Its host bookkeeping and the verified
+  Feishu install overlay stay outside optional plugins. Keep the external Honcho
+  overlay and Langfuse fixture pinned. The browser-harness wheel still supplies
+  corrected package metadata that a resolver override alone does not change.
+- Use upstream replay and compression APIs while preserving scoped delivery
+  records, restart persistence and stale-route rejection. Keep fork CI on standard
+  Linux and macOS runners; upstream-only jobs remain repository-gated.
+
+## Local validation
+
+All 25 `scripts/check` checks passed against `7927b03e7f87`. The fork contract
+run passed 2,257 tests with 69 skips. Follow-up suites covered the final provider,
+Kanban, Telegram and workflow changes. The final upstream refresh passed 730
+Python tests (56 skipped) and 416 desktop tests, including plugin auto-update,
+session routing and live voice coverage. Boundary lint, the Python lock check,
+frozen pnpm install, Linux Nix dependency checks and prompt fixtures passed.
+These checks do not replace import provenance verification or hosted CI.
+
 # Official upstream reconciliation, 2026-12-10
 
 This batch advances the accepted upstream base from `c55af2c93b9d` to
@@ -125,7 +162,7 @@ and preserves both histories. The review branch imports that exact source tree
 as one commit whose parent is the current live head, followed by a metadata-only
 provenance commit.
 
-The `batumi/live` GitHub ruleset `19142865` requires both GitHub Actions'
+The `main` GitHub ruleset `19142865` requires both GitHub Actions'
 `All required checks pass` (`integration_id: 15368`) and `Sandchest`
 (`integration_id: 5643482`) as of 2026-12-08. Pull requests must be up to date
 with the base branch and have resolved review threads. The ruleset requires
@@ -175,7 +212,7 @@ write permissions, alongside the existing `UPSTREAM_SYNC_DEPLOY_KEY`. The plan
 fails before publication if the PR token is missing. PR creation with
 `GITHUB_TOKEN` can suppress workflow execution or require additional approval,
 depending on GitHub's repository policy. The CI push trigger covers only
-`main` and `batumi/live`; a separate PR credential allows required checks to
+`main`; a separate PR credential allows required checks to
 start through the normal pull-request authorization path. This declares the
 requirement and does not configure a live secret. The controller does not pass its credential
 into incoming CI.
@@ -535,11 +572,11 @@ Python lanes passed. The final successor requires the complete CI graph,
 including native Windows acceptance for the split portfolios. Production
 rollout remains a separate release action.
 
-After review and required CI, land the linear review branch into `batumi/live`
+After review and required CI, land the linear review branch into `main`
 using either permitted squash or rebase method. Retain its immutable source
 branch so later imports can verify their provenance. Source installs then use
-`hermes update --branch batumi/live`; this
-fork's default source channel also resolves to `batumi/live`. Container installs
+`hermes update --branch main`; this
+fork's default source channel also resolves to `main`. Container installs
 pull and recreate from the tested immutable image digest with the existing data
 mount. Use the separate staging/soak and production promotion workflow for rollout.
 
@@ -665,52 +702,51 @@ scan and validate each changed pin under the ordinary admission gate. A later
 mixed code/catalog PR cannot reuse an old receipt: its head must still be the
 exact initial import and its upstream base must advance.
 
-### Promoting accepted canonical source to main
+### Reviewing changes on main
 
-The fork's main alignment is not a new upstream import. For a pull request targeting
-`main` in `batumilove/hermes-agent` and for the push that lands it, the blob-size,
-lint and supply-chain workflows fetch `batumi/live` independently from the fixed fork
-repository. The canonical promotion proof requires that commit to be an ancestor and
-the complete candidate tree to equal its tree. Official ancestry, immutable import
-proof and exact official catalog equality remain mandatory. Any extra source change,
-catalog drift or unrelated same-tree commit refuses promotion. Other repositories and
-target branches retain the strict initial-import checks; PR labels and receipt fields
-cannot select this path.
+`main` is the protected default branch. Open fork changes and upstream sync PRs
+directly against it. The initial import must match its immutable source exactly,
+including the official catalog. Later changes use the target branch comparison
+after verifying the accepted import in its history. Keep follow-up changes in
+separate PRs. No branch alignment or promotion exception is needed.
 
-The workflows read the proof decision from a `PROMOTE` step environment value that is
-true only for a push to `main` or a pull request targeting it. `GITHUB_BASE_REF` is
-empty outside pull requests, so a condition keyed on it alone left every alignment's
-push run failing with "initial import head differs from import_tree" (main runs
-`41578794288` and `48117195526`) although the identical tree had passed its pull
-request. A stable release run is a `workflow_dispatch`: it never claims a promotion
-and keeps the ordinary comparison, and the stable-release threading guard requires
-that gate on any read of the triggering ref.
-`tests/scripts/test_canonical_promotion_push.py` replays the blob-size step for each
-of those events.
+For an existing source install on the retired `batumi/live` branch, preserve
+local changes and run `hermes update --branch main` once from a clean checkout.
+The VM uses its explicit deploy branch below.
 
 ### Deploying accepted runtime fixes to the Hermes VM
 
 `hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
-That branch is curated: every runtime fix accepted on `batumi/live` is mirrored onto
-it by cherry-pick, it additionally carries VM-only hot-fixes, and `upstream/main` is
-deliberately not merged into it. Documentation, CI and ownership-only commits are not
-mirrored.
+The curated branch carries accepted `main` runtime changes and VM-specific fixes.
+It takes individual runtime backports and separately reviewed bulk ports. Keep the deploy
+history linear and retain the immutable source for each bulk import. Standalone docs, CI
+and ownership-only changes stay on the development branches.
 
-1. Find what is missing. For each commit in
-   `origin/deploy/hermes-vm-20261106..origin/batumi/live` that touches runtime code,
-   check that its added lines are present on the deploy tip.
-2. Mirror it. Cut a branch from `origin/deploy/hermes-vm-20261106`, `git cherry-pick -x`
-   the live commit, and keep every file blob-identical to live except
-   `.github/batumi-patches.yaml`, where the ownership record auto-merges. Open a pull
-   request against `deploy/hermes-vm-20261106`, run the touched tests and
-   `python scripts/check`, and merge.
+1. Compare current runtime files on `origin/main` and `origin/deploy/hermes-vm-20261106`.
+   Check deployment provenance, retained VM changes and subsequent fixes before
+   backporting. Historical added lines can disappear during a later refactor.
+2. Prepare a deploy PR in an isolated checkout. Use `git cherry-pick -x` for an individual
+   fix and preserve its source contents where they apply. For a bulk import, start from the
+   accepted `main` tree and reconcile the VM-only changes against the current deploy tip. Keep
+   an ownership record for each retained difference, rehearse restoring the VM's local edits,
+   and verify the review and simulated squash trees against the version-2 provenance receipt.
+   Keep the immutable source branch reachable and run the affected tests and `python scripts/check`.
+   For the Olympus bulk port and the deploy-only release pin, see [#562](https://github.com/batumilove/hermes-agent/pull/562)
+   and [#563](https://github.com/batumilove/hermes-agent/pull/563).
 3. Update the VM. From the runtime checkout run
    `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
-   refused on this checkout. The updater drains in-flight turns (up to 705 seconds,
-   then a forced restart), auto-stashes and restores local edits, and restarts the
-   gateway, plus the dashboard when the frontend changed.
-4. Verify. The update receipt under `~/.hermes/logs/update_receipts/` is `success`,
-   `hermes lifecycle-lease inspect` reports `status: absent`, `hermes-gateway.service`
-   is active with no unexpected restarts, `.restart_pending.json` is cleared, and
-   `git rev-parse HEAD` equals the deploy tip.
-5. Align `main` with `batumi/live` whenever live moved, as described above.
+   refused on this checkout. Record the four local Kanban files before the update, including
+   the two untracked modules. The updater drains in-flight turns, auto-stashes and restores
+   local edits, and restarts the gateway and any affected dashboard.
+4. Verify the checkout and the running gateway report the deploy SHA. Confirm a `success`
+   update receipt under `~/.hermes/logs/update_receipts/`, an absent lifecycle lease, a cleared
+   `.restart_pending.json`, and dashboard health. Compare the restored Kanban contents against
+   the expected files from the rehearsal. Review the journal for unexpected restarts even when
+   the replacement process is active.
+5. Check the release and plugin environment. `hermes --version` should report the intended
+   release as well as the deploy commit. For an imported release, the resolver needs the
+   pinned annotated tag, its release commit, and the immutable import proof available locally.
+   Verify dependency preparation in the selected PM environment. For tool drift, inspect the
+   gateway service's `HERMES_RUNTIME_DIR` and its checkout's `pm/lock.json` before running a
+   named `hermes pm install` in the owning store. The dashboard checkout uses a different pin
+   in the shared tool store.

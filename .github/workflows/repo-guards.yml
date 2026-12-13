@@ -160,22 +160,12 @@ jobs:
       # upstream import (.github/upstream-base); subsequent PRs retain the target-branch gate.
       - name: Judge fork additions against the accepted import or base branch tip
         if: ${{ !cancelled() }}
-        env:
-          # A canonical promotion is proven for its pull request and for the push that lands it
-          # on main. A stable run is a workflow_dispatch, so push-only steps skip.
-          PROMOTE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           git fetch --no-tags https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
           accepted=$(tr -d '[:space:]' < .github/upstream-base)
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
-          set --
-          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] && [ "${PROMOTE:-}" = "true" ]; then
-            git fetch --filter=blob:none --no-tags https://github.com/batumilove/hermes-agent.git \
-              refs/heads/batumi/live:refs/remotes/accepted-canonical/live
-            set -- --canonical-tip refs/remotes/accepted-canonical/live
-          fi
-          BASE=$(python3 -m scripts.fork_check_base --comparison HEAD^1 --official-tip refs/remotes/upstream/main "$@")
+          BASE=$(python3 -m scripts.fork_check_base --comparison HEAD^1 --official-tip refs/remotes/upstream/main)
           python3 scripts/ci/check_blob_size.py --base "$BASE"
 
       # tools/lazy_deps.py is an old-updater stub that only raises or stops for relaunch
@@ -361,9 +351,6 @@ jobs:
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.scan }}
         env:
           GH_TOKEN: ${{ github.token }}
-          # A canonical promotion is proven for its pull request and for the push that lands it
-          # on main. A stable run is a workflow_dispatch, so push-only steps skip.
-          PROMOTE: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main') }}
         run: |
           set -euo pipefail
           BASE="${{ github.event.pull_request.base.sha }}"
@@ -374,13 +361,7 @@ jobs:
           accepted=$(tr -d '[:space:]' < .github/upstream-base)
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
-          set --
-          if [ "${GITHUB_REPOSITORY:-}" = "batumilove/hermes-agent" ] && [ "${PROMOTE:-}" = "true" ]; then
-            git fetch --filter=blob:none --no-tags https://github.com/batumilove/hermes-agent.git \
-              refs/heads/batumi/live:refs/remotes/accepted-canonical/live
-            set -- --canonical-tip refs/remotes/accepted-canonical/live
-          fi
-          SCAN_BASE=$(python3 -m scripts.fork_check_base --comparison "$BASE" --official-tip refs/remotes/upstream/main "$@")
+          SCAN_BASE=$(python3 -m scripts.fork_check_base --comparison "$BASE" --official-tip refs/remotes/upstream/main)
 
           # Added lines only, excluding lockfiles. An import's exact upstream tree may not be an
           # ancestor after squash/rebase, so compare its trees directly; ordinary PRs keep the
@@ -390,6 +371,7 @@ jobs:
           BASE="$BASE" HEAD="$HEAD" SCAN_BASE="$SCAN_BASE" python3 - <<'PY'
           import os
           import subprocess
+          from functools import partial
 
           from scripts.ci.reviewed_supply_chain_fixtures import filter_reviewed_fixture
           from scripts.ci import scan_supply_chain as scan
@@ -408,6 +390,7 @@ jobs:
           # Fail closed if the scan no longer takes its diff through this function.
           assert callable(scan.pr_diff)
           scan.pr_diff = fork_diff
+          scan.pr_renames = partial(scan.pr_renames, revisions=revisions)
           raise SystemExit(scan.main(["patterns"]))
           PY
 
@@ -476,14 +459,7 @@ jobs:
 
       - name: Lint shell scripts (shellcheck)
         if: ${{ !cancelled() && inputs.docker_meta }}
-        uses: ludeeus/action-shellcheck@00cae500b08a931fb5698e11e79bfbd38e612a38 # v2.0.0
-        env:
-          # Severity = error: SC1091 (can't follow sourced script) is info-
-          # level and would otherwise fail when the venv activate script
-          # doesn't exist at lint time.
-          SHELLCHECK_OPTS: --severity=error
-        with:
-          scandir: ./docker
+        run: scripts/ci/lint_docker.sh shellcheck
 
       # ── Always: icon assets freshness (needs a Hermes runtime interpreter) ────────────────
 

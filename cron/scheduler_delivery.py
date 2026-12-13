@@ -18,6 +18,7 @@ from typing import Any, List, Optional
 
 from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
 from gateway.outbound.targets import unknown_platform_error
+from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
 
 
@@ -1266,22 +1267,15 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         # key bypasses that check and lets the adapter route via a plain message_thread_id. See #52060.
         route_thread_id = str(thread_id) if thread_id is not None else None
         route_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
-        route_is_named_private_topic = (
-            t.platform == Platform.TELEGRAM and route_thread_id is not None
-            and looks_like_telegram_private_chat_id(str(t.chat_id))
-            and not _looks_like_int(route_thread_id)
-        )
-        if t.fresh_telegram_topic_assigned and route_is_named_private_topic:
+        if t.fresh_telegram_topic_assigned and _named_dm_topic(t) is not None:
             route_metadata["_telegram_ephemeral_dm_topic"] = True
-        if route_thread_id and not route_is_named_private_topic:
+        if route_thread_id and _named_dm_topic(t) is None:
             route_metadata["thread_id"] = route_thread_id
         media_metadata = {"notify": t.notify_delivery}
         if thread_id:
             media_metadata["thread_id"] = thread_id
 
-    # Relay egress discriminators (scope_id / user_id) from the persisted origin: the adapter's caches are cold
-    # after a restart. See cron/scheduler_delivery_origin.py.
-    _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)
+    _origin.stamp_origin_discriminators(t, route_metadata, media_metadata)  # relay caches are cold after a restart
     if t.platform == Platform.TELEGRAM and thread_id is not None:
         # Scheduled topic destinations are an address, never a best-effort hint.
         route_metadata["strict_topic"] = media_metadata["strict_topic"] = True
@@ -1513,6 +1507,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         enabled=t.mirror_this_target and not thread_seeded and not inchannel_seeded)
 
 
+@mask_session_context()
 def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
     delivery_errors: list, unverified_targets: list,
@@ -1547,12 +1542,9 @@ def _deliver_via_live_adapter(
                 unverified_targets=unverified_targets,
             )
 
-        # Send extracted media files as native attachments via the live adapter, using the same
-        # DM-topic-aware routing as the text send (#22773 — media previously used a bare thread_id and
-        # landed in the General lane for private DM topics). Skip on an in-flight confirmation timeout: the
-        # gateway loop is contended, so each media send would also block its 30s budget, and the text
-        # payload is already assumed delivered (#38922). Record the skipped attachments so the drop is
-        # visible rather than silently lost.
+        # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
+        # contended loop would also stall each media send for 30s (#38922): assume the text
+        # landed, skip attachments and record the loss.
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
@@ -1703,19 +1695,18 @@ def _prepare_target_delivery(
     )
 
     fresh_telegram_topic_assigned = False
-    adjusted_target = _maybe_assign_fresh_telegram_cron_thread(
-        job, target, user_cfg, can_create_named_dm_topic=live_adapter_ready,
-    )
-    if adjusted_target is not target:
-        target = adjusted_target
-        thread_id = target.get("thread_id")
-        fresh_telegram_topic_assigned = True
+    if live_adapter_ready and thread_id is None and platform == Platform.TELEGRAM:
+        topic_name = getattr(type(runtime_adapter), "cron_output_topic_name", None)
+        if topic_name is not None:
+            cron_config = user_cfg.get("cron") if isinstance(user_cfg, dict) else None
+            thread_id = topic_name(chat_id, job.get("id"), _cron_display_name(job), cron_config)
+            fresh_telegram_topic_assigned = thread_id is not None
 
     # Continuable surface (D1/D2/D6) from platform config ``extra``; default "thread".
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session
     # ``(platform, chat_id, None)``. Unsupported adapters fail SAFE to thread.
     in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel"
-    if platform == Platform.TELEGRAM and target.get("thread_id") is not None:
+    if platform == Platform.TELEGRAM and thread_id is not None:
         in_channel_surface = False  # An explicit scheduled topic must never become a flat send.
     if (
         in_channel_surface
@@ -1984,9 +1975,6 @@ from cron import scheduler_script as _script
 from cron.scheduler_delivery_policy import _redact_cron_payload, _cron_display_name, _cron_mirror_message
 from cron.scheduler_topics import (
     _resolve_cron_surface_mode,
-    _cron_new_telegram_thread_per_output_enabled,
-    _cron_output_topic_name,
-    _maybe_assign_fresh_telegram_cron_thread,
     _persist_cron_thread_binding,
 )
 from cron.scheduler_delivery_standalone import (

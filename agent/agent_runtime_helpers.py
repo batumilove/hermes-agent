@@ -19,11 +19,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
-from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, _flatten_content_text, coerce_tool_name
+from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
+from agent.fallback_observers import _reset_fallback_episode, notify_primary_restored
 from agent.agent_init_session import agent_interface
-from agent.prompt_builder import steer_user_row
+from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
@@ -403,6 +404,27 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
             else:
                 agent._last_flushed_db_idx = min(agent._last_flushed_db_idx, len(messages))
     return repairs
+
+
+def _flatten_content_text(content: Any) -> str:
+    """Flatten list/dict content (e.g. Anthropic-via-OpenRouter block lists) to text: a raw list
+    hitting ``re.sub`` raises TypeError and the loop retries forever. Thinking/reasoning blocks
+    are dropped outright; their text key varies per provider."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part if isinstance(part, str) else part.get("text")
+            for part in content
+            if isinstance(part, str) or (
+                isinstance(part, dict)
+                and str(part.get("type") or "").strip().lower() not in {"thinking", "reasoning", "redacted_thinking"}
+                and isinstance(part.get("text"), str) and part.get("text")
+            )
+        )
+    if isinstance(content, dict):
+        return str(content.get("text") or content.get("content") or "")
+    return str(content)
 
 
 # Order matters: closed pairs first (case-insensitive so mixed-case tags don't fall through to the
@@ -812,9 +834,9 @@ def drop_thinking_only_and_merge_users(
 
 
 def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base_url, matches_primary, load_primary_pool):
-    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool reports a
-    future reset; fails open on any error/None. Returns ``(blocked, prefetched_pool, prefetched)``
-    so the rebind step reuses the loaded pool (one auth.json read at most)."""
+    """Reset-aware gate: skip a guaranteed-to-fail restore while the primary pool's entries for the primary
+    endpoint (the ones the rebind step re-selects) report a future reset; fails open on any error/None. Returns
+    ``(blocked, prefetched_pool, prefetched)`` so the rebind step reuses the loaded pool (one auth.json read at most)."""
     prefetched_pool, prefetched = None, False
     try:
         pool = getattr(agent, "_credential_pool", None)
@@ -822,7 +844,7 @@ def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base
             prefetched_pool = pool = load_primary_pool()
             prefetched = True
         primary_model = str(rt.get("model") or "").strip()
-        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None)
+        next_at = getattr(pool, "next_available_at", lambda **_kwargs: None)(model=primary_model or None, endpoint_url=primary_runtime_base_url or None)
         if next_at is not None and next_at > time.time():
             if not getattr(agent, "_restore_wait_logged", False):
                 agent._restore_wait_logged = True
@@ -850,8 +872,8 @@ def _restore_runtime_capabilities(agent, rt: dict[str, Any]) -> None:
 def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched) -> None:
     """Rebind and re-select the primary credential pool after a fallback turn. A cross-provider
     fallback attaches its own pool, which would trip the provider-mismatch guard on the next
-    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after
-    rotation; re-select the pool's best entry, keeping the snapshot key when none is usable."""
+    401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
+    re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does)."""
     pool = getattr(agent, "_credential_pool", None)
     pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
     if pool is not None and pool_provider and not matches_primary(pool):
@@ -866,7 +888,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
             )
     agent._credential_pool_entry_id = None
     pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
@@ -887,7 +909,7 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool) -> bool:
+def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool, endpoint_url) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
     A Codex 429 benches the entry, and arms ``_rate_limited_until``, until a ``resets_at`` that can be
@@ -914,10 +936,10 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
         if pool is None:
             return False
         model = primary_model or None
-        benched_until = pool.next_available_at(model=model)
+        benched_until = pool.next_available_at(model=model, endpoint_url=endpoint_url)
         if benched_until is None or benched_until <= time.time():
             return False
-        return pool.lift_reopened_cooldowns(model=model)
+        return pool.lift_reopened_cooldowns(model=model, endpoint_url=endpoint_url)
     except Exception:
         logger.debug("Early quota-reopen check failed; keeping the cooldown", exc_info=True)
         return False
@@ -929,7 +951,6 @@ def restore_primary_runtime(agent) -> bool:
     if not agent._fallback_activated:
         # Reset the index even without activation: a failed _try_activate_fallback() can strand
         # _fallback_index past the chain end and silently block future fallbacks (#20465).
-        from agent.chat_completion_helpers import _reset_fallback_episode
         _reset_fallback_episode(agent)
         from agent.agent_runtime_credentials import _revert_credential_rotation
         _revert_credential_rotation(agent)
@@ -956,7 +977,7 @@ def restore_primary_runtime(agent) -> bool:
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
-    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool):
+    if _primary_quota_reopened_early(agent, primary_provider, primary_model, _matches_primary, _load_primary_pool, primary_runtime_base_url or None):
         agent._rate_limited_until = 0
     if getattr(agent, "_rate_limited_until", 0) > hermes_time.deadline_clock():
         return False  # primary still in rate-limit cooldown, stay on fallback
@@ -977,12 +998,7 @@ def restore_primary_runtime(agent) -> bool:
             agent, rt, primary_provider, primary_model, _matches_primary, _load_primary_pool, prefetched_pool, prefetched,
         )
         logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
-        from agent.chat_completion_helpers import _reset_fallback_episode, _emit_fallback_observer
-        _reset_fallback_episode(agent)
-        _emit_fallback_observer(
-            "on_primary_restored", provider=agent.provider, model=agent.model,
-            session_id=getattr(agent, "session_id", None) or "", platform=getattr(agent, "platform", None) or "",
-        )
+        notify_primary_restored(agent)
         agent._provider_fallback_active = False
         agent._provider_fallback_route = None
         if provider_fallback_active:
@@ -1550,8 +1566,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # double-retry inside it (#26293). auxiliary_client keeps its own retry policy.
     client_kwargs.setdefault("max_retries", 0)
     _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
-    # Preserve required Codex compatibility headers after user/provider overrides. Hermes-specific
-    # attribution stays disabled until a generic user-facing opt-in exists.
+    # Preserve compatibility headers after overrides without adding Hermes attribution.
     from agent.codex_headers import apply_required_codex_headers
     apply_required_codex_headers(
         client_kwargs, access_token=client_kwargs.get("api_key", ""),
@@ -1849,7 +1864,6 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
 
 def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
-    from agent.chat_completion_helpers import _reset_fallback_episode
     _reset_fallback_episode(agent)
     agent._provider_fallback_active = False
     agent._provider_fallback_route = agent._explicit_route_api_key = None
@@ -3130,7 +3144,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         # user message (which persists like any other user turn).
         _requeue_pending_steer(agent, steer_text)
         return
-    messages.append(steer_user_row(steer_text))
+    messages.append(spoken_steer_row(agent, steer_text))
     _ra().logger.info(
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),

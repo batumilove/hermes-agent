@@ -83,7 +83,7 @@ For a command-line only install without Hermes Desktop, run:
 
 #### Linux / macOS / WSL2
 ```bash
-curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
 ```
 
 Native Windows and Android/Termux are unsupported. On Windows, run the Linux
@@ -108,7 +108,7 @@ Browser Use CLI) is a regular Python dependency, so every install, the Desktop
 app included, already has it. Where PM has no Chromium build (musl Linux), Hermes uses a system `chromium` on `PATH` instead.
 Other optional tools use their feature-specific installation paths.
 
-The fork command above selects `batumi/live` and the `main` update channel.
+The fork command above selects `main` and the `main` update channel.
 Use the included `hermes update` command for subsequent source updates
 (see [Updating](./updating.md)). The installer also accepts `--channel stable`
 for installations following published releases.
@@ -234,7 +234,7 @@ configuration, and launcher must belong to that user.
 2. As the service user, run the regular installer:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/batumi/live/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch batumi/live --channel main
+   curl -fsSL https://raw.githubusercontent.com/batumilove/hermes-agent/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/batumilove/hermes-agent.git bash -s -- --branch main --channel main
    ```
 
 3. Add the actual launcher directory to the service user's shell environment:

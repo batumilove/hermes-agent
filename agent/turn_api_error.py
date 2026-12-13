@@ -280,7 +280,7 @@ def _rebuild_primary_once(agent: Any, api_error: Any, _retry: Any, retry_count: 
     _retry.primary_recovery_attempted = True
     # Fresh attempt cycle: re-open fallback state so a follow-on 429 can still activate fallback_providers.
     _retry.has_retried_429 = False
-    from agent.chat_completion_helpers import _reset_fallback_episode
+    from agent.fallback_observers import _reset_fallback_episode
     _reset_fallback_episode(agent)
     return True
 

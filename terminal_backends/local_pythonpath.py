@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from pm import environments
 
+from hermes_constants import profile_layout_root
 from terminal_backends.local_env_policy import _ACTIVE_VENV_MARKER_VARS
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -45,8 +46,8 @@ def _build_hermes_repo_root_aliases(
     # Profile re-home: with --profile the configured home is <root>/profiles/<name>
     # and the repo lives beside the profiles dir (as get_default_hermes_root() does).
     home_candidates = [configured_home]
-    if configured_home.parent.name == "profiles":
-        home_candidates.append(configured_home.parent.parent)
+    if (root := profile_layout_root(configured_home)) != configured_home:
+        home_candidates.append(root)
     for home in home_candidates:
         try:
             resolved_home = home.resolve()
