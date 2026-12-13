@@ -18,7 +18,6 @@ import os
 import re
 import stat
 import tempfile
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -392,33 +391,6 @@ class LifecycleLease:
         self.release()
 
 
-@contextmanager
-def _home_gate(home: Path, *, exclusive: bool):
-    """Exclude a read-only foreign restart while a local controller takes its file lock."""
-    try:
-        descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except OSError as exc:
-        raise LifecycleLeaseBlocked("cannot open lifecycle home") from exc
-    try:
-        try:
-            mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
-            fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
-        except OSError as exc:
-            raise LifecycleLeaseBlocked("lifecycle home is busy or unavailable") from exc
-        yield
-    finally:
-        os.close(descriptor)
-
-
-@contextmanager
-def guard_foreign_restart(home: Path):
-    """Hold the service home's admission gate without creating a root-owned file there."""
-    with _home_gate(home, exclusive=True):
-        if inspect_lifecycle_lease(home=home)["status"] != "absent":
-            raise LifecycleLeaseBlocked("foreign service home has lifecycle ownership")
-        yield
-
-
 def acquire_lifecycle_lease(
     *,
     home: Path,
@@ -455,9 +427,27 @@ def acquire_lifecycle_lease(
     canonical_home.mkdir(parents=True, exist_ok=True)
     lock_path = canonical_home / _LOCK_NAME
     metadata_path = canonical_home / _METADATA_NAME
-    with _home_gate(canonical_home, exclusive=False):
-        handle = _acquire_owner_lock(lock_path, metadata_path)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
     try:
+        descriptor = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        raise LifecycleLeaseBlocked("lifecycle lease lock path is unsafe") from exc
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise LifecycleLeaseBlocked("lifecycle lease lock path is not a regular file")
+    handle = os.fdopen(descriptor, "a+", encoding="utf-8")
+    try:
+        os.fchmod(handle.fileno(), 0o600)
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                raise LifecycleLeaseBlocked(
+                    f"lifecycle lease is busy: {_owner_summary(metadata_path)}"
+                ) from exc
+            raise
+
         if os.path.lexists(metadata_path):
             if metadata_path.is_symlink():
                 raise LifecycleLeaseBlocked(
@@ -491,16 +481,3 @@ def acquire_lifecycle_lease(
         logger.debug("acquire_lifecycle_lease boundary operation failed", exc_info=True)
         _unlock_and_close(handle)
         raise
-
-
-def _acquire_owner_lock(lock_path: Path, metadata_path: Path) -> TextIO:
-    handle = _open_lock(lock_path, create=True)
-    try:
-        os.fchmod(handle.fileno(), 0o600)
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as exc:
-        handle.close()
-        if exc.errno in {errno.EACCES, errno.EAGAIN}:
-            raise LifecycleLeaseBlocked(f"lifecycle lease is busy: {_owner_summary(metadata_path)}") from exc
-        raise
-    return handle

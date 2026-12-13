@@ -50,6 +50,36 @@ def _isolate_restart(monkeypatch, events):
     monkeypatch.setattr(gateway_cli, "get_systemd_linger_status", lambda: (True, "ok"))
 
 
+def test_foreign_unit_home_is_read_only_and_busy_lease_blocks_restart(tmp_path, monkeypatch):
+    from hermes_cli import gateway_service_owner, lifecycle_coordination
+    from hermes_cli.gateway_commands import _restart_lease_home
+
+    caller, service = tmp_path / "caller", tmp_path / "service"
+    service.mkdir()
+    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: service)
+    monkeypatch.setattr(gateway_cli, "supports_systemd_services", lambda: True)
+    monkeypatch.setattr(gateway_cli, "_hermes_home_from_systemd_unit_file", lambda system: str(service))
+    monkeypatch.setattr(gateway_service_owner, "note_system_unit_home", lambda home: None)
+    monkeypatch.setattr(gateway_service_owner, "foreign_service_home_account", lambda home: "other")
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: caller)
+    monkeypatch.setattr("gateway.lifecycle_lease.inspect_lifecycle_lease", lambda **kwargs: {"status": "absent"})
+    assert _restart_lease_home(_args(system=True)) == caller
+    monkeypatch.setattr("gateway.lifecycle_lease.inspect_lifecycle_lease", lambda **kwargs: {"status": "active"})
+    with pytest.raises(lifecycle_coordination.LifecycleCoordinationBlocked):
+        _restart_lease_home(_args(system=True))
+    monkeypatch.setattr("hermes_constants.account_default_hermes_home", lambda: service)
+    monkeypatch.setattr("gateway.lifecycle_lease.inspect_lifecycle_lease", lambda **kwargs: {"status": "absent"})
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards._candidate_homes", lambda system: [service])
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda *args: {"active_agents": 1})
+    with pytest.raises(SystemExit) as refused:
+        _restart_lease_home(_args(system=True))
+    assert refused.value.code == 1
+    monkeypatch.setattr("hermes_cli.gateway_lifecycle_guards.live_work", lambda *args: None)
+    with pytest.raises(lifecycle_coordination.LifecycleCoordinationBlocked):
+        _restart_lease_home(_args(system=True))
+    assert not list(service.iterdir())
+
+
 def test_gateway_restart_holds_common_lease_before_systemd_mutation(
     monkeypatch,
 ):
@@ -75,37 +105,6 @@ def test_gateway_restart_holds_common_lease_before_systemd_mutation(
     assert events[0][1]["purpose"] == "gateway-restart"
     assert events[0][1]["operation"] == "hermes-gateway-restart"
     assert events[1:] == ["systemd-restart", "lease-release"]
-
-
-@pytest.mark.parametrize("same_home", [True, False])
-def test_selected_foreign_unit_home_stays_read_only_under_restart_lease(tmp_path, monkeypatch, same_home):
-    import hermes_constants
-    from gateway.lifecycle_lease import LifecycleLeaseBlocked, guard_foreign_restart, inspect_lifecycle_lease
-    from hermes_cli import gateway_service_owner
-
-    events = []
-    _isolate_restart(monkeypatch, events)
-    target = tmp_path / "unit"
-    target.mkdir()
-    caller = target if same_home else tmp_path / "caller"
-    monkeypatch.setattr(gateway_cli, "get_hermes_home", lambda: target)
-    monkeypatch.setattr(hermes_constants, "account_default_hermes_home", lambda: caller)
-    monkeypatch.setattr(gateway_cli, "_hermes_home_from_systemd_unit_file", lambda system: str(target))
-    monkeypatch.setattr(gateway_service_owner, "note_system_unit_home", lambda home: None)
-    monkeypatch.setattr(gateway_service_owner, "foreign_service_home_account", lambda home: "other")
-
-    def restart(args):
-        assert not list(target.iterdir())
-        with pytest.raises(LifecycleLeaseBlocked, match="busy"):
-            with guard_foreign_restart(target):
-                pytest.fail("concurrent restart admitted")
-        lease_home = tmp_path / "unit-system-lifecycle" if same_home else caller
-        assert inspect_lifecycle_lease(home=lease_home)["status"] == "active"
-        events.append("restart")
-
-    monkeypatch.setitem(gateway_cli._GATEWAY_SUBCOMMANDS, "restart", restart)
-    gateway_cli.gateway_command(_args(system=True))
-    assert events == ["restart"] and not list(target.iterdir())
 
 
 def test_gateway_restart_common_lease_block_prevents_backend_mutation(
