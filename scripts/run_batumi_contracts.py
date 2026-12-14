@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,12 +60,46 @@ def load_contracts(path: Path) -> list[dict[str, Any]]:
     return contracts
 
 
+def run_locked_components(runner_args: list[str]) -> int:
+    with tempfile.TemporaryDirectory(prefix="hermes-locked-contracts-") as directory:
+        root = Path(directory)
+        checkout = root / "components"
+        env = dict(os.environ, HERMES_HOME=str(root / "home"),
+                   HERMES_RUNTIME_DIR=str(root / "runtime"))
+        verify = [
+            sys.executable, str(ROOT / "scripts" / "install_batumi_components.py"),
+            "--verify-only", "--cache-dir", str(checkout),
+            "--component", "hermes-extensions", "--component", "hermes-ops",
+        ]
+        result = subprocess.run(verify, cwd=ROOT, env=env, timeout=300, check=False)
+        if result.returncode:
+            return result.returncode
+        controller = ROOT / "hermes_cli" / "bounded_restart.py"
+        if controller.is_file():
+            sibling = checkout / "hermes-agent" / "hermes_cli"
+            sibling.mkdir(parents=True)
+            shutil.copyfile(controller, sibling / controller.name)
+        for suite in ("hermes-extensions/plugins/batumi-insights/tests", "hermes-ops/tests/bounded-restart"):
+            command = [str(ROOT / "scripts" / "run_tests.sh"), str(checkout / suite), *runner_args]
+            result = subprocess.run(command, cwd=ROOT, env=env, timeout=3600, check=False)
+            if result.returncode:
+                return result.returncode
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--contract", action="append", default=[])
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--locked-components", action="store_true",
+                        help="Fetch and test only the pinned Insights and bounded restart suites without installing them")
     args, pytest_args = parser.parse_known_args(argv)
+
+    if args.locked_components:
+        if args.list or args.contract or args.manifest != DEFAULT_MANIFEST:
+            parser.error("--locked-components runs separately from local manifest contracts")
+        return run_locked_components(pytest_args)
 
     try:
         contracts = load_contracts(args.manifest.resolve())

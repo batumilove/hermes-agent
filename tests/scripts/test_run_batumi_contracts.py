@@ -55,6 +55,27 @@ def test_list_can_select_one_contract(capsys):
     assert capsys.readouterr().out == "cron\n"
 
 
+@pytest.mark.parametrize("outcomes", [(3,), (0, 1), (0, 0, 0)])
+def test_locked_suites_require_verified_checkouts_and_stop_on_failure(monkeypatch, tmp_path, outcomes):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    run = MagicMock(side_effect=[MagicMock(returncode=code) for code in outcomes])
+    monkeypatch.setattr("scripts.run_batumi_contracts.subprocess.run", run)
+
+    assert main(["--locked-components", "-j", "2"]) == outcomes[-1]
+
+    verify, *suites = run.call_args_list
+    command = verify.args[0]
+    assert "--verify-only" in command
+    cache = Path(command[command.index("--cache-dir") + 1])
+    assert not cache.parent.exists()
+    assert len(suites) == len(outcomes) - 1
+    for call, component in zip(suites, ("hermes-extensions", "hermes-ops")):
+        assert Path(call.args[0][1]).is_relative_to(cache / component)
+        assert call.args[0][-2:] == ["-j", "2"]
+        assert Path(call.kwargs["env"]["HERMES_HOME"]).parent == cache.parent
+        assert Path(call.kwargs["env"]["HERMES_RUNTIME_DIR"]).parent == cache.parent
+
+
 @pytest.mark.parametrize("worker_args", [[], ["-j", "4"], ["--jobs=4"], ["-j4"],
                                        ["-j", "4", "--", "-k", "selected"]])
 def test_serial_contract_uses_single_worker(tmp_path, monkeypatch, worker_args):
