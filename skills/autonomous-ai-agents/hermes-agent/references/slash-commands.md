@@ -41,6 +41,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 /fast [normal|fast]      Priority/fast processing tier
 /verbose                 Cycle tool progress: off → new → all → verbose → log (CLI); /verbose focus = focus view
 /voice [on|off|tts]      Voice mode
+/approvals [manual|smart|off] Show or set the persistent approval mode
 /yolo                    Toggle approval bypass
 /busy [queue|steer|interrupt] How messages behave while working (CLI + gateway)
 /footer [on|off]         Gateway runtime-metadata footer on replies
@@ -77,6 +78,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 
 ### Gateway
 ```
+/approvals test-card      Test inline buttons in a Telegram private topic (GW)
 /approve [session|always]  Approve a pending dangerous command (GW)
 /deny [all] [reason]       Deny a pending dangerous command (GW)
 /restart                   Restart gateway after draining active runs (GW)
@@ -84,6 +86,8 @@ it. New commands land often; `/help` in-session is always authoritative.
 /topic [off|help]          Telegram DM topic sessions (GW)
 /platforms [pause|resume|list] Pause/resume a failing platform (GW)
 ```
+
+For `/approvals test-card`, the owner sends a new message in the intended private topic while idle. The usual `/approvals` access rules apply. See `references/troubleshooting.md` for the **Deny** check. The CLI's `hermes approvals test` evaluates policy locally and sends no card.
 
 ### Info
 ```
