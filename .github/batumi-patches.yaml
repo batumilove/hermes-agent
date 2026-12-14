@@ -1879,6 +1879,7 @@ patches:
   - tests/gateway/test_session_store_prune.py
   - tests/test_gateway_routing_reconcile.py
   - gateway/session_persistence.py
+  - gateway/session_routing_state.py
   - gateway/session_lifecycle.py
   - gateway/session_retained.py
   - persistence/sqlite/conversation/_store/routing_origins.py
