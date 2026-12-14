@@ -5,6 +5,15 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: completion-retry-test-clock
+  kind: compatibility
+  rationale: Advance simulated retry time only after the retained delivery task settles.
+    Exercise a watcher tick that ends before delivery finishes, independently of orphan sweeps.
+  paths:
+  - tests/gateway/test_completion_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_completion_delivery.py
+  retirement: Remove when upstream synchronizes the retry tests with batch completion.
 - id: telegram-private-topic-approvals
   kind: operations
   rationale: Verify that Telegram approval cards reach the intended private topic,
