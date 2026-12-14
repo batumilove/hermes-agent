@@ -161,7 +161,11 @@ less than 15% slower (a second halving, 16 → 8, was tried only for jobs under 
 first); `catalog-tests` and `docs-site-checks` moved anyway (each added under a minute).
 Upstream also uses org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
 `windows-latest-16-core-arm`, `windows-latest-32-arm-core`): Blacksmith has no Windows arm64
-runners. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
+runners. Jobs that launch the installed MSIX exe (the x64 MSIX smoke in
+`desktop-bundle-smoke.yml` and the x64 packaged-bundle leg in `install-e2e-windows-bundled.yml`,
+which runs the Windows signed-package acceptance) run on the standard `windows-2025`: a
+Blacksmith Windows runner can deny `CreateProcess` on `C:\Program Files\WindowsApps\...\*.exe`
+(`Access is denied.`). `tests/ci/test_msix_launch_runners.py` keeps them there. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
 is setup or a native build that does not scale with cores.
 The fork uses free GitHub-hosted runners for these CI lanes, with bounded
 worker counts. Fork macOS build and installation coverage retains both Intel
