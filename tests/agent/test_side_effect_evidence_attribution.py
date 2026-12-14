@@ -827,3 +827,20 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert targetless_revs.requires_evidence and "independent_review" in targetless_revs.missing_evidence_for
+
+    # 14. Explicitly shared trailing revision applies to all preceding targets
+    pr5_deadbeef = _terminal_msg(
+        "gh pr view 5 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=5,
+            head="deadbeef1234567890abcdef1234567890abcdef",
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "status": "COMPLETED"}],
+        ),
+        turn_id="turn-1",
+    )
+    shared_rev = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved, pr5_deadbeef],
+        "Independent review passed for PR #4 and PR #5, both at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert shared_rev.requires_evidence and "independent_review" in shared_rev.missing_evidence_for
