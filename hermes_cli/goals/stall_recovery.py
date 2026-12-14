@@ -206,12 +206,12 @@ def _sample_live_once(
         return None, "goal_changed_between_samples"
     try:
         state = GoalState.from_json(raw)
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None, "corrupt_goal_state"
     try:
         live = live_probe()
-    except Exception as exc:
-        logger.debug("stalled-goal live probe failed for %s: %s", session_id, exc)
+    except Exception:  # health: allow BLE001 -- arbitrary viewer/authority probe failure must fail closed
+        logger.debug("stalled-goal live probe failed for %s", session_id, exc_info=True)
         return None, "live_probe_error"
     return (
         GoalSample(
@@ -302,7 +302,7 @@ def classify_stalled_goal(
         return _result(StallDisposition.SKIP, "goal_missing")
     try:
         state = GoalState.from_json(raw)
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return _result(StallDisposition.FAIL_CLOSED, "corrupt_goal_state")
 
     idle_s = (now_ts - state.last_turn_at) if state.last_turn_at > 0 else None
@@ -312,7 +312,8 @@ def classify_stalled_goal(
 
     try:
         session_row = store.sessions.get(SessionId(session_id))
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-closed audit boundary on store read error
+        logger.debug("stalled-goal session lookup failed for %s", session_id, exc_info=True)
         return _result(StallDisposition.FAIL_CLOSED, "session_lookup_error", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
     if session_row is None or getattr(session_row, "ended_at", None) is not None:
         return _result(StallDisposition.SKIP, "session_closed_or_missing", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
@@ -321,7 +322,8 @@ def classify_stalled_goal(
 
     try:
         latest_user_ts = _latest_user_timestamp(store, session_id)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-closed audit boundary on transcript read error
+        logger.debug("stalled-goal transcript read failed for %s", session_id, exc_info=True)
         return _result(StallDisposition.FAIL_CLOSED, "transcript_read_error", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
     if latest_user_ts is not None and latest_user_ts > state.last_turn_at:
         return _result(StallDisposition.SKIP, "newer_user_input", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
@@ -334,7 +336,8 @@ def classify_stalled_goal(
     try:
         owner_id = str(store.lineage.root(session_id) or session_id)
         barrier_issue = _check_persistence_barriers(store, session_id, session_key, owner_id)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-closed audit boundary on persistence barrier check
+        logger.debug("stalled-goal persistence check failed for %s", session_id, exc_info=True)
         return _result(StallDisposition.FAIL_CLOSED, "persistence_check_error", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
     if barrier_issue is not None:
         return _result(barrier_issue[0], barrier_issue[1], turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
@@ -353,7 +356,8 @@ def classify_stalled_goal(
         return _result(StallDisposition.DRY_RUN_CANDIDATE, "adapter_fifo_unobserved", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s, s1=s1, s2=s2)
     try:
         fifo_empty = bool(adapter_fifo_probe())
-    except Exception:
+    except Exception:  # health: allow BLE001 -- fail-closed audit boundary on adapter FIFO probe
+        logger.debug("stalled-goal adapter FIFO probe failed for %s", session_id, exc_info=True)
         return _result(StallDisposition.FAIL_CLOSED, "adapter_fifo_probe_error", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s, s1=s1, s2=s2)
     if not fifo_empty:
         return _result(StallDisposition.SKIP, "adapter_fifo_not_empty", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s, s1=s1, s2=s2)
@@ -480,7 +484,7 @@ def recover_stalled_goal(
         return RecoveryOutcome(session_id=record.session_id, status=RecoveryStatus.REFUSED, reason="goal_missing")
     try:
         state = GoalState.from_json(raw)
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return RecoveryOutcome(session_id=record.session_id, status=RecoveryStatus.REFUSED, reason="corrupt_goal_state")
     if (
         record.sample_2 is None

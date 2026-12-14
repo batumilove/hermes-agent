@@ -59,7 +59,7 @@ def test_auxiliary_client_import_failure_counts_as_transport_failure_and_pauses(
         return real_import(name, *args, **kwargs)
 
     with patch("builtins.__import__", side_effect=_block_aux):
-        verdict, reason, parse_failed, wait_dir, transport_failed = judge_goal(
+        verdict, _reason, parse_failed, wait_dir, transport_failed = judge_goal(
             "complete deployment", "step 1 done"
         )
     assert verdict == "continue"

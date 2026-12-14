@@ -81,7 +81,7 @@ def _cas_update_pending(
             return False, None
         try:
             state = GoalState.from_json(raw)
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             return False, None
         pending = state.pending_continuation
         if state.status != "active" or pending is None or pending.identity != identity:
@@ -167,7 +167,7 @@ def list_pending_goal_continuations(db: Optional[Any] = None) -> list[tuple[str,
             continue
         try:
             state = GoalState.from_json(raw)
-        except Exception:
+        except (ValueError, TypeError, KeyError):
             continue
         if state.status == "active" and state.pending_continuation is not None:
             out.append((sid, state))

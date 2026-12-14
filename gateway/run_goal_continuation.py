@@ -39,7 +39,7 @@ _TERMINAL_ADMISSION_STATES = frozenset({"completed", "failed", "interrupted", "r
 def _coordination_of(runner: Any) -> Optional[Any]:
     try:
         store = getattr(runner, "persistence", None)
-    except Exception:
+    except (AttributeError, RuntimeError):
         store = None
     return getattr(store, "coordination", None) if store is not None else None
 

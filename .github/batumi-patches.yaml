@@ -3746,3 +3746,30 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
   retirement: Remove when upstream scans unmatched fence openers without repeated
     suffix searches and retains the existing rich newline behavior.
+- id: goal-unattended-finalization-and-durable-continuation
+  kind: core
+  rationale: Reuse one persistence handle per DB in PostResponseWorker and avoid writer
+    locks on idle claims (P0); add conservative twice-sampled stalled-goal audit and
+    guarded bounded recovery (P1); persist durable deterministic goal continuations
+    through authoritative admission with backoff, restart recovery, and unknown-outcome
+    fail-closed pauses (P2); tighten judge acceptance criteria and transport-error
+    accounting (P3).
+  paths:
+  - gateway/post_response.py
+  - gateway/run_goal_continuation.py
+  - gateway/run_goals.py
+  - gateway/run_idle_gates.py
+  - hermes_cli/goals/__init__.py
+  - hermes_cli/goals/continuation.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/goals/stall_recovery.py
+  - persistence/sqlite/authority/post_response.py
+  - tests/gateway/test_goal_durable_continuation.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  - tests/hermes_cli/test_goal_stall_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  retirement: Remove when upstream provides equivalent post-response store reuse,
+    conservative stalled-goal audit/recovery, durable authoritative goal continuation,
+    and judge rigor guarantees.
