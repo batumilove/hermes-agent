@@ -254,9 +254,15 @@ Results are only served to users who pass your gateway allowlist — unauthorize
 
 ### Test approval buttons in a private topic
 
-Send `/approvals test-card` as a new message in your private topic with the bot. The usual `/approvals` access rules apply. Wait until the current turn and any pending approval in the topic have finished. The test uses the incoming message as its reply anchor when replies are enabled.
+Telegram shows approval buttons directly under a message. You don't need to wait for a pop-up. To check the buttons without running a command or saving a permission, use the bot and private topic you want to verify.
 
-Look for a single **Telegram approval display test** card in that topic. It has two inline buttons. Tap **Deny** and check that the decision replaces the buttons. The test has no operation attached. Neither choice runs a command, saves a grant or changes your approval mode. The normal approval timeout applies. A typed reply cannot settle the test card.
+1. Wait for the current turn and any pending approval in that topic to finish. Send `/approvals test-card` **once** as a new message. The usual `/approvals` access rules apply. When replies are enabled, Hermes uses your message as the reply anchor.
+2. Look for exactly one **Telegram approval display test** card in that topic with **Once** and **Deny** buttons. Check that there is no copy in the main chat.
+3. If everything matches, tap **Deny** once. Check that the decision replaces the buttons. Neither button changes your approval mode.
+
+**If the card is missing, duplicated, in the wrong topic or missing buttons**, stop without tapping or resending. Note the time, topic and what you saw. If you tapped **Deny** and the buttons remain, report that too. A typed reply cannot settle the test and could answer a separate pending approval. An unanswered test expires after the [approval timeout](../security.md#approval-timeout).
+
+Telegram can acknowledge a message even if you never see it. A successful test in another topic or a working clarification button does not verify this topic's approval buttons.
 
 ### Forum topics
 

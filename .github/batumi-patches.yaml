@@ -19,7 +19,12 @@ patches:
   rationale: Verify that Telegram approval cards reach the intended private topic,
     retire expired cards, and allow an authorized owner to test placement with an inert card.
   paths:
+  - apps/docs/content/en/reference/slash-commands.md
   - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/user-guide/security.md
+  - skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
   - gateway/run_turn_runner.py
   - gateway/run_turn_runner_approval_settle.py
   - gateway/slash_commands.py
