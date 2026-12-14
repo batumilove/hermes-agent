@@ -225,13 +225,15 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         actions: list[dict[str, Any]],
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
+        routing_metadata: Optional[dict[str, Any]] = None,
     ) -> FinalDeliveryBarrier:
         from persistence.sqlite.authority.post_response import SessionPostResponseMixin
         with translated():
             return SessionPostResponseMixin.create_final_delivery_and_barrier(
                 self._store.holder(), obligation_id=obligation_id, session_key=session_key,
                 platform=platform, chat_id=chat_id, thread_id=thread_id, content=content,
-                actions=actions, session_lineage=session_lineage, adapter_profile=adapter_profile)
+                actions=actions, session_lineage=session_lineage, adapter_profile=adapter_profile,
+                routing_metadata=routing_metadata)
 
     def mark_final_delivery_attempting(self, obligation_id: str) -> bool:
         from persistence.sqlite.authority.post_response import SessionPostResponseMixin
