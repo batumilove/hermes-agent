@@ -252,6 +252,12 @@ The first word filters the catalog; everything after it is carried into the sent
 
 Results are only served to users who pass your gateway allowlist — unauthorized users get an empty list, so your installed skill catalog is not exposed to strangers (inline queries can be sent from any chat, even ones the bot is not in).
 
+### Test approval buttons in a private topic
+
+Send `/approvals test-card` as a new message in your private topic with the bot. The usual `/approvals` access rules apply. Wait until the current turn and any pending approval in the topic have finished. The test uses the incoming message as its reply anchor when replies are enabled.
+
+Look for a single **Telegram approval display test** card in that topic. It has two inline buttons. Tap **Deny** and check that the decision replaces the buttons. The test has no operation attached. Neither choice runs a command, saves a grant or changes your approval mode. The normal approval timeout applies. A typed reply cannot settle the test card.
+
 ### Forum topics
 
 In Telegram supergroups with topics enabled, the command menu does **not** inherit from the global `AllGroupChats` scope — each forum supergroup needs its own chat-scoped command registration. Hermes handles this automatically: the first time a message arrives in a forum supergroup, the gateway lazily registers the same capped menu scoped to that chat (`BotCommandScopeChat`). This happens once per forum chat per gateway run and is transparent to users — the `/` menu appears in forum topics just like in regular groups, without any configuration.

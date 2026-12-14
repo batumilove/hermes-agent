@@ -1299,6 +1299,7 @@ platform:
       action_session: "✅ Session"
       action_always: "✅ Always"
       action_deny: "❌ Deny"
+      topic_failed: "Approval unavailable. Check the original topic and its reply settings. This card cannot authorize anything."
       toast_invalid_data: "Invalid approval data."
       toast_already_resolved: "This approval has already been resolved."
       resolved_once: "✅ Approved once"

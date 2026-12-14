@@ -5,6 +5,40 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: telegram-private-topic-approvals
+  kind: operations
+  rationale: Verify that Telegram approval cards reach the intended private topic,
+    retire expired cards, and allow an authorized owner to test placement with an inert card.
+  paths:
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - gateway/run_turn_runner.py
+  - gateway/run_turn_runner_approval_settle.py
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - locales/en.yaml
+  - plugins/platforms/telegram/adapter.py
+  - plugins/platforms/telegram/adapter_thread_retry.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py tests/gateway/test_telegram_approval_placement.py
+  retirement: Remove when upstream verifies private-topic delivery, retires expired approval cards
+    and provides an equivalent owner-only placement diagnostic.
+- id: goal-finalization-retry
+  kind: operations
+  rationale: Preserve synthetic goal continuations through transient delivery barriers without merging human messages into them.
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/platforms/base.py
+  - gateway/platforms/event.py
+  - tests/gateway/test_goal_continuation_drain.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
 - id: ci-runner-starvation-retry
   kind: operations
   rationale: Re-run a CI run whose only failures are infrastructure cancellations, either macOS-only jobs
