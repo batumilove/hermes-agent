@@ -470,6 +470,19 @@ class SessionPostResponseMixin:
                 "post-response %s scan saturated bounded cap (%d)", label, self._POST_RESPONSE_SCAN_CAP
             )
 
+    def _list_ready_post_response_actions(
+        self, *, limit: int, now: float, label: str
+    ) -> list[PostResponseAction]:
+        ready: list[PostResponseAction] = []
+
+        def _offer(row: sqlite3.Row) -> bool:
+            ready.append(self._post_response_action_from_row(row))
+            return True
+
+        with self._post_response_read() as conn:
+            self._scan_ready_actions(conn, now, limit, label, _offer)
+        return ready
+
     def list_ready_post_response_actions(
         self, *, limit: int = 20, now: Optional[float] = None
     ) -> list[PostResponseAction]:
@@ -478,16 +491,7 @@ class SessionPostResponseMixin:
         limit = max(0, min(int(limit), 100))
         if not limit:
             return []
-
-        ready: list[PostResponseAction] = []
-
-        def _offer(row: sqlite3.Row) -> bool:
-            ready.append(self._post_response_action_from_row(row))
-            return True
-
-        with self._post_response_read() as conn:
-            self._scan_ready_actions(conn, now, limit, "ready", _offer)
-        return ready
+        return self._list_ready_post_response_actions(limit=limit, now=now, label="ready")
 
     def claim_ready_post_response_actions(
         self,
@@ -502,6 +506,12 @@ class SessionPostResponseMixin:
         if not limit:
             return []
         max_attempts = max(1, int(max_attempts))
+        # The worker polls every registered store once a second. A read-only peek keeps an idle
+        # pass off the writer: BEGIN IMMEDIATE there counted as a write (periodic WAL checkpoints)
+        # and contended with the store's live turn writes. The claim's own CAS settles any race
+        # with a claimant that took the row between the peek and the write.
+        if not self._list_ready_post_response_actions(limit=1, now=now, label="claim"):
+            return []
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
         def _do(conn):
