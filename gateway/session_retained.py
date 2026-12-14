@@ -7,7 +7,6 @@ import sqlite3
 import logging
 
 logger = logging.getLogger("gateway.session")
-import threading
 from contextlib import ExitStack
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Optional
@@ -19,54 +18,34 @@ if TYPE_CHECKING:
 
 
 class SessionRetainedMixin:
-    _key_revisions: dict[str, int]
-
     def _register_pending_routing_generation(self: SessionStore, generation: int) -> None:
-        pending_lock = getattr(self, "_pending_routing_lock", None)
-        if pending_lock is None:
-            pending_lock = threading.Lock()
-            self._pending_routing_lock = pending_lock
-        with pending_lock:
-            pending = getattr(self, "_pending_routing_generations", None)
-            if pending is None:
-                pending = set()
-                self._pending_routing_generations = pending
-            pending.add(generation)
+        with self._state.pending_routing_lock:
+            self._state.pending_routing_generations.add(generation)
 
     def _unregister_pending_routing_generation(self: SessionStore, generation: int) -> None:
-        pending_lock = getattr(self, "_pending_routing_lock", None)
-        if pending_lock is None:
-            return
-        with pending_lock:
-            pending = getattr(self, "_pending_routing_generations", None)
-            if pending is not None:
-                pending.discard(generation)
+        with self._state.pending_routing_lock:
+            self._state.pending_routing_generations.discard(generation)
 
     def _has_older_pending_routing_generation(self: SessionStore, generation: int) -> bool:
-        pending_lock = getattr(self, "_pending_routing_lock", None)
-        if pending_lock is None:
-            return False
-        with pending_lock:
-            pending = getattr(self, "_pending_routing_generations", set())
-            return any(candidate < generation for candidate in pending)
+        with self._state.pending_routing_lock:
+            return any(candidate < generation for candidate in self._state.pending_routing_generations)
 
     def _reserve_retained_revision_locked(self: SessionStore, keys, *, full_snapshot=False):
         """Reserve a candidate's fences atomically, including registration failures. Lock held."""
-        revisions = getattr(self, "_key_revisions", None)
+        revisions = self._state.key_revisions
         previous = {
-            "generation": getattr(self, "_routing_generation", 0),
-            "full": getattr(self, "_last_full_snapshot_generation", 0),
+            "generation": self._state.routing_generation,
+            "full": self._state.last_full_snapshot_generation,
             "is_full": full_snapshot,
-            "had_revisions": revisions is not None,
-            "keys": {key: (revisions or {}).get(key) for key in keys},
+            "keys": {key: revisions.get(key) for key in keys},
         }
         revision = previous["generation"] + 1
         try:
-            revision = self._bump_key_revision_locked(keys[0])
+            revision = self._state.bump_key_revision_locked(keys[0])
             for key in keys[1:]:
-                self._key_revisions[key] = revision
+                self._state.key_revisions[key] = revision
             if full_snapshot:
-                self._last_full_snapshot_generation = revision
+                self._state.last_full_snapshot_generation = revision
             self._register_pending_routing_generation(revision)
         except BaseException:
             self._rollback_retained_revision_locked(revision, previous)
@@ -76,28 +55,25 @@ class SessionRetainedMixin:
 
     def _rollback_retained_revision_locked(self: SessionStore, revision, previous):
         """Undo only this attempt's fences; never rewind a concurrent or committed write. Lock held."""
-        revisions = getattr(self, "_key_revisions", None)
-        if revisions is not None:
-            for key, old_revision in previous["keys"].items():
-                if revisions.get(key) == revision:
-                    if old_revision is None:
-                        revisions.pop(key)
-                    else:
-                        revisions[key] = old_revision
-            if not previous["had_revisions"] and not revisions:
-                del self._key_revisions
-        fast = getattr(self, "_fast_persisted_entries", None) or {}
+        revisions = self._state.key_revisions
+        for key, old_revision in previous["keys"].items():
+            if revisions.get(key) == revision:
+                if old_revision is None:
+                    revisions.pop(key)
+                else:
+                    revisions[key] = old_revision
+        fast = self._state.fast_persisted_entries
         durable_revision = max(
-            getattr(self, "_persisted_routing_generation", 0),
-            getattr(self, "_mirrored_routing_generation", 0),
+            self._state.persisted_routing_generation,
+            self._state.mirrored_routing_generation,
             *(fast.get(key, (0, ""))[0] for key in previous["keys"]),
         )
         if durable_revision >= revision:
             return  # persistence may have committed before a later step raised
-        if previous["is_full"] and getattr(self, "_last_full_snapshot_generation", 0) == revision:
-            self._last_full_snapshot_generation = previous["full"]
-        if self._routing_generation == revision:
-            self._routing_generation = previous["generation"]
+        if previous["is_full"] and self._state.last_full_snapshot_generation == revision:
+            self._state.last_full_snapshot_generation = previous["full"]
+        if self._state.routing_generation == revision:
+            self._state.routing_generation = previous["generation"]
 
     def rebind_session_id(
         self: SessionStore,
@@ -112,7 +88,7 @@ class SessionRetainedMixin:
         is untouched until persistence succeeds: a False return or exception
         leaves its prior identity intact without exposing a tentative child.
         """
-        with self._key_write_lock(session_key):
+        with self._state.key_write_lock(session_key):
             self._ensure_loaded()
             while True:
                 with self._lock:
@@ -147,11 +123,11 @@ class SessionRetainedMixin:
                     current = self._entries.get(session_key)
                     if current is not observed or current.session_id != expected_session_id:
                         return False
-                    key_rev = (getattr(self, "_key_revisions", None) or {}).get(session_key)
+                    key_rev = self._state.key_revisions.get(session_key)
                     if (
                         key_rev != revision
-                        or getattr(self, "_last_full_snapshot_generation", 0) > revision
-                        or getattr(self, "_persisted_routing_generation", 0) > revision
+                        or self._state.last_full_snapshot_generation > revision
+                        or self._state.persisted_routing_generation > revision
                     ):
                         # A metadata write or full snapshot captured the old id
                         # while we saved: retry from its newer state.
@@ -186,7 +162,7 @@ class SessionRetainedMixin:
         with self._lock:
             keys = list(self._entries) if session_keys is None else session_keys
         # Deduplicate stripes (several keys may hash to one) and always take them in the same order.
-        stripes = sorted({self._key_write_lock(key) for key in keys}, key=id)
+        stripes = sorted({self._state.key_write_lock(key) for key in keys}, key=id)
         marked_at = _now()
         with ExitStack() as stack:
             for stripe in stripes:
@@ -234,9 +210,9 @@ class SessionRetainedMixin:
 
     def _retained_candidates_unchanged_locked(self: SessionStore, observed, revision) -> bool:
         """Revalidate owners, fields and persistence generations before batch publication. Lock held."""
-        revisions = getattr(self, "_key_revisions", None) or {}
-        return (getattr(self, "_last_full_snapshot_generation", 0) <= revision
-                and getattr(self, "_persisted_routing_generation", 0) <= revision
+        revisions = self._state.key_revisions
+        return (self._state.last_full_snapshot_generation <= revision
+                and self._state.persisted_routing_generation <= revision
                 and all(self._entries.get(key) is entry and entry.to_dict() == original
                         and revisions.get(key) == revision for key, (entry, original) in observed.items()))
 
@@ -301,7 +277,7 @@ class SessionRetainedMixin:
         behavior (flag only, no override drop).
         """
         session_key, session_id = entry.session_key, entry.session_id
-        with self._key_write_lock(session_key):
+        with self._state.key_write_lock(session_key):
             self._ensure_loaded()
             while True:
                 with self._lock:
@@ -331,12 +307,12 @@ class SessionRetainedMixin:
                     current = self._entries.get(session_key)
                     if current is not entry or current.session_id != session_id:
                         return
-                    key_rev = (getattr(self, "_key_revisions", None) or {}).get(session_key)
+                    key_rev = self._state.key_revisions.get(session_key)
                     if (
                         saved is False
                         or key_rev != revision
-                        or getattr(self, "_last_full_snapshot_generation", 0) > revision
-                        or getattr(self, "_persisted_routing_generation", 0) > revision
+                        or self._state.last_full_snapshot_generation > revision
+                        or self._state.persisted_routing_generation > revision
                     ):
                         continue
                     current.expiry_finalized = True

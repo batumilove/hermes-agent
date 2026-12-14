@@ -42,11 +42,6 @@ def _routing_writer(store, tmp_path):
             self._routing_db_loaded = True
             self._write_sessions_json = True
 
-        def _lazy(self, name, factory):
-            if not hasattr(self, name):
-                setattr(self, name, factory())
-            return getattr(self, name)
-
         def _routing_scope(self):
             return SCOPE
     return Writer()
@@ -64,7 +59,7 @@ def test_structural_point_does_not_supersede_a_pending_snapshot_deletion(backend
     assert writer._persist_routing_data(point, 3, point_key=fresh, reason="point")
     assert writer._persist_routing_data(deletion, 2, reason="delayed_deletion")
     assert {k: json.loads(v) for k, v in store.routing.load_routing_entries(routing_scope=SCOPE).items()} == point
-    assert writer._pending_routing_generations == set()
+    assert writer._state.pending_routing_generations == set()
 
 
 def test_failed_full_save_retries_same_generation_and_keeps_newer_mirror(backend, scope_a, tmp_path, monkeypatch):
@@ -79,7 +74,7 @@ def test_failed_full_save_retries_same_generation_and_keeps_newer_mirror(backend
         raise StoreUnavailable("temporarily unavailable")
     monkeypatch.setattr(type(store.routing), "replace_routing_entries", fail_replace)
     assert writer._persist_routing_data(newer.copy(), 3) is False
-    assert writer._persisted_routing_generation == 1
+    assert writer._state.persisted_routing_generation == 1
     # The older snapshot may not regress the mirror even though state.db needs a retry.
     assert writer._persist_routing_data(original.copy(), 2)
     mirror = json.loads((writer.sessions_dir / "sessions.json").read_text())
@@ -87,7 +82,7 @@ def test_failed_full_save_retries_same_generation_and_keeps_newer_mirror(backend
     monkeypatch.setattr(type(store.routing), "replace_routing_entries", real_replace)
     assert writer._persist_routing_data(newer.copy(), 3)
     assert json.loads(store.routing.load_routing_entries(routing_scope=SCOPE)["key"]) == newer["key"]
-    assert writer._pending_routing_generations == set()
+    assert writer._state.pending_routing_generations == set()
 
 
 def test_structural_point_requires_a_committed_primary_write(backend, scope_a, tmp_path, monkeypatch):
