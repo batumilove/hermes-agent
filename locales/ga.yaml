@@ -1246,6 +1246,7 @@ platform:
       action_session: "✅ Seisiún"
       action_always: "✅ I gcónaí"
       action_deny: "❌ Diúltaigh"
+      topic_failed: "Níl ceadú ar fáil. Seiceáil an buntopaic agus na socruithe freagartha atá aici. Ní féidir aon rud a údarú leis an gcárta seo."
       toast_invalid_data: "Sonraí ceada neamhbhailí."
       toast_already_resolved: "Tá an cead seo réitithe cheana féin."
       resolved_once: "✅ Ceadaithe uair amháin"

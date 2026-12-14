@@ -1246,6 +1246,7 @@ platform:
       action_session: "✅ Oturum"
       action_always: "✅ Her Zaman"
       action_deny: "❌ Reddet"
+      topic_failed: "Onay verilemiyor. Özgün konuyu ve yanıt ayarlarını kontrol edin. Bu kartla hiçbir işleme izin verilemez."
       toast_invalid_data: "Geçersiz onay verisi."
       toast_already_resolved: "Bu onay zaten sonuçlandırıldı."
       resolved_once: "✅ Bir kez onaylandı"

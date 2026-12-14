@@ -1246,6 +1246,7 @@ platform:
       action_session: "✅ 세션"
       action_always: "✅ 항상"
       action_deny: "❌ 거부"
+      topic_failed: "승인할 수 없어요. 원래 주제와 해당 주제의 답장 설정을 확인해 주세요. 이 카드로는 어떤 작업도 승인할 수 없어요."
       toast_invalid_data: "잘못된 승인 데이터예요."
       toast_already_resolved: "이 승인은 이미 처리되었어요."
       resolved_once: "✅ 한 번 승인됨"
