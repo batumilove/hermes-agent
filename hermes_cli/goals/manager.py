@@ -144,8 +144,12 @@ JUDGE_SYSTEM_PROMPT = (
     "DONE — the goal is fully satisfied:\n"
     "- The response explicitly confirms the goal was completed, OR\n"
     "- The response clearly shows the final deliverable was produced.\n"
-    "DONE requires the deliverable to actually exist. If the response only "
-    "explains why the goal cannot be reached, the verdict is BLOCKED or "
+    "DONE requires the deliverable to actually exist with concrete evidence. "
+    "NEVER return DONE for partial progress (only some steps completed, work "
+    "still remaining, or plans to finish next), unavailable or unverified "
+    "evidence (tests/checks skipped, assumed, or not shown), or transport/tool "
+    "failures (timeouts, rate limits, 5xx/connection errors). If the response "
+    "only explains why the goal cannot be reached, the verdict is BLOCKED or "
     "NEEDS_USER, not DONE.\n\n"
     "BLOCKED — the goal cannot be satisfied as stated: the response explains "
     "it is genuinely unachievable (impossible, out of scope, no valid path to "
@@ -1038,7 +1042,7 @@ def judge_goal(
         from agent.auxiliary_unavailable import AuxiliaryClientUnavailable
     except Exception as exc:
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
-        return "continue", "auxiliary client unavailable", False, None, False
+        return "continue", "auxiliary client unavailable", False, None, True
 
     # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
     # block as extra criteria so the judge sees a single source of truth.
