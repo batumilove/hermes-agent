@@ -111,17 +111,13 @@ patches:
     tests/hermes_cli/test_whatsapp_dashboard_repair.py tests/hermes_cli/test_whatsapp_setup_ordering.py
   retirement: Remove when upstream rejects unusable WhatsApp credential files with
     equivalent coverage of gateway startup, dashboard pairing, and CLI setup.
-- id: insights-private-stage-metadata
+- id: state-db-plugin-actions
   kind: extension
-  rationale: Preserve bounded read-only Insights metadata extraction and new-only private
-    summary staging without copying message or tool-call payloads or publishing live state.
-    Offline tests require the repository PM-managed test environment and disposable SQLite
-    fixtures; private-stage execution requires native POSIX effective IDs, no-follow and
-    descriptor-relative filesystem support. Native Windows coverage is separately marked.
+  rationale: Let enabled in-process plugins register state-db actions without replacing
+    core query. The pinned batumi-insights plugin owns metadata reads, private staging,
+    schema and resource-budget tests. Test the registration boundary in core and the
+    producer against the locked component with disposable homes.
   paths:
-  - hermes_cli/insights_metadata_read.py
-  - hermes_cli/insights_refresh_stage.py
-  - hermes_cli/insights_summary_schema.sql
   - hermes_cli/data/plugin_api.json
   - apps/docs/content/en/developer-guide/plugins/public-api.md
   - hermes_cli/main.py
@@ -129,20 +125,13 @@ patches:
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
   - tests/hermes_cli/test_state_db_cmd.py
-  - tests/hermes_cli/fixtures/insights/consumer.py.txt
-  - tests/hermes_cli/test_insights_metadata_read.py
-  - tests/hermes_cli/test_insights_refresh_stage.py
-  - tests/hermes_cli/test_insights_stage_platform.py
-  - tests/hermes_cli/test_insights_refresh_capacity.py
-  - tests/hermes_cli/test_insights_refresh_bytes.py
+  - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
-  - scripts/run_tests.sh tests/hermes_cli/test_insights_refresh_capacity.py tests/hermes_cli/test_insights_refresh_bytes.py -j 2
-  - scripts/run_tests.sh tests/hermes_cli/test_insights_metadata_read.py tests/hermes_cli/test_insights_refresh_stage.py tests/hermes_cli/test_insights_stage_platform.py -j 2
-  - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py -j 2
-  retirement: Remove when upstream provides equivalent bounded metadata-only reads,
-    consumer-compatible summary schema and private-stage filesystem refusal contracts
-    with equivalent behavioral and native-platform regression coverage.
+  - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
+  - python scripts/run_batumi_contracts.py --locked-components
+  retirement: Remove when upstream supports equivalent plugin registration under
+    existing CLI commands without overriding built-ins or bypassing plugin isolation.
 - id: cron-strict-topic-recovery
   kind: core
   rationale: Preserve explicitly scheduled Telegram destinations through durable reconnect
@@ -1427,7 +1416,7 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_update_takeover_recovery.py tests/e2e/core/upgrade/git/test_hostile_commit.py
   - scripts/run_tests.sh tests/hermes_cli/test_venv_sync_lifecycle.py tests/hermes_cli/test_update_launch_completion.py tests/hermes_cli/test_borrowed_home_launch.py tests/pm/test_source_update_launch.py tests/pm/test_takeover_preparation.py
   - scripts/run_tests.sh tests/gateway/test_lifecycle_lease.py tests/gateway/test_lifecycle_lease_operator.py
-    tests/hermes_cli/test_bounded_restart_controller.py tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
+    tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
     tests/hermes_cli/test_lifecycle_controller_crash.py tests/hermes_cli/test_lifecycle_coordination.py
     tests/hermes_cli/test_lifecycle_lease_cli.py tests/hermes_cli/test_update_lifecycle_lease.py tests/tools/test_terminal_self_repo_guard.py
   - python -m py_compile gateway/lifecycle_lease.py hermes_cli/lifecycle_coordination.py hermes_cli/lifecycle_lease_cmd.py
@@ -2356,10 +2345,8 @@ patches:
     drain marker refresh and cleanup to a unique owner, keep intake fail-closed if an owned marker is
     removed or replaced before replacement proof, accept an already-absent marker only during post-commit
     recovery, release drain ownership before startup acceptance, suppress scheduled and catch-up dispatch
-    for the full owned transaction, and run a sealed one-restart bounded-handoff transaction whose occupancy
-    and post-replacement acceptance are proven through PID-bound live status.
-    Keep native SystemdOperations tests in the Linux lane while pure controller
-    tests continue running on every host.
+    for the full owned transaction, and expose PID-bound live status for the sealed controller
+    and Linux acceptance suite maintained in the pinned hermes-ops component.
   paths:
   - tests/e2e/core/delivery/_cron_clock.py
   - tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
@@ -2367,14 +2354,12 @@ patches:
   - cron/scheduler_provider.py
   - gateway/drain_control.py
   - gateway/status.py
-  - hermes_cli/bounded_restart.py
   - tests/cron/scheduler/__init__.py
   - tests/cron/scheduler/test_maintenance_admission.py
   - tests/cron/test_scheduler_provider.py
   - tests/gateway/test_restart_interrupt_notice.py
   - tests/gateway/test_external_drain_control.py
   - tests/gateway/test_status.py
-  - tests/hermes_cli/test_bounded_restart_controller.py
   - tests/hermes_cli/test_web_server.py
   - hermes_cli/web_routers/actions.py
   - tests/hermes_cli/test_web_gateway_drain_ownership.py
@@ -2382,11 +2367,11 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
   - scripts/run_tests.sh tests/gateway/test_external_drain_control.py tests/gateway/test_restart_drain.py
     tests/gateway/test_gateway_shutdown.py tests/gateway/test_status.py
-  - scripts/run_tests.sh tests/hermes_cli/test_bounded_restart_controller.py
+  - python scripts/run_batumi_contracts.py --locked-components
   - scripts/run_tests.sh tests/cron/test_scheduler.py tests/cron/scheduler/test_maintenance_admission.py tests/cron/test_scheduler_provider.py tests/hermes_cli/test_web_server.py
   retirement: Remove when upstream provides equivalent canonical cross-process ownership, compare-and-delete
-    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and a sealed bounded-handoff
-    restart with PID-bound live occupancy and post-replacement acceptance.
+    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and PID-bound live
+    occupancy and post-replacement acceptance.
 - id: buzz-allowlisted-dm-metadata-fallback
   kind: compatibility
   rationale: Let explicitly allow-listed Buzz senders use relay-materialized DM conversations when kind-9
@@ -2755,6 +2740,9 @@ patches:
   - tests/gateway/test_signal.py
   - persistence/sqlite/authority/post_response.py
   - tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
+  - tests/persistence_sqlite/authority/test_post_response_scan.py
+  - tests/persistence_sqlite/authority/test_post_response_schema_heal.py
+  - tests/persistence_sqlite/authority/test_post_response_surfaces.py
   - tests/gateway/test_delivery_dead_owner.py
   - tests/hermes_cli/test_gateway_snapshot_restore_live.py
   - gateway/post_response_delivery.py
@@ -2816,6 +2804,9 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_recovery_topic_notice.py tests/gateway/test_telegram_send_path_recovery_sweep.py
   - scripts/run_tests.sh tests/gateway/test_post_response_actions.py tests/gateway/test_post_response_delivery.py
     tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
+    tests/persistence_sqlite/authority/test_post_response_scan.py
+    tests/persistence_sqlite/authority/test_post_response_schema_heal.py
+    tests/persistence_sqlite/authority/test_post_response_surfaces.py
   - scripts/run_tests.sh tests/gateway/test_duplicate_user_message.py tests/gateway/test_first_turn_session_meta_rebaseline.py
     tests/gateway/test_internal_notification_marker.py tests/gateway/test_multiplex_session_db_profile_scope.py
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py tests/gateway/test_delivery_ledger_producer.py tests/gateway/test_gateway_shutdown.py tests/gateway/test_routing_save_fast_path.py tests/persistence_sqlite/core/test_session_db_write_admission.py tests/persistence_sqlite/conversation/test_session_git_metadata_generation.py
