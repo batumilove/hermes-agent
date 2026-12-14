@@ -3773,3 +3773,26 @@ patches:
   retirement: Remove when upstream provides equivalent post-response store reuse,
     conservative stalled-goal audit/recovery, durable authoritative goal continuation,
     and judge rigor guarantees.
+- id: telegram-private-topic-approval-placement
+  kind: core
+  rationale: Keep the Telegram private reply anchor on explicit thread rejection, bind
+    approval callbacks to the returned card, handle uncertain delivery without duplicating
+    prompts, provide an inert private-topic approval diagnostic, and retire expired
+    approval cards cleanly (deploy-branch commits 41b51e3601, 0f51010a50, a751cb2a1c).
+  paths:
+  - apps/docs/content/en/reference/slash-commands.md
+  - apps/docs/content/en/user-guide/security.md
+  - gateway/run_turn_runner_approval_settle.py
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_approval_placement.py tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py
+  retirement: Remove when upstream provides equivalent Telegram private-topic approval
+    placement verification, diagnostics, and expired card retirement.
