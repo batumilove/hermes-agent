@@ -1437,7 +1437,8 @@ patches:
     and stale test/documentation cleanup, including imported admission, persistence, launcher,
     compression and readiness fixtures. Support the Git for Windows UCRT64 recovery layout. Narrow
     optional compressor state in existing evaluation harnesses without changing their configured
-    runs. Isolate provider discovery and its module cache across pooled test homes.'
+    runs. Isolate provider discovery and its module cache across pooled test homes. Accept automatic microphone
+    rearming after an echo drop while checking that the echo is never submitted.'
   paths:
   - tests/gateway/relay/test_relay_native_turn_lifecycle.py
   - tests/gateway/test_active_session_refusal_completion.py
@@ -1466,6 +1467,7 @@ patches:
   - tests/e2e/core/parity/_helpers.py
   - tests/e2e/core/parity/test_entrypoint_parity.py
   - apps/desktop/src/app/chat/composer/focus-chord.test.ts
+  - apps/desktop/src/app/chat/composer/hooks/use-voice-conversation.test.tsx
   - apps/desktop/src/app/chat/right-rail/preview-browser-bar.test.tsx
   - apps/desktop/src/app/chat/right-rail/preview-browser-bar.tsx
   - apps/desktop/src/app/hud/hud-shell.tsx
@@ -1496,6 +1498,7 @@ patches:
   - tests/providers/test_provider_plugin_update.py
   - tests/providers/test_registry_home_scope.py
   tests:
+  - pnpm --dir apps/desktop exec vitest run src/app/chat/composer/hooks/use-voice-conversation.test.tsx
   - scripts/run_tests.sh tests/providers
   - scripts/run_tests.sh tests/scripts/test_reviewed_supply_chain_fixtures.py
   - scripts/run_tests.sh tests/hermes_cli/test_post_update_expose_cli.py
