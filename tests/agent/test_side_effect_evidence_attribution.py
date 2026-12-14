@@ -797,3 +797,18 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert repeated_pr.requires_evidence and "independent_review" in repeated_pr.missing_evidence_for
+
+    # 12. Leading revision before target + repo-qualified repeated targets
+    rev_before = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for head deadbeef of PR #4 and head 0c7459cc06 of PR #4.",
+        turn_id="turn-1",
+    )
+    assert rev_before.requires_evidence and "independent_review" in rev_before.missing_evidence_for
+
+    repo_qual = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for batumilove/hermes-agent#4 at head 0c7459cc06 and batumilove/hermes-agent#4 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert repo_qual.requires_evidence and "independent_review" in repo_qual.missing_evidence_for

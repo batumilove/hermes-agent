@@ -1136,43 +1136,65 @@ def _missing_github_readback_evidence(
     return False
 
 
+def _collect_target_spans(scope: str, default_repo: str | None) -> list[tuple[int, int, str | None, str]]:
+    """Collect every target occurrence ``(start, end, repo, target)`` in ``scope``."""
+    spans: list[tuple[int, int, str | None, str]] = []
+    for m in _REPO_CLAIM_RE.finditer(scope):
+        if m.group(2):
+            spans.append((m.start(), m.end(), m.group(1).lower(), f"pr#{m.group(2)}"))
+    for pr_m in _PR_CLAIM_RE.finditer(scope):
+        if not any(s <= pr_m.start() < e for s, e, _, _ in spans):
+            spans.append((pr_m.start(), pr_m.end(), default_repo, f"pr#{pr_m.group(1)}"))
+    for issue_m in _ISSUE_CLAIM_RE.finditer(scope):
+        if not any(s <= issue_m.start() < e for s, e, _, _ in spans):
+            spans.append((issue_m.start(), issue_m.end(), default_repo, f"issue#{issue_m.group(1)}"))
+    for bm in _BRANCH_CLAIM_RE.finditer(scope):
+        branch_name = bm.group(1).rstrip(".,;:!?").lower()
+        if branch_name and branch_name not in {"to", "on", "in", "from", "into"}:
+            spans.append((bm.start(), bm.end(), default_repo, f"branch:{branch_name}"))
+    has_pr = any(t.startswith("pr#") for _, _, _, t in spans)
+    has_issue = any(t.startswith("issue#") for _, _, _, t in spans)
+    if has_pr or has_issue:
+        prefix_kind = "pr" if has_pr else "issue"
+        for bare_m in re.finditer(r"(?<!\w)#(\d+)\b", scope):
+            if not any(s <= bare_m.start() < e for s, e, _, _ in spans):
+                spans.append((bare_m.start(), bare_m.end(), default_repo, f"{prefix_kind}#{bare_m.group(1)}"))
+    spans.sort(key=lambda item: item[0])
+    return spans
+
+
 def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | None, str | None]]:
-    """Return paired ``(repo, target, revision)`` tuples bound per target occurrence within one sentence."""
+    """Return paired ``(repo, target, revision)`` tuples ensuring every target AND every revision is bound."""
     repo, targets, single_rev = _extract_claimed_github_refs(scope)
     if not targets:
         return [(repo, None, single_rev)]
     all_revs = list(_REV_CLAIM_RE.finditer(scope))
     if len(all_revs) <= 1:
         return [(repo, target, single_rev) for target in targets]
-    # Multiple revisions in one sentence: collect every target occurrence (including coordinated bare #N)
-    # and bind each revision to its owning target slice.
-    target_spans: list[tuple[int, int, str]] = []
-    for pr_m in _PR_CLAIM_RE.finditer(scope):
-        target_spans.append((pr_m.start(), pr_m.end(), f"pr#{pr_m.group(1)}"))
-    for issue_m in _ISSUE_CLAIM_RE.finditer(scope):
-        target_spans.append((issue_m.start(), issue_m.end(), f"issue#{issue_m.group(1)}"))
-    for bm in _BRANCH_CLAIM_RE.finditer(scope):
-        branch_name = bm.group(1).rstrip(".,;:!?").lower()
-        if branch_name and branch_name not in {"to", "on", "in", "from", "into"}:
-            target_spans.append((bm.start(), bm.end(), f"branch:{branch_name}"))
-    has_pr = any(t.startswith("pr#") for _, _, t in target_spans)
-    has_issue = any(t.startswith("issue#") for _, _, t in target_spans)
-    if has_pr or has_issue:
-        prefix_kind = "pr" if has_pr else "issue"
-        for bare_m in re.finditer(r"(?<!\w)#(\d+)\b", scope):
-            if not any(s <= bare_m.start() < e for s, e, _ in target_spans):
-                target_spans.append((bare_m.start(), bare_m.end(), f"{prefix_kind}#{bare_m.group(1)}"))
-    target_spans.sort(key=lambda item: item[0])
+    spans = _collect_target_spans(scope, repo)
+    if not spans:
+        return [(repo, target, single_rev) for target in targets]
+    revs_by_span: list[list[str]] = [[] for _ in spans]
+    for rev_m in all_revs:
+        rev_val = rev_m.group(1).lower()
+        owner_idx = 0
+        for idx, (s, _e, _r, _t) in enumerate(spans):
+            if s <= rev_m.start():
+                owner_idx = idx
+            else:
+                between = scope[rev_m.end() : s].strip().lower()
+                if between in {"of", "for", "on", "in", "of the", "for the"}:
+                    owner_idx = idx
+                break
+        revs_by_span[owner_idx].append(rev_val)
     pairs: list[tuple[str | None, str | None, str | None]] = []
-    for idx, (pos, _end_tok, target) in enumerate(target_spans):
-        end = target_spans[idx + 1][0] if idx + 1 < len(target_spans) else len(scope)
-        local_revs = [m.group(1).lower() for m in _REV_CLAIM_RE.finditer(scope[pos:end])]
-        if local_revs:
-            for rev in local_revs:
-                pairs.append((repo, target, rev))
+    for idx, (_s, _e, span_repo, target) in enumerate(spans):
+        if revs_by_span[idx]:
+            for rev_val in revs_by_span[idx]:
+                pairs.append((span_repo, target, rev_val))
         else:
-            pairs.append((repo, target, None))
-    return pairs or [(repo, target, single_rev) for target in targets]
+            pairs.append((span_repo, target, None))
+    return pairs
 
 
 def _missing_independent_review_evidence(
