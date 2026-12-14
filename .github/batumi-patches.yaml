@@ -2049,15 +2049,15 @@ patches:
     to the pinned official catalog plugin and PM-owned SDK selection.
   paths:
   - scripts/install_batumi_components.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/**
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/**
   - tests/plugins/external/langfuse_fixture.py
   - tests/plugins/external/test_langfuse*.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/LICENSE
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/README.md
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/SOURCE.json
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/__init__.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/plugin.yaml
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/pyproject.toml
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/LICENSE
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/README.md
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/SOURCE.json
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/__init__.py
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/plugin.yaml
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/pyproject.toml
   - tests/plugins/external/test_langfuse_dependencies.py
   - tests/plugins/external/test_langfuse_plugin.py
   - tests/plugins/external/test_langfuse_tracing.py

@@ -4,7 +4,7 @@ import importlib.util
 import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-PLUGIN_DIR = Path(__file__).parent / "fixtures" / "langfuse-e4bebe2"
+PLUGIN_DIR = Path(__file__).parent / "fixtures" / "langfuse-a42a3b2"
 MODULE_NAME = "frozen_langfuse_plugin"
 
 
