@@ -107,7 +107,14 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
         nonlocal sleep_calls
         sleep_calls += 1
         if clock is not None:
+            # The watcher may yield with the batch still in flight. Start the simulated
+            # minute only after the failed attempt has stamped its retry deadline.
+            delivery = getattr(runner, "_async_delivery_task", None)
+            if delivery is not None:
+                await asyncio.wait_for(delivery, timeout=10)
             clock.now += 60
+            # These two-tick retry cases exercise queue delivery independently of orphan recovery.
+            runner._orphan_sweep_finished_at = clock.now
         if sleep_calls >= count:
             runner._running = False
 
@@ -566,6 +573,9 @@ def test_concurrent_claims_share_the_same_narrow_delivery_seam():
 def test_failed_async_injection_is_retried_and_only_success_is_acked(
     monkeypatch, isolated_registry,
 ):
+    # Exercise the case where the watcher yields before the first delivery finishes.
+    from gateway import run_notifications_ledger as ledger
+    monkeypatch.setattr(ledger, "WATCHER_WAIT_S", 0)
     isolated = queue.Queue()
     monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
     isolated.put(_async_event())

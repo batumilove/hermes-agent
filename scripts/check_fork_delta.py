@@ -142,12 +142,12 @@ def load_manifest(path: Path, *, root: Path | None = None) -> tuple[Path, Path |
         _nonempty_string(patch.get("rationale"), f"{prefix}.rationale")
         _nonempty_string(patch.get("retirement"), f"{prefix}.retirement")
         tests = patch.get("tests")
-        if not isinstance(tests, list) or not all(
+        if not isinstance(tests, list) or not tests or not all(
             isinstance(test, str) and test.strip() for test in tests
         ):
             raise DeltaError(f"{prefix}.tests must be a non-empty string list")
         paths = patch.get("paths")
-        if not isinstance(paths, list) or not all(
+        if not isinstance(paths, list) or not paths or not all(
             isinstance(pattern, str) and pattern.strip() for pattern in paths
         ):
             raise DeltaError(f"{prefix}.paths must be a non-empty string list")

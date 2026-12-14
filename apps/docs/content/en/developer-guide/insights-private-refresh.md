@@ -4,11 +4,19 @@
 stage. It does not publish or replace a summary. Safe-read admission, schema
 pinning and descriptor-bound path guards still apply.
 
+Both Insights actions, `insights-validate` and `insights-refresh-stage`, come
+from the opt-in [batumi-insights plugin](https://github.com/batumilove/hermes-extensions)
+(`plugins/batumi-insights`); the runtime ships neither, and core `hermes state-db`
+offers `query` alone. The actions parse only after the plugin is installed under
+the profile's `plugins/` and listed in `plugins.enabled` (`hermes plugins enable
+batumi-insights`). `scripts/install_batumi_components.py` installs it at the
+commit `.github/batumi-components.lock.yaml` pins.
+
 Enabled in-process plugins may register additional actions with
 `ctx.register_cli_command(name, help, setup_fn, handler_fn, parent="state-db")`.
 The CLI supplies the action parser to `setup_fn`. Built-in actions take
-precedence, so installing a plugin cannot replace `query` or either built-in
-Insights action. Host-isolated plugins cannot register CLI commands.
+precedence, so installing a plugin cannot replace `query`. Host-isolated plugins
+cannot register CLI commands.
 
 Budgets are explicit, positive and finite:
 
