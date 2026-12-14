@@ -391,6 +391,7 @@ RUN mkdir -p /opt/hermes/node_modules/.bin && \
 # means the spectrum-ts patch is applied at build time. Layer-cached:
 # only re-runs when the sidecar manifests/patch change.
 COPY plugins/platforms/photon/sidecar/package.json \
+     plugins/platforms/photon/sidecar/.npmrc \
      plugins/platforms/photon/sidecar/package-lock.json \
      plugins/platforms/photon/sidecar/patch-spectrum-mixed-attachments.mjs \
      plugins/platforms/photon/sidecar/
