@@ -90,7 +90,7 @@ def test_rebind_publishes_only_after_off_lock_commit(tmp_path, monkeypatch, pers
         assert json.loads(rows[entry.session_key])["session_id"] == expected
         mirror = json.loads((tmp_path / "sessions" / "sessions.json").read_text(encoding="utf-8"))
         assert mirror[entry.session_key]["session_id"] == expected
-        assert store._pending_routing_generations == set()
+        assert store._state.pending_routing_generations == set()
     finally:
         io_guard.set_mode(previous_mode)
         store.close_all_db_handles()
@@ -105,18 +105,18 @@ def test_rebind_restores_candidate_bookkeeping_on_exception(tmp_path, monkeypatc
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="456", user_id="user")
     entry = store.get_or_create_session(source)
     parent, child = entry.session_id, entry.session_id + "_child"
-    generation = store._routing_generation
-    full_generation = store._last_full_snapshot_generation
-    had_revisions = hasattr(store, "_key_revisions")
-    revisions = dict(getattr(store, "_key_revisions", {}))
-    pending = set(store._pending_routing_generations)
+    generation = store._state.routing_generation
+    full_generation = store._state.last_full_snapshot_generation
+    revisions = dict(store._state.key_revisions)
+    pending = set(store._state.pending_routing_generations)
     seam = {
         "snapshot": "_routing_data_locked",
-        "revision": "_bump_key_revision_locked",
+        "revision": "bump_key_revision_locked",
         "register": "_register_pending_routing_generation",
         "persist": "_persist_routing_data",
     }[failure_phase]
-    original = getattr(store, seam)
+    owner = store._state if failure_phase == "revision" else store
+    original = getattr(owner, seam)
 
     def fail(*args, **kwargs):
         assert entry.session_id == parent
@@ -124,16 +124,15 @@ def test_rebind_restores_candidate_bookkeeping_on_exception(tmp_path, monkeypatc
             original(*args, **kwargs)
         raise RuntimeError("injected candidate failure")
 
-    monkeypatch.setattr(store, seam, fail)
+    monkeypatch.setattr(owner, seam, fail)
     try:
         with pytest.raises(RuntimeError, match="injected candidate failure"):
             store.rebind_session_id(entry.session_key, parent, child)
         assert entry.session_id == parent
-        assert store._routing_generation == generation
-        assert store._last_full_snapshot_generation == full_generation
-        assert hasattr(store, "_key_revisions") == had_revisions
-        assert getattr(store, "_key_revisions", {}) == revisions
-        assert store._pending_routing_generations == pending
+        assert store._state.routing_generation == generation
+        assert store._state.last_full_snapshot_generation == full_generation
+        assert store._state.key_revisions == revisions
+        assert store._state.pending_routing_generations == pending
         durable = store.load_durable_routing_entry(entry.session_key)
         assert durable["session_id"] == parent
     finally:

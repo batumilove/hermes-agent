@@ -233,10 +233,10 @@ class TestMarkResumePending:
                 self.marker_states.append((first.resume_pending, second.resume_pending))
                 return self.wrapped.__exit__(*args)
 
-        counting_lock = CountingLock(store._lock)
+        counting_lock = CountingLock(store._state.lock)
 
         with (
-            patch.object(store, "_lock", counting_lock),
+            patch.object(store._state, "lock", counting_lock),
             patch.object(
                 store,
                 "_persist_routing_data",
