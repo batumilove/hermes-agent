@@ -1416,7 +1416,7 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_update_takeover_recovery.py tests/e2e/core/upgrade/git/test_hostile_commit.py
   - scripts/run_tests.sh tests/hermes_cli/test_venv_sync_lifecycle.py tests/hermes_cli/test_update_launch_completion.py tests/hermes_cli/test_borrowed_home_launch.py tests/pm/test_source_update_launch.py tests/pm/test_takeover_preparation.py
   - scripts/run_tests.sh tests/gateway/test_lifecycle_lease.py tests/gateway/test_lifecycle_lease_operator.py
-    tests/hermes_cli/test_bounded_restart_controller.py tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
+    tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
     tests/hermes_cli/test_lifecycle_controller_crash.py tests/hermes_cli/test_lifecycle_coordination.py
     tests/hermes_cli/test_lifecycle_lease_cli.py tests/hermes_cli/test_update_lifecycle_lease.py tests/tools/test_terminal_self_repo_guard.py
   - python -m py_compile gateway/lifecycle_lease.py hermes_cli/lifecycle_coordination.py hermes_cli/lifecycle_lease_cmd.py
@@ -2345,10 +2345,8 @@ patches:
     drain marker refresh and cleanup to a unique owner, keep intake fail-closed if an owned marker is
     removed or replaced before replacement proof, accept an already-absent marker only during post-commit
     recovery, release drain ownership before startup acceptance, suppress scheduled and catch-up dispatch
-    for the full owned transaction, and run a sealed one-restart bounded-handoff transaction whose occupancy
-    and post-replacement acceptance are proven through PID-bound live status.
-    Keep native SystemdOperations tests in the Linux lane while pure controller
-    tests continue running on every host.
+    for the full owned transaction, and expose PID-bound live status for the sealed controller
+    and Linux acceptance suite maintained in the pinned hermes-ops component.
   paths:
   - tests/e2e/core/delivery/_cron_clock.py
   - tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
@@ -2356,14 +2354,12 @@ patches:
   - cron/scheduler_provider.py
   - gateway/drain_control.py
   - gateway/status.py
-  - hermes_cli/bounded_restart.py
   - tests/cron/scheduler/__init__.py
   - tests/cron/scheduler/test_maintenance_admission.py
   - tests/cron/test_scheduler_provider.py
   - tests/gateway/test_restart_interrupt_notice.py
   - tests/gateway/test_external_drain_control.py
   - tests/gateway/test_status.py
-  - tests/hermes_cli/test_bounded_restart_controller.py
   - tests/hermes_cli/test_web_server.py
   - hermes_cli/web_routers/actions.py
   - tests/hermes_cli/test_web_gateway_drain_ownership.py
@@ -2371,11 +2367,11 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
   - scripts/run_tests.sh tests/gateway/test_external_drain_control.py tests/gateway/test_restart_drain.py
     tests/gateway/test_gateway_shutdown.py tests/gateway/test_status.py
-  - scripts/run_tests.sh tests/hermes_cli/test_bounded_restart_controller.py
+  - python scripts/run_batumi_contracts.py --locked-components
   - scripts/run_tests.sh tests/cron/test_scheduler.py tests/cron/scheduler/test_maintenance_admission.py tests/cron/test_scheduler_provider.py tests/hermes_cli/test_web_server.py
   retirement: Remove when upstream provides equivalent canonical cross-process ownership, compare-and-delete
-    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and a sealed bounded-handoff
-    restart with PID-bound live occupancy and post-replacement acceptance.
+    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and PID-bound live
+    occupancy and post-replacement acceptance.
 - id: buzz-allowlisted-dm-metadata-fallback
   kind: compatibility
   rationale: Let explicitly allow-listed Buzz senders use relay-materialized DM conversations when kind-9

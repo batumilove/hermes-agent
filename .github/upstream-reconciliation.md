@@ -16,8 +16,23 @@ batch must not change the remote refs. Patch entries require nonempty paths and 
 
 Before changing component pins, run `python scripts/run_batumi_contracts.py --locked-components`
 against the proposed lock with read access to both repositories. This fetches the
-exact revisions into a temporary directory and runs their Insights and bounded restart
+exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
 suites without enabling plugins or installing a controller.
+
+## Restart controller migration
+
+Use the included `hermes update` for ordinary deployments. For separately authorized
+bounded restarts, follow `scripts/bounded-restart/README.md` at the locked hermes-ops
+commit. Install and verify the reviewed release with the gateway's PM interpreter
+before retiring the built-in controller on a host. Check for unfinished transactions
+and keep their original controller bytes and manifests available for recovery.
+Older skill recipes invoking `python -m hermes_cli.bounded_restart` are obsolete.
+For new transactions use the installed release and its printed SHA-256. Never
+reuse a manifest sealed for the old module with the new executable.
+
+The ops Linux workflow retains the pre-migration runtime for source parity.
+After removing the module, the local locked suite skips those source comparisons
+and still exercises the controller, installer and current gateway evidence writer.
 
 # Upstream reconciliation candidate, 2026-12-13
 

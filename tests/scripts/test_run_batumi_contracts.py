@@ -55,7 +55,7 @@ def test_list_can_select_one_contract(capsys):
     assert capsys.readouterr().out == "cron\n"
 
 
-@pytest.mark.parametrize("outcomes", [(3,), (0, 1), (0, 0, 0)])
+@pytest.mark.parametrize("outcomes", [(3,), (0, 1), (0, 0, 2), (0, 0, 0, 0)])
 def test_locked_suites_require_verified_checkouts_and_stop_on_failure(monkeypatch, tmp_path, outcomes):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     run = MagicMock(side_effect=[MagicMock(returncode=code) for code in outcomes])
@@ -69,8 +69,10 @@ def test_locked_suites_require_verified_checkouts_and_stop_on_failure(monkeypatc
     cache = Path(command[command.index("--cache-dir") + 1])
     assert not cache.parent.exists()
     assert len(suites) == len(outcomes) - 1
-    for call, component in zip(suites, ("hermes-extensions", "hermes-ops")):
-        assert Path(call.args[0][1]).is_relative_to(cache / component)
+    expected = ("hermes-extensions/plugins/batumi-insights/tests",
+                "hermes-ops/tests/bounded-restart", "hermes-ops/tests/gateway-diagnostics")
+    for call, suite in zip(suites, expected):
+        assert Path(call.args[0][1]) == cache / suite
         assert call.args[0][-2:] == ["-j", "2"]
         assert Path(call.kwargs["env"]["HERMES_HOME"]).parent == cache.parent
         assert Path(call.kwargs["env"]["HERMES_RUNTIME_DIR"]).parent == cache.parent

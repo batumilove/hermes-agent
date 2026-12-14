@@ -11,6 +11,6 @@ permissions:
 
 jobs:
   shadow:
-    uses: batumilove/hermes-ops/.github/workflows/shadow-validation.yml@35d110ec067e5ed3c58f6a3af019083beee2d0b1
+    uses: batumilove/hermes-ops/.github/workflows/shadow-validation.yml@6ab5870b38e27dffcef338d264ee8c8bcb55a7e1
     with:
       source_sha: ${{ github.event.pull_request.head.sha || github.sha }}
