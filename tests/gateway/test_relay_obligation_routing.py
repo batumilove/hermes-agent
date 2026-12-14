@@ -16,7 +16,7 @@ from gateway.relay.adapter import RelayAdapter
 from gateway.relay.transport import RelayTransport
 from gateway.relay.ws_transport import WebSocketRelayTransport
 from gateway.session import SessionSource
-from persistence_assembly import close_stores_under, profile_scope
+from persistence_assembly import close_stores_under, open_persistence, profile_scope
 from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tests.gateway.relay.stub_connector import StubConnector
 from tests.gateway.relay.test_relay_adapter import make_desc
@@ -399,3 +399,21 @@ async def test_a_relay_fronted_plugin_platform_is_replayed_at_boot_and_on_replac
     replay_on_relay_replacement(runner, adapter)
     await asyncio.gather(*runner._background_tasks)
     assert passes == [plugin]
+
+
+def test_deferred_final_captures_the_receiving_route_before_a_restart(tmp_path, monkeypatch):
+    adapter, _ = relay()
+    adapter._dm_user_by_chat["C1"] = "another-user"
+    runner = _ReplayHarness._runner()
+    runner._delivery_adapter_for = lambda source: adapter
+    source = SessionSource(platform=Platform.SLACK, chat_id="C1", **ROUTING)
+    event = SimpleNamespace(source=source, message_id="event")
+    handoff = SimpleNamespace(session_key="agent:worker:slack:shared", session_lineage="first",
+                              actions_for_text=lambda text: [{"action_kind": "finalize_turn", "payload": {}}])
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner.session_store = SimpleNamespace(persistence=store)
+        assert runner._prepare_final_response_handoff(handoff, text_content="reply", event=event)
+    close_stores_under(tmp_path)
+    monkeypatch.setattr(dl, "_owner_alive", lambda *_: False)
+    rows = dl.sweep_recoverable(db_path=tmp_path / "state.db")
+    assert [row["routing_metadata"] for row in rows] == [ROUTING]
