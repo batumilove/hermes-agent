@@ -214,7 +214,7 @@ def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcom
             stages[OutcomeStage.PUBLISHED_BRANCH] = MilestoneStatus.DONE
             if ref_note:
                 notes[OutcomeStage.PUBLISHED_BRANCH] = ref_note
-        elif action in {"pr_create", "pr_view"} and state in {"OPEN", ""}:
+        elif action == "pr_create" or (action == "pr_view" and state == "OPEN"):
             stages[OutcomeStage.OPEN_PR] = MilestoneStatus.DONE
             if ref_note:
                 notes[OutcomeStage.OPEN_PR] = ref_note

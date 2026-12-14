@@ -518,7 +518,10 @@ def _extract_trusted_shell_command(command: str) -> list[str] | None:
     segments: list[list[str]] = []
     current: list[str] = []
     for tok in tokens:
-        if tok in _UNSAFE_SHELL_CONTROL_TOKENS or any(op in tok for op in ("||", ";", "|", ">", "<")):
+        if tok != "&&" and (
+            tok in _UNSAFE_SHELL_CONTROL_TOKENS
+            or any(op in tok for op in ("&", ";", "|", ">", "<"))
+        ):
             return None
         if tok == "&&":
             if not current:
@@ -573,6 +576,8 @@ def _parse_gh_segment(
 ) -> SideEffectReceipt | None:
     if len(tokens) < 3:
         return None
+    if any(tok in {"--help", "-h", "--version", "--dry-run"} for tok in tokens[1:]):
+        return None
     noun, verb = tokens[1].lower(), tokens[2].lower()
     repo_flag = _flag_value(tokens[3:], ("--repo", "-R"))
     repo = repo_flag.lower() if repo_flag and "/" in repo_flag else None
@@ -586,10 +591,16 @@ def _parse_gh_segment(
         else:
             num = next((t.lstrip("#") for t in tokens[3:] if t.lstrip("#").isdigit()), None)
             target = f"pr#{num}" if num else None
-        state = "MERGED" if verb == "merge" and outcome == "succeeded" else ("OPEN" if verb == "create" and outcome == "succeeded" else None)
+        is_auto_merge = verb == "merge" and "--auto" in tokens[3:]
+        action = "pr_auto_merge_enable" if is_auto_merge else f"pr_{verb}"
+        state = (
+            "MERGED"
+            if verb == "merge" and not is_auto_merge and outcome == "succeeded"
+            else ("OPEN" if verb == "create" and outcome == "succeeded" else None)
+        )
         return SideEffectReceipt(
             domain="github",
-            action=f"pr_{verb}",
+            action=action,
             kind="mutation",
             outcome=outcome,
             tool_name=tool_name,
@@ -624,67 +635,85 @@ def _parse_gh_segment(
         )
 
     if noun in {"pr", "issue"} and verb in {"view", "checks", "status"}:
-        parsed_out: dict[str, Any] | None = None
-        stripped_out = output.strip()
-        if stripped_out.startswith("{"):
-            try:
-                loaded = json.loads(stripped_out)
-                if isinstance(loaded, dict):
-                    parsed_out = loaded
-            except ValueError:
-                parsed_out = None
-        if "--json" in tokens[3:] and outcome == "succeeded" and parsed_out is None:
-            outcome = "truncated"
-
-        target: str | None = None
-        revision: str | None = None
-        state: str | None = None
-        url: str | None = None
-        checks: tuple[dict[str, Any], ...] = ()
-
-        if parsed_out is not None:
-            url = parsed_out.get("url") if isinstance(parsed_out.get("url"), str) else None
-            if url:
-                m = _GITHUB_URL_RE.search(url)
-                if m:
-                    repo = m.group(1).lower()
-                    target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
-            if target is None and parsed_out.get("number") is not None:
-                target = f"{noun}#{parsed_out['number']}"
-            if isinstance(parsed_out.get("state"), str):
-                state = parsed_out["state"].upper()
-            oid = parsed_out.get("headRefOid") or parsed_out.get("head_sha")
-            if isinstance(oid, str) and oid.strip():
-                revision = oid.strip().lower()
-            rollup = parsed_out.get("statusCheckRollup")
-            if isinstance(rollup, list):
-                checks = tuple(dict(c) for c in rollup if isinstance(c, dict))
-        else:
-            url_match = _GITHUB_URL_RE.search(output)
-            if url_match:
-                url = url_match.group(0)
-                repo = url_match.group(1).lower()
-                target = f"{'pr' if url_match.group(2).lower() == 'pull' else 'issue'}#{url_match.group(3)}"
-            state_m = re.search(r"(?im)^state:\s*([A-Z]+)\b", output)
-            if state_m:
-                state = state_m.group(1).upper()
-
-        return SideEffectReceipt(
-            domain="github",
-            action=f"{noun}_{verb}",
-            kind="readback",
-            outcome=outcome,
-            tool_name=tool_name,
-            turn_id=turn_id,
-            repo=repo,
-            target=target,
-            revision=revision,
-            state=state,
-            url=url,
-            nested=nested,
-            review_checks=checks,
+        return _parse_gh_readback(
+            noun, verb, tokens[3:], output, repo=repo, outcome=outcome,
+            tool_name=tool_name, turn_id=turn_id, nested=nested,
         )
     return None
+
+
+def _parse_gh_readback(
+    noun: str,
+    verb: str,
+    rest: list[str],
+    output: str,
+    *,
+    repo: str | None,
+    outcome: ReceiptOutcome,
+    tool_name: str,
+    turn_id: str | None,
+    nested: bool,
+) -> SideEffectReceipt:
+    parsed_out: dict[str, Any] | None = None
+    stripped_out = output.strip()
+    if stripped_out.startswith("{"):
+        try:
+            loaded = json.loads(stripped_out)
+            if isinstance(loaded, dict):
+                parsed_out = loaded
+        except ValueError:
+            parsed_out = None
+    if "--json" in rest and outcome == "succeeded" and parsed_out is None:
+        outcome = "truncated"
+
+    target: str | None = None
+    revision: str | None = None
+    state: str | None = None
+    url: str | None = None
+    checks: tuple[dict[str, Any], ...] = ()
+
+    if parsed_out is not None:
+        url = parsed_out.get("url") if isinstance(parsed_out.get("url"), str) else None
+        if url:
+            m = _GITHUB_URL_RE.search(url)
+            if m:
+                repo = m.group(1).lower()
+                target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
+        if target is None and parsed_out.get("number") is not None:
+            target = f"{noun}#{parsed_out['number']}"
+        if isinstance(parsed_out.get("state"), str):
+            state = parsed_out["state"].upper()
+        oid = parsed_out.get("headRefOid") or parsed_out.get("head_sha")
+        if isinstance(oid, str) and oid.strip():
+            revision = oid.strip().lower()
+        rollup = parsed_out.get("statusCheckRollup")
+        if isinstance(rollup, list):
+            checks = tuple(dict(c) for c in rollup if isinstance(c, dict))
+    else:
+        url_match = _GITHUB_URL_RE.search(output)
+        if url_match:
+            url = url_match.group(0)
+            repo = url_match.group(1).lower()
+            target = f"{'pr' if url_match.group(2).lower() == 'pull' else 'issue'}#{url_match.group(3)}"
+        state_m = re.search(r"(?im)^state:\s*([A-Z]+)\b", output)
+        if state_m:
+            state = state_m.group(1).upper()
+
+    return SideEffectReceipt(
+        domain="github",
+        action=f"{noun}_{verb}",
+        kind="readback",
+        outcome=outcome,
+        tool_name=tool_name,
+        turn_id=turn_id,
+        repo=repo,
+        target=target,
+        revision=revision,
+        state=state,
+        url=url,
+        nested=nested,
+        review_checks=checks,
+    )
 
 
 def _parse_git_segment(
@@ -708,7 +737,7 @@ def _parse_git_segment(
     if idx >= len(tokens) or tokens[idx].lower() != "push":
         return None
     rest = tokens[idx + 1 :]
-    if any(flag in rest for flag in ("--dry-run", "-n")):
+    if any(flag in rest for flag in ("--dry-run", "-n", "--help", "-h")):
         return None
     positional = [t for t in rest if not t.startswith("-")]
     branch = positional[1] if len(positional) >= 2 else (positional[0] if positional else None)
@@ -800,10 +829,18 @@ def extract_side_effect_receipts(
             if m:
                 repo = m.group(1).lower()
                 target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
+        if "merge" in tool:
+            gh_action = "pr_merge"
+        elif "push" in tool:
+            gh_action = "branch_push"
+        elif any(tok in tool for tok in ("create", "open", "submit")):
+            gh_action = "issue_create" if "issue" in tool else "pr_create"
+        else:
+            gh_action = tool
         receipts.append(
             SideEffectReceipt(
                 domain="github",
-                action=tool,
+                action=gh_action,
                 kind="readback" if is_readback else "mutation",
                 outcome=outcome,
                 tool_name=tool,
@@ -855,11 +892,19 @@ def capture_tool_evidence_receipts(
     return tuple(r.to_dict() for r in combined)
 
 
-def _extract_claimed_github_refs(scope: str) -> tuple[str | None, str | None, str | None]:
-    """Extract optional (repo, target, revision) explicitly named in a claim scope."""
+_BRANCH_CLAIM_RE = re.compile(r"\bbranch\s+([a-z0-9][a-z0-9._/-]*)", re.IGNORECASE)
+
+
+def _extract_claimed_github_refs(scope: str) -> tuple[str | None, tuple[str, ...], str | None]:
+    """Extract optional (repo, targets, revision) explicitly named in a claim scope."""
     repo: str | None = None
-    target: str | None = None
+    targets: list[str] = []
     revision: str | None = None
+
+    for bm in _BRANCH_CLAIM_RE.finditer(scope):
+        branch_name = bm.group(1).rstrip(".,;:!?").lower()
+        if branch_name and branch_name not in {"to", "on", "in", "from", "into"}:
+            targets.append(f"branch:{branch_name}")
 
     for m in _REPO_CLAIM_RE.finditer(scope):
         candidate = m.group(1).lower()
@@ -867,8 +912,6 @@ def _extract_claimed_github_refs(scope: str) -> tuple[str | None, str | None, st
             continue
         prefix = scope[max(0, m.start() - 12) : m.start()]
         if re.search(r"\bbranch\s+$", prefix):
-            if target is None:
-                target = f"branch:{candidate}"
             continue
         owner, _ = candidate.split("/", 1)
         if owner in {"pr", "pull", "issue", "issues", "branch", "file", "status", "origin", "fix", "feat", "chore", "deploy", "sync"}:
@@ -877,22 +920,19 @@ def _extract_claimed_github_refs(scope: str) -> tuple[str | None, str | None, st
             continue
         repo = candidate
         if m.group(2):
-            target = f"pr#{m.group(2)}"
+            targets.append(f"pr#{m.group(2)}")
         break
 
-    pr_m = _PR_CLAIM_RE.search(scope)
-    if pr_m:
-        target = f"pr#{pr_m.group(1)}"
-    else:
-        issue_m = _ISSUE_CLAIM_RE.search(scope)
-        if issue_m:
-            target = f"issue#{issue_m.group(1)}"
+    for pr_m in _PR_CLAIM_RE.finditer(scope):
+        targets.append(f"pr#{pr_m.group(1)}")
+    for issue_m in _ISSUE_CLAIM_RE.finditer(scope):
+        targets.append(f"issue#{issue_m.group(1)}")
 
     rev_m = _REV_CLAIM_RE.search(scope)
     if rev_m:
         revision = rev_m.group(1).lower()
 
-    return repo, target, revision
+    return repo, tuple(dict.fromkeys(targets)), revision
 
 
 def _receipt_matches_claim(
@@ -910,10 +950,7 @@ def _receipt_matches_claim(
         return False
     if required_kind is not None and receipt.kind != required_kind:
         return False
-    if allowed_actions is not None and not (
-        receipt.action in allowed_actions
-        or (receipt.tool_name.startswith("github") and "legacy_github" in allowed_actions)
-    ):
+    if allowed_actions is not None and receipt.action not in allowed_actions:
         return False
     if required_state is not None and receipt.state != required_state:
         return False
@@ -992,17 +1029,17 @@ _GITHUB_MUTATION_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...], frozenset
     (
         ("created", "opened", "submitted"),
         ("github", "issue", "pull request", "pr"),
-        frozenset({"pr_create", "issue_create", "legacy_github"}),
+        frozenset({"pr_create", "issue_create"}),
     ),
     (
         ("merged",),
         ("github", "pull request", "pr"),
-        frozenset({"pr_merge", "legacy_github"}),
+        frozenset({"pr_merge"}),
     ),
     (
         ("pushed",),
         ("branch", "origin", "remote", "github", "repo", "repository", "commit", "commits", "pr", "pull request"),
-        frozenset({"branch_push", "legacy_github"}),
+        frozenset({"branch_push"}),
     ),
 )
 
@@ -1014,25 +1051,25 @@ def _missing_github_mutation_evidence(
     for verbs, context_terms, allowed_actions in _GITHUB_MUTATION_GROUPS:
         scopes = _matching_claim_scopes(final_response, verbs, context_terms=context_terms)
         for sentence, context_scope in scopes:
-            # Extract target and revision from the current sentence ONLY so an earlier
-            # sentence's PR number cannot leak into and substantiate a different claim.
-            sent_repo, target, revision = _extract_claimed_github_refs(sentence)
+            sent_repo, targets, revision = _extract_claimed_github_refs(sentence)
             ctx_repo, _, _ = _extract_claimed_github_refs(context_scope)
             repo = sent_repo or ctx_repo
+            required_targets: tuple[str | None, ...] = targets or (None,)
             if github_receipts:
-                if not any(
-                    _receipt_matches_claim(
-                        rec,
-                        required_kind="mutation",
-                        allowed_actions=allowed_actions,
-                        repo=repo,
-                        target=target,
-                        revision=revision,
-                        turn_id=turn_id,
-                    )
-                    for rec in github_receipts
-                ):
-                    return True
+                for target in required_targets:
+                    if not any(
+                        _receipt_matches_claim(
+                            rec,
+                            required_kind="mutation",
+                            allowed_actions=allowed_actions,
+                            repo=repo,
+                            target=target,
+                            revision=revision,
+                            turn_id=turn_id,
+                        )
+                        for rec in github_receipts
+                    ):
+                        return True
             elif "github" not in evidence:
                 return True
     return False
@@ -1054,24 +1091,25 @@ def _missing_github_readback_evidence(
         scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
         if _HISTORICAL_CLAIM_RE.search(scope):
             continue
-        repo, target, revision = _extract_claimed_github_refs(scope)
-        if not (repo or target or revision):
+        repo, targets, revision = _extract_claimed_github_refs(scope)
+        if not (repo or targets or revision):
             continue
         state_m = _PR_STATE_CLAIM_RE.search(scope)
         claimed_state = state_m.group(1).upper() if state_m else None
-        if not any(
-            _receipt_matches_claim(
-                rec,
-                required_kind=None,
-                required_state=claimed_state,
-                repo=repo,
-                target=target,
-                revision=revision,
-                turn_id=turn_id,
-            )
-            for rec in github_receipts
-        ):
-            return True
+        for target in targets or (None,):
+            if not any(
+                _receipt_matches_claim(
+                    rec,
+                    required_kind=None,
+                    required_state=claimed_state,
+                    repo=repo,
+                    target=target,
+                    revision=revision,
+                    turn_id=turn_id,
+                )
+                for rec in github_receipts
+            ):
+                return True
     return False
 
 
@@ -1088,22 +1126,23 @@ def _missing_independent_review_evidence(
         ) + 1
         sentence_end = cleaned_response.find("\n", match.end())
         scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
-        repo, target, revision = _extract_claimed_github_refs(scope)
-        matching_checks = [
-            c
-            for rec in receipts
-            if _receipt_matches_claim(
-                rec,
-                required_kind=None,
-                repo=repo,
-                target=target,
-                revision=revision,
-                turn_id=turn_id,
-            )
-            for c in rec.review_checks
-        ]
-        if summarize_review_checks(matching_checks) != ReviewStatus.INDEPENDENT_APPROVED:
-            return True
+        repo, targets, revision = _extract_claimed_github_refs(scope)
+        for target in targets or (None,):
+            matching_checks = [
+                c
+                for rec in receipts
+                if _receipt_matches_claim(
+                    rec,
+                    required_kind=None,
+                    repo=repo,
+                    target=target,
+                    revision=revision,
+                    turn_id=turn_id,
+                )
+                for c in rec.review_checks
+            ]
+            if summarize_review_checks(matching_checks) != ReviewStatus.INDEPENDENT_APPROVED:
+                return True
     return False
 
 
@@ -1118,7 +1157,11 @@ def evaluate_side_effect_evidence(
     ) and "send_message" not in evidence:
         missing.append("send_message")
 
-    cleaned_response = _strip_non_claim_spans(str(final_response or ""))
+    cleaned_response = (
+        _strip_non_claim_spans(str(final_response or ""))
+        .replace("\u2019", "'")
+        .replace("\u2018", "'")
+    )
     if _missing_github_mutation_evidence(final_response, evidence, receipts, turn_id) or (
         _missing_github_readback_evidence(cleaned_response, receipts, turn_id)
     ):
@@ -1212,6 +1255,9 @@ def _split_warning_blocks(text: str) -> list[tuple[str, bool, str]]:
             flush()
             in_warning = True
             buf.append(line)
+        elif in_warning and not (stripped_line.startswith(("- ", "* ")) or line[:1] in (" ", "\t")):
+            flush()
+            buf.append(line)
         else:
             buf.append(line)
     flush()
@@ -1275,7 +1321,20 @@ def build_side_effect_evidence_footer(
         "Require a tool result handle/status/readback before treating the claim as complete."
     )
     _, receipts = _collect_turn_evidence(messages, turn_id=turn_id)
-    github_receipts = [r for r in receipts if r.domain == "github" and r.outcome == "succeeded"]
+    cleaned = _strip_non_claim_spans(str(final_response or "")).lower()
+    claimed_repo, claimed_targets, claimed_rev = _extract_claimed_github_refs(cleaned)
+    github_receipts = [
+        r
+        for r in receipts
+        if r.domain == "github"
+        and r.outcome == "succeeded"
+        and (claimed_repo is None or r.repo == claimed_repo)
+        and (not claimed_targets or r.target in claimed_targets)
+        and (
+            claimed_rev is None
+            or (r.revision is not None and (r.revision.startswith(claimed_rev) or claimed_rev.startswith(r.revision)))
+        )
+    ]
     if github_receipts and ({"github", "independent_review"} & set(decision.missing_evidence_for)):
         report = build_outcome_report_from_receipts(github_receipts)
         footer = f"{footer}\n{format_partial_outcome_report(report)}"

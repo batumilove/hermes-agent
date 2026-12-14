@@ -518,3 +518,94 @@ def test_negated_readback_and_warning_dedup_whitespace_preservation():
 
     ordinary = "Paragraph 1\n\n\nParagraph 2   \n"
     assert deduplicate_response_warnings(ordinary) == ordinary
+
+
+def test_second_review_edge_cases_all_fail_closed():
+    """Attached &, --help/--auto, legacy github action binding, multi-PR/branch binding, trailing text, typographic negation."""
+    # 1. Attached background operator &
+    attached_amp = _terminal_msg(
+        "gh pr merge 4 -R batumilove/hermes-agent --squash& true",
+        {"output": "", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, attached_amp],
+        "I merged PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 2. --help and --auto do not prove completed merge
+    for flag in ("--help", "--auto"):
+        msg = _terminal_msg(
+            f"gh pr merge 4 -R batumilove/hermes-agent {flag}",
+            {"output": "ok", "exit_code": 0, "error": None},
+            turn_id="turn-1",
+        )
+        assert evaluate_side_effect_evidence(
+            [{"role": "user", "content": "merge"}, msg],
+            "I merged PR #4 in batumilove/hermes-agent.",
+            turn_id="turn-1",
+        ).requires_evidence
+
+    # 3. Legacy github_create_pr cannot satisfy a merge claim
+    legacy_create = {
+        "role": "tool",
+        "name": "github_create_pr",
+        "content": json.dumps({"url": "https://github.com/batumilove/hermes-agent/pull/4"}),
+        "_side_effect_evidence_succeeded": True,
+    }
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, legacy_create],
+        "I merged PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 4. Branch main != fix/foo, and multi-PR "PR #4 and PR #5" requires both
+    push_fix = _terminal_msg(
+        "git push origin fix/foo",
+        {"output": "To github.com:batumilove/hermes-agent.git\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "push"}, push_fix],
+        "I pushed branch main to origin.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    merge_pr4 = _terminal_msg(
+        "gh pr merge 4 -R batumilove/hermes-agent",
+        {"output": "https://github.com/batumilove/hermes-agent/pull/4\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, merge_pr4],
+        "I merged PR #4 and PR #5 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 5. Outcome report does not claim PR #4's approval for PR #5, and state-less pr_view != open PR: done
+    pr4_approved = _terminal_msg(
+        "gh pr view 4 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=4,
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "status": "COMPLETED"}],
+        ),
+        turn_id="turn-1",
+    )
+    footer_pr5 = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "review"}, pr4_approved],
+        "Independent review passed for PR #5 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in footer_pr5.lower()
+
+    # 6. Warning dedup with trailing ordinary text
+    trailing = "⚠ warning\n⚠ warning\nDone."
+    assert deduplicate_response_warnings(trailing) == "⚠ warning\nDone."
+
+    # 7. Typographic apostrophe in negated readback
+    assert not evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}],
+        "I couldn\u2019t verify PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
