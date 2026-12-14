@@ -1137,29 +1137,41 @@ def _missing_github_readback_evidence(
 
 
 def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | None, str | None]]:
-    """Return paired ``(repo, target, revision)`` tuples bound per target within one sentence."""
+    """Return paired ``(repo, target, revision)`` tuples bound per target occurrence within one sentence."""
     repo, targets, single_rev = _extract_claimed_github_refs(scope)
     if not targets:
         return [(repo, None, single_rev)]
     all_revs = list(_REV_CLAIM_RE.finditer(scope))
-    if len(targets) == 1 or len(all_revs) <= 1:
+    if len(all_revs) <= 1:
         return [(repo, target, single_rev) for target in targets]
-    # Multiple targets AND multiple revisions in one sentence: bind each revision to its owning target slice.
-    target_spans: list[tuple[int, str]] = []
+    # Multiple revisions in one sentence: collect every target occurrence (including coordinated bare #N)
+    # and bind each revision to its owning target slice.
+    target_spans: list[tuple[int, int, str]] = []
     for pr_m in _PR_CLAIM_RE.finditer(scope):
-        target_spans.append((pr_m.start(), f"pr#{pr_m.group(1)}"))
+        target_spans.append((pr_m.start(), pr_m.end(), f"pr#{pr_m.group(1)}"))
     for issue_m in _ISSUE_CLAIM_RE.finditer(scope):
-        target_spans.append((issue_m.start(), f"issue#{issue_m.group(1)}"))
+        target_spans.append((issue_m.start(), issue_m.end(), f"issue#{issue_m.group(1)}"))
     for bm in _BRANCH_CLAIM_RE.finditer(scope):
         branch_name = bm.group(1).rstrip(".,;:!?").lower()
         if branch_name and branch_name not in {"to", "on", "in", "from", "into"}:
-            target_spans.append((bm.start(), f"branch:{branch_name}"))
+            target_spans.append((bm.start(), bm.end(), f"branch:{branch_name}"))
+    has_pr = any(t.startswith("pr#") for _, _, t in target_spans)
+    has_issue = any(t.startswith("issue#") for _, _, t in target_spans)
+    if has_pr or has_issue:
+        prefix_kind = "pr" if has_pr else "issue"
+        for bare_m in re.finditer(r"(?<!\w)#(\d+)\b", scope):
+            if not any(s <= bare_m.start() < e for s, e, _ in target_spans):
+                target_spans.append((bare_m.start(), bare_m.end(), f"{prefix_kind}#{bare_m.group(1)}"))
     target_spans.sort(key=lambda item: item[0])
     pairs: list[tuple[str | None, str | None, str | None]] = []
-    for idx, (pos, target) in enumerate(target_spans):
+    for idx, (pos, _end_tok, target) in enumerate(target_spans):
         end = target_spans[idx + 1][0] if idx + 1 < len(target_spans) else len(scope)
-        local_rev_m = _REV_CLAIM_RE.search(scope[pos:end])
-        pairs.append((repo, target, local_rev_m.group(1).lower() if local_rev_m else None))
+        local_revs = [m.group(1).lower() for m in _REV_CLAIM_RE.finditer(scope[pos:end])]
+        if local_revs:
+            for rev in local_revs:
+                pairs.append((repo, target, rev))
+        else:
+            pairs.append((repo, target, None))
     return pairs or [(repo, target, single_rev) for target in targets]
 
 

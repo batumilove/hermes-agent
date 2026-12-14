@@ -782,3 +782,18 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert "independent review passed" not in mixed_satisfied_footer.lower()
+
+    # 11. Coordinated bare #5 with distinct rev + repeated PR #4 with distinct revs
+    bare_coord = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 at head 0c7459cc06 and #5 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert bare_coord.requires_evidence and "independent_review" in bare_coord.missing_evidence_for
+
+    repeated_pr = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 at head 0c7459cc06 and PR #4 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert repeated_pr.requires_evidence and "independent_review" in repeated_pr.missing_evidence_for
