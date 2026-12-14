@@ -1173,8 +1173,14 @@ def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | No
             return [(repo, None, m.group(1).lower()) for m in all_revs]
         return [(repo, None, None)]
     if len(all_revs) == 1 and all_revs[0].start() > spans[-1][1]:
-        shared_rev = all_revs[0].group(1).lower()
-        return [(span_repo, target, shared_rev) for _s, _e, span_repo, target in spans]
+        between_tail = scope[spans[-1][1] : all_revs[0].start()].lower()
+        directly_coordinated = len(spans) > 1 and all(
+            re.fullmatch(r"[\s,]*(?:and|&|,)\s*", scope[spans[i][1] : spans[i + 1][0]], re.IGNORECASE)
+            for i in range(len(spans) - 1)
+        )
+        if directly_coordinated or re.search(r"\b(?:both|all|each)\b", between_tail):
+            shared_rev = all_revs[0].group(1).lower()
+            return [(span_repo, target, shared_rev) for _s, _e, span_repo, target in spans]
     revs_by_span: list[list[str]] = [[] for _ in spans]
     for rev_m in all_revs:
         rev_val = rev_m.group(1).lower()

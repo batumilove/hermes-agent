@@ -844,3 +844,11 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert shared_rev.requires_evidence and "independent_review" in shared_rev.missing_evidence_for
+
+    # Separate independent clauses do NOT share PR #5's trailing revision with PR #4.
+    independent_clauses = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved, pr5_deadbeef],
+        "Independent review passed for PR #4, and independent review passed for PR #5 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert not independent_clauses.requires_evidence
