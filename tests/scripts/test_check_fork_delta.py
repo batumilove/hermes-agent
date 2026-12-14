@@ -233,6 +233,37 @@ def test_check_delta_counts_a_deleted_upstream_path_as_an_unowned_delta(
     assert report["unexplained"] == ["base.txt", "outside.txt"]
 
 
+def test_missing_test_target_is_checked_in_selected_commit(tmp_path: Path) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["**"])
+    data = yaml.safe_load(manifest.read_text())
+    data["patches"][0]["tests"] = ["scripts/run_tests.sh tests/test_old.py::test_contract"]
+    manifest.write_text(yaml.safe_dump(data))
+    (repo / "tests").mkdir()
+    (repo / "tests/test_old.py").touch()
+    with pytest.raises(MODULE.DeltaError, match="owned.*tests/test_old.py"):
+        MODULE.check_delta(manifest, cwd=repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "track the test")
+    (repo / "tests/test_old.py").unlink()
+    assert not MODULE.check_delta(manifest, cwd=repo)["unexplained"]
+
+
+def test_upstream_review_separates_matching_and_divergent_changes(tmp_path: Path) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["**"])
+    fork = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "official", "HEAD^")
+    (repo / "src").mkdir()
+    (repo / "src/owned.py").write_text("owned = True\n")
+    (repo / "outside.txt").write_text("different\n")
+    (repo / "only-official.txt").touch()
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "upstream changes")
+    _git(repo, "checkout", "-q", fork)
+    report = MODULE.check_delta(manifest, cwd=repo, official_tip="official")
+    assert report["upstream_review"]["matching"] == ["src/owned.py"]
+    assert report["upstream_review"]["divergent"] == ["outside.txt"]
+
+
 def _bind_cli_repository(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     monkeypatch.setattr(MODULE, "check_delta", partial(MODULE.check_delta, cwd=repo))
     monkeypatch.setattr(

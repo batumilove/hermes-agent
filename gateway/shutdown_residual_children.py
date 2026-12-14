@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.shutdown_forensics import _read_proc_field
+from hermes_cli._subprocess_compat import process_start_time_stdlib
 
 logger = logging.getLogger(__name__)
 
@@ -122,16 +123,6 @@ def _redacted_command_description(pid: int) -> Optional[str]:
     return "[redacted]"
 
 
-def _process_start_ticks(pid: int) -> int | None:
-    """Bounded Linux stat read; field22 follows the parenthesized command."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
-            fields = handle.read(4096).rsplit(")", 1)[1].split()
-        return int(fields[19])
-    except (OSError, ValueError, IndexError):
-        return None
-
-
 def _residual_process_record(pid: int, registered: set | None) -> dict[str, Any]:
     record: dict[str, Any] = {"pid": pid}
     ppid = _read_proc_field(pid, "PPid")
@@ -144,7 +135,7 @@ def _residual_process_record(pid: int, registered: set | None) -> dict[str, Any]
         value = _read_proc_field(pid, key.title())
         if value is not None:
             record[key] = value[:limit]
-    start = _process_start_ticks(pid)
+    start = process_start_time_stdlib(pid)
     if start is not None:
         record["start_ticks"] = start
     command = _redacted_command_description(pid)
