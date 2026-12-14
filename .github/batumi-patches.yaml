@@ -15,7 +15,23 @@ patches:
   - gateway/run_turn_runner_approval_settle.py
   - gateway/slash_commands.py
   - gateway/telegram_approval_diagnostic.py
+  - locales/af.yaml
+  - locales/ar.yaml
+  - locales/de.yaml
   - locales/en.yaml
+  - locales/es.yaml
+  - locales/fr.yaml
+  - locales/ga.yaml
+  - locales/hu.yaml
+  - locales/it.yaml
+  - locales/ja.yaml
+  - locales/ko.yaml
+  - locales/pt.yaml
+  - locales/ru.yaml
+  - locales/tr.yaml
+  - locales/uk.yaml
+  - locales/zh.yaml
+  - locales/zh-hant.yaml
   - plugins/platforms/telegram/adapter.py
   - plugins/platforms/telegram/adapter_thread_retry.py
   - plugins/platforms/telegram/approval_delivery.py
@@ -24,6 +40,7 @@ patches:
   - tests/gateway/test_telegram_approval_diagnostic.py
   - tests/gateway/test_telegram_approval_placement.py
   tests:
+  - scripts/run_tests.sh tests/agent/test_i18n.py
   - scripts/run_tests.sh tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py tests/gateway/test_telegram_approval_placement.py
   retirement: Remove when upstream verifies private-topic delivery, retires expired approval cards
     and provides an equivalent owner-only placement diagnostic.
