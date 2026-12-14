@@ -5,6 +5,18 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: goal-finalization-retry
+  kind: operations
+  rationale: Preserve synthetic goal continuations through transient delivery barriers without merging human messages into them.
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/platforms/base.py
+  - gateway/platforms/event.py
+  - tests/gateway/test_goal_continuation_drain.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
 - id: ci-runner-starvation-retry
   kind: operations
   rationale: Re-run a CI run whose only failures are infrastructure cancellations, either macOS-only jobs
