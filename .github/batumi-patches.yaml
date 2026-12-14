@@ -69,6 +69,18 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_buzz_attachment_auth_regression.py tests/gateway/test_buzz_quoted_parent_regression.py tests/gateway/test_buzz_adapter.py tests/gateway/buzz_adapter/test_dm_classification.py tests/gateway/buzz_adapter/test_media_directives.py
   retirement: Remove when upstream provides authenticated native attachment reads
     and authorized quoted-parent context with equivalent routing and integrity checks.
+- id: ci-cache-log-key-classification
+  kind: operations
+  rationale: Distinguish exact cache hits from fallback hits using the restore-key marker
+    before the colon. A primary key can contain the same text without being a fallback.
+  paths:
+  - scripts/ci/cache_report.py
+  - tests/ci/test_cache_report.py
+  tests:
+  - scripts/run_tests.sh tests/ci/test_cache_report.py
+  - python3 scripts/check_fork_delta.py
+  retirement: Remove when upstream distinguishes the log marker from key text and covers
+    exact and fallback hits with and without a declared input key.
 - id: ci-timing-baseline-provenance
   kind: operations
   rationale: Preserve and HTML-escape the timing baseline's actual source branch instead of labeling
