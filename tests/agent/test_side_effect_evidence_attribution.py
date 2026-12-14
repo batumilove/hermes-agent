@@ -28,6 +28,7 @@ from agent.outcome_reporting import (
     format_partial_outcome_report,
 )
 from agent.side_effect_evidence import (
+    capture_tool_evidence_receipts,
     build_side_effect_evidence_footer,
     deduplicate_response_warnings,
     evaluate_side_effect_evidence,
@@ -852,3 +853,40 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert not independent_clauses.requires_evidence
+
+
+def test_tuple_receipts_and_repo_trailing_punctuation_are_accepted():
+    """Direct tuple output from capture_tool_evidence_receipts and repo slugs followed by punctuation."""
+    raw_out = json.dumps(
+        {
+            "output": json.dumps({"number": 589, "state": "OPEN", "headRefOid": "210142c4e23"}),
+            "exit_code": 0,
+        }
+    )
+    receipts_tuple = capture_tool_evidence_receipts(
+        "terminal",
+        {"command": "gh pr view 589 --repo batumilove/hermes-agent --json number,state,headRefOid"},
+        raw_out,
+        nested_receipts=[],
+        succeeded=True,
+        turn_id="turn-tuple",
+    )
+    assert isinstance(receipts_tuple, tuple)
+    msg = {
+        "role": "tool",
+        "name": "terminal",
+        "content": raw_out,
+        "_side_effect_evidence_succeeded": True,
+        "_side_effect_evidence_receipts": receipts_tuple,
+    }
+    for response in (
+        "Checked PR #589 in batumilove/hermes-agent: state is OPEN at head 210142c4e23.",
+        "Checked PR #589 in batumilove/hermes-agent, state is OPEN at head 210142c4e23.",
+        "Checked PR #589 in batumilove/hermes-agent; state is OPEN at head 210142c4e23.",
+    ):
+        decision = evaluate_side_effect_evidence(
+            [{"role": "user", "content": "check"}, msg],
+            response,
+            turn_id="turn-tuple",
+        )
+        assert not decision.requires_evidence, (response, decision)
