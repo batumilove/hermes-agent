@@ -104,6 +104,8 @@ jobs:
       test-commit: ${{ steps.admit.outputs.test-commit }}
       darwin-arm64-receipt-url: ${{ steps.admit.outputs.darwin-arm64-receipt-url }}
       darwin-arm64-receipt-sha256: ${{ steps.admit.outputs.darwin-arm64-receipt-sha256 }}
+      darwin-x64-receipt-url: ${{ steps.admit.outputs.darwin-x64-receipt-url }}
+      darwin-x64-receipt-sha256: ${{ steps.admit.outputs.darwin-x64-receipt-sha256 }}
       win32-bundle-receipt-url: ${{ steps.admit.outputs.win32-bundle-receipt-url }}
       win32-bundle-receipt-sha256: ${{ steps.admit.outputs.win32-bundle-receipt-sha256 }}
     steps:
@@ -432,7 +434,7 @@ jobs:
     if: >-
       !cancelled() && needs.admit.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['smoke-darwin-x64']
-      && needs.candidates-darwin-x64.result == 'success'
+      && (needs.candidates-darwin-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-x64'))
     permissions:
       contents: read
     strategy:
@@ -452,8 +454,8 @@ jobs:
       channel-build: ''
       channel-request-sha256: ''
       controller-sha: ${{ github.sha }}
-      public-base: ${{ needs.candidates-darwin-x64.outputs.public-base }}
-      public-root: ${{ needs.candidates-darwin-x64.outputs.public-root }}
+      public-base: ${{ needs.candidates-darwin-x64.outputs.public-base || needs.admit.outputs.public-base }}
+      public-root: ${{ needs.candidates-darwin-x64.outputs.public-root || needs.admit.outputs.public-base }}
       disposable-run: ''
 
   smoke-win32-x64:
@@ -594,7 +596,9 @@ jobs:
   transitions-darwin-x64:
     name: Pin actual OLD and NEW signed packages (darwin-x64)
     needs: [admit, candidates-darwin-x64]
-    if: fromJSON(needs.admit.outputs.jobs)['transitions-darwin-x64']
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['transitions-darwin-x64']
+      && (needs.candidates-darwin-x64.result == 'success' || contains(fromJSON(needs.admit.outputs.reused), 'candidates-darwin-x64'))
     runs-on: ubuntu-latest
     environment: release-signing
     outputs:
@@ -615,8 +619,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT: darwin-x64
-          RECEIPT_URL: ${{ needs.candidates-darwin-x64.outputs.darwin-x64-receipt-url }}
-          RECEIPT_SHA256: ${{ needs.candidates-darwin-x64.outputs.darwin-x64-receipt-sha256 }}
+          RECEIPT_URL: ${{ needs.candidates-darwin-x64.outputs.darwin-x64-receipt-url || needs.admit.outputs.darwin-x64-receipt-url }}
+          RECEIPT_SHA256: ${{ needs.candidates-darwin-x64.outputs.darwin-x64-receipt-sha256 || needs.admit.outputs.darwin-x64-receipt-sha256 }}
           RELEASE_TAG: ${{ needs.admit.outputs.tag }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_CLAIM_OBJECT: ${{ needs.admit.outputs.claim-object }}
@@ -829,14 +833,20 @@ jobs:
   macos-packaged-x64:
     name: macOS x64 signed-package acceptance
     needs: [admit, transitions-darwin-x64]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['macos-packaged-x64'] && needs.transitions-darwin-x64.outputs.baseline != 'none'
+    # Without a published stable baseline there is no OLD package to upgrade from. Explicit
+    # results: a retry that reuses the candidate build leaves a skipped ancestor, which the
+    # implicit success() would inherit and skip this test with.
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && needs.transitions-darwin-x64.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['macos-packaged-x64'] && needs.transitions-darwin-x64.outputs.baseline != 'none'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-darwin-x64.outputs.macos) }}
     uses: ./.github/workflows/install-e2e-macos-bundled.yml
     with:
       commit: ${{ needs.admit.outputs.commit }}
+      # A retry's test overlay (release.py retry --test-ref): test code only; packages stay `commit`.
+      tested-commit: ${{ needs.admit.outputs.test-commit }}
       install-method: packaged-app
       update-method: open-app-update
       install-ref: ${{ matrix.old }}

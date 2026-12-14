@@ -3172,6 +3172,7 @@ patches:
   - scripts/releases/entrypoint.py
   - scripts/releases/job_groups.py
   - scripts/releases/lanes.py
+  - scripts/releases/resume.py
   - scripts/releases/stable.py
   - scripts/render-builds-table.py
   - setup-hermes.ps1

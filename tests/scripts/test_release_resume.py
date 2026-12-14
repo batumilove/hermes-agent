@@ -31,6 +31,13 @@ def test_stage_reuses_every_earlier_stage_and_reruns_the_rest():
     assert not chosen.reused & chosen.fresh
 
 
+def test_intel_retry_reuses_the_build_and_reruns_its_consumers_after_a_rebuild():
+    assert "candidates-darwin-x64" in _plan("smoke").reused
+    rebuilt = _plan("failed", rerun=["candidates-darwin-x64"])
+    assert {"candidates-darwin-x64", "smoke-darwin-x64", "macos-packaged-x64"} <= rebuilt.fresh
+    assert "candidates-darwin-arm64" in rebuilt.reused
+
+
 def test_gates_reuse_every_job_and_switch_their_run_flags_off():
     chosen = _plan("gates")
     flags = chosen.jobs(RUNS)
