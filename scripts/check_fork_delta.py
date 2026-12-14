@@ -7,6 +7,7 @@ import argparse
 import fnmatch
 import json
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ class PatchOwner:
     patch_id: str
     kind: str
     paths: tuple[str, ...]
+    tests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,7 @@ class UpstreamRelationship:
     base: str
     contributor_base: str
     mode: str
+    official_tip: str | None = None
 
 
 def _git(*args: str, cwd: Path = ROOT) -> str:
@@ -151,7 +154,7 @@ def load_manifest(path: Path, *, root: Path | None = None) -> tuple[Path, Path |
             isinstance(pattern, str) and pattern.strip() for pattern in paths
         ):
             raise DeltaError(f"{prefix}.paths must be a non-empty string list")
-        owners.append(PatchOwner(patch_id, kind, tuple(paths)))
+        owners.append(PatchOwner(patch_id, kind, tuple(paths), tuple(tests)))
     return base_file, provenance_file, owners
 
 
@@ -235,7 +238,7 @@ def resolve_upstream_relationship(
     if direct:
         if official_tip is not None and not _is_ancestor(base, official_tip, cwd=cwd):
             raise DeltaError("recorded upstream base is not in the trusted official upstream history")
-        return UpstreamRelationship(base, base, "direct")
+        return UpstreamRelationship(base, base, "direct", official_tip)
     if provenance_file is None:
         raise DeltaError("recorded upstream base is not an ancestor and no provenance file is configured")
 
@@ -253,7 +256,7 @@ def resolve_upstream_relationship(
                 raise DeltaError("recorded upstream base is not in the trusted official upstream history")
         except fork_provenance.ProvenanceError as error:
             raise DeltaError(str(error)) from error
-        return UpstreamRelationship(base, imported, "tree-import")
+        return UpstreamRelationship(base, imported, "tree-import", official_tip)
     source = provenance["source_head"]
     squash = provenance["squash_commit"]
     fetch_provenance_source(manifest_path, head=head, cwd=cwd)
@@ -273,7 +276,7 @@ def resolve_upstream_relationship(
         raise DeltaError("recorded sync source does not contain the recorded upstream base")
     if official_tip is not None and not _is_ancestor(base, official_tip, cwd=cwd):
         raise DeltaError("recorded upstream base is not in the trusted official upstream history")
-    return UpstreamRelationship(base, squash, "squash-sync")
+    return UpstreamRelationship(base, squash, "squash-sync", official_tip)
 
 
 def resolve_contributor_base(
@@ -356,6 +359,36 @@ def classify_paths(paths: list[str], owners: list[PatchOwner]) -> dict[str, list
     return classified
 
 
+def _check_test_targets(owners: list[PatchOwner], head: str, cwd: Path) -> None:
+    """Check literal runner targets against the commit without executing manifest commands."""
+    tracked = set(_git("ls-tree", "-rt", "--name-only", head, "--", "tests", cwd=cwd).splitlines())
+    missing = []
+    for owner in owners:
+        for command in owner.tests:
+            if not command.startswith("scripts/run_tests.sh "):
+                continue
+            try:
+                args = shlex.split(command)
+            except ValueError as exc:
+                raise DeltaError(f"{owner.patch_id}: invalid runner command: {exc}") from exc
+            for arg in args[1:]:
+                path = arg.partition("::")[0].rstrip("/")
+                if path.startswith("tests/") and not any(c in path for c in "*?[") and path not in tracked:
+                    missing.append(f"{owner.patch_id}: {path}")
+    if missing:
+        raise DeltaError("missing test targets in selected commit: " + ", ".join(missing))
+
+
+def _upstream_review(base: str, head: str, tip: str, cwd: Path) -> dict[str, Any]:
+    """Flag shared edits for review without treating overlap as a merge conflict."""
+    def changed(left: str, right: str) -> set[str]:
+        return set(_git("diff", "--name-only", "--no-renames", left, right, cwd=cwd).splitlines())
+
+    shared = changed(base, head) & changed(base, tip)
+    divergent = shared & changed(head, tip)
+    return {"tip": tip, "matching": sorted(shared - divergent), "divergent": sorted(divergent)}
+
+
 def check_delta(
     manifest_path: Path,
     *,
@@ -365,8 +398,10 @@ def check_delta(
 ) -> dict[str, Any]:
     _, _, owners = load_manifest(manifest_path, root=cwd)
     relationship = resolve_upstream_relationship(manifest_path, head=head, cwd=cwd, official_tip=official_tip)
+    official_tip = relationship.official_tip
     base = relationship.base
     resolved_head = _git("rev-parse", head, cwd=cwd)
+    _check_test_targets(owners, resolved_head, cwd)
     changed = _git(
         "diff",
         "--name-only",
@@ -381,6 +416,7 @@ def check_delta(
         "contributor_base": relationship.contributor_base,
         "provenance": relationship.mode,
         "changed_count": len(changed),
+        "upstream_review": _upstream_review(base, resolved_head, official_tip, cwd) if official_tip else None,
         "unexplained": classified.pop("unexplained"),
         "patches": {key: value for key, value in classified.items() if value},
     }
@@ -426,6 +462,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         for patch_id, paths in sorted(report["patches"].items()):
             print(f"  {patch_id}: {len(paths)}")
+        if review := report["upstream_review"]:
+            print(f"Upstream tip: {review['tip']}")
+            for category in ("matching", "divergent"):
+                paths = review[category]
+                print(f"Shared upstream edits ({category}): {len(paths)}")
+                for path in paths:
+                    print(f"  {path}")
         if report["unexplained"]:
             print("Unexplained paths:", file=sys.stderr)
             for path in report["unexplained"]:

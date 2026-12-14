@@ -52,6 +52,18 @@ def _mark_gateway_draining(runner) -> None:
         runner._draining = True
 
 
+def _startup_status_state(runner, *, default_state: str, drain_active: bool) -> tuple[str, int]:
+    """Acknowledge the drain verdict on ``runner`` and pick the startup state to publish."""
+    runner._external_drain_active = drain_active
+    startup_should_abort = getattr(runner, "_startup_should_abort", None)
+    aborting = callable(startup_should_abort) and bool(startup_should_abort())
+    active_work_count = getattr(runner, "_active_work_count", None)
+    active_agents = active_work_count() if callable(active_work_count) else 0
+    if aborting:
+        return "stopping", active_agents
+    return ("draining" if drain_active else default_state), active_agents
+
+
 def _publish_authoritative_startup_status(runner, *, default_state: str) -> str:
     """Publish PID-owned startup state while honoring an inherited drain.
 
@@ -69,15 +81,9 @@ def _publish_authoritative_startup_status(runner, *, default_state: str) -> str:
     from gateway.status import write_runtime_status
 
     drain_active = drain_requested()
-    runner._external_drain_active = drain_active
-    startup_should_abort = getattr(runner, "_startup_should_abort", None)
-    shutdown_active = bool(startup_should_abort()) if callable(startup_should_abort) else False
-    if shutdown_active:
-        state = "stopping"
-    else:
-        state = "draining" if drain_active else default_state
-    active_work_count = getattr(runner, "_active_work_count", None)
-    active_agents = active_work_count() if callable(active_work_count) else 0
+    state, active_agents = _startup_status_state(
+        runner, default_state=default_state, drain_active=drain_active
+    )
     write_runtime_status(
         gateway_state=state,
         exit_reason=None,
@@ -106,18 +112,9 @@ async def _publish_authoritative_startup_status_async(
         logger.warning("Gateway startup drain probe timed out; preserving drain")
     # Gateway accept-state is event-loop-owned; mutate it only after the
     # detached filesystem probe has returned or timed out.
-    runner._external_drain_active = drain_active
-    startup_should_abort = getattr(runner, "_startup_should_abort", None)
-    shutdown_active = (
-        bool(startup_should_abort()) if callable(startup_should_abort) else False
+    state, active_agents = _startup_status_state(
+        runner, default_state=default_state, drain_active=drain_active
     )
-    state = (
-        "stopping"
-        if shutdown_active
-        else ("draining" if drain_active else default_state)
-    )
-    active_work_count = getattr(runner, "_active_work_count", None)
-    active_agents = active_work_count() if callable(active_work_count) else 0
     try:
         await asyncio.wait_for(
             run_sync_in_detached_serial_daemon_thread(
@@ -368,28 +365,28 @@ class GatewayForkContractsMixin:
     def _shutdown_interrupt_timeout_secs(self) -> float:
         return 5.0
 
-    def _shutdown_watchdog_delay_secs(self) -> float:
-        """Return a hard-exit leash that precedes systemd's SIGKILL boundary."""
-        from gateway.run import GatewayRunner, resolve_shutdown_watchdog_delay
-        delay = resolve_shutdown_watchdog_delay(self._restart_drain_timeout)
+    def _systemd_stop_budget_remaining(self) -> Optional[float]:
+        """Seconds before systemd's SIGKILL less the shutdown margin; ``None`` when unknown."""
+        from gateway.run import GatewayRunner
         timeout_stop = getattr(self, "_systemd_timeout_stop_s", None)
         try:
             timeout_stop = float(timeout_stop) if timeout_stop is not None else None
         except (TypeError, ValueError):
             timeout_stop = None
-        if timeout_stop is not None and timeout_stop > 0.0:
-            delay = min(
-                delay,
-                max(
-                    0.0,
-                    timeout_stop
-                    - getattr(
-                        self,
-                        "_SYSTEMD_SHUTDOWN_MARGIN_S",
-                        GatewayRunner._SYSTEMD_SHUTDOWN_MARGIN_S,
-                    ),
-                ),
-            )
+        if timeout_stop is None or timeout_stop <= 0.0:
+            return None
+        margin = getattr(
+            self, "_SYSTEMD_SHUTDOWN_MARGIN_S", GatewayRunner._SYSTEMD_SHUTDOWN_MARGIN_S
+        )
+        return max(0.0, timeout_stop - margin)
+
+    def _shutdown_watchdog_delay_secs(self) -> float:
+        """Return a hard-exit leash that precedes systemd's SIGKILL boundary."""
+        from gateway.run import resolve_shutdown_watchdog_delay
+        delay = resolve_shutdown_watchdog_delay(self._restart_drain_timeout)
+        remaining = self._systemd_stop_budget_remaining()
+        if remaining is not None:
+            delay = min(delay, remaining)
         return max(0.0, delay)
 
     @staticmethod
@@ -679,20 +676,7 @@ class GatewayForkContractsMixin:
         honors the restart. When the systemd stop timeout is unknown, return
         ``None`` and keep the probe-strike behavior as the only backstop.
         """
-        from gateway.run import GatewayRunner
-        timeout_stop = getattr(self, "_systemd_timeout_stop_s", None)
-        try:
-            timeout_stop = float(timeout_stop) if timeout_stop is not None else None
-        except (TypeError, ValueError):
-            timeout_stop = None
-        if timeout_stop is None or timeout_stop <= 0.0:
-            return None
-        margin = getattr(
-            self,
-            "_SYSTEMD_SHUTDOWN_MARGIN_S",
-            GatewayRunner._SYSTEMD_SHUTDOWN_MARGIN_S,
-        )
-        return max(0.0, timeout_stop - margin)
+        return self._systemd_stop_budget_remaining()
 
     def shutdown_post_response_worker(self, timeout: float = 1.0) -> bool:
         """Bounded stop for this runner's sole durable post-response worker.
