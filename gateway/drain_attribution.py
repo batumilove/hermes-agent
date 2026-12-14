@@ -81,16 +81,13 @@ def generation_is_current(generation: DrainGeneration, *, home: Path) -> bool:
         except Exception:
             logger.debug("generation_is_current boundary operation failed", exc_info=True)
             return False
-    lifecycle_path = Path(home) / "state" / "gateway.lifecycle.json"
-    try:
-        lifecycle = json.loads(lifecycle_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        lifecycle = None
-    if isinstance(lifecycle, dict) and lifecycle.get("phase") == "running":
+    from gateway.lifecycle_ledger import _read_json, get_lifecycle_sentinel_path
+
+    lifecycle = _read_json(get_lifecycle_sentinel_path(Path(home)))
+    if lifecycle is not None and lifecycle.get("phase") == "running":
         try:
-            if int(lifecycle.get("pid")) != generation.pid:
-                return False
-        except (TypeError, ValueError):
+            return int(lifecycle["pid"]) == generation.pid
+        except (KeyError, TypeError, ValueError):
             return False
     return True
 

@@ -11,7 +11,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from persistence.authority.coordination import FinalDeliveryBarrier, PostResponseAction
+from persistence.authority.coordination import FinalDeliveryBarrier, OwnerStamp, PostResponseAction
 from typing import Any, Optional
 
 logger = logging.getLogger("hermes_state")
@@ -345,14 +345,10 @@ class SessionPostResponseMixin:
 
     def mark_final_delivery_attempting(self, obligation_id: str) -> bool:
         """Prove the exact precommitted obligation crossed the send boundary."""
+        from persistence.sqlite.gateway._delivery_ledger import _START_ATTEMPT
 
         def _do(conn):
-            cursor = conn.execute(
-                """UPDATE delivery_obligations SET state='attempting', updated_at=?,
-                   attempts=attempts+1, last_error=NULL WHERE obligation_id=?
-                   AND state='pending'""",
-                (time.time(), str(obligation_id)),
-            )
+            cursor = conn.execute(_START_ATTEMPT, (time.time(), str(obligation_id), "pending"))
             return cursor.rowcount == 1
 
         return bool(
@@ -390,21 +386,13 @@ class SessionPostResponseMixin:
         terminal_state = "abandoned" if token in {"chat not found", "bot blocked"} else "failed"
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
+        from persistence.sqlite.gateway._delivery_ledger import _set_obligation_state
+
         def _do(conn):
-            guard = "" if expected_attempts is None else " AND attempts=?"
-            params = (
-                "delivered" if delivered else terminal_state, time.time(),
-                None if delivered else token, str(obligation_id), owner_pid, owner_started_at,
-            )
-            if expected_attempts is not None:
-                params += (expected_attempts,)
-            cursor = conn.execute(
-                """UPDATE delivery_obligations SET state=?, updated_at=?, last_error=?
-                   WHERE obligation_id=? AND state='attempting'
-                     AND owner_pid IS ? AND owner_started_at IS ?""" + guard,
-                params,
-            )
-            return cursor.rowcount == 1
+            return _set_obligation_state(
+                conn, str(obligation_id), "delivered" if delivered else terminal_state,
+                None if delivered else token,
+                owner=OwnerStamp(pid=owner_pid, started_at=owner_started_at), expected_attempts=expected_attempts)
 
         return bool(self._post_response_write(_do, operation="settle_final_delivery"))
 
