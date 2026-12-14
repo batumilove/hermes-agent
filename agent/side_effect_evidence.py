@@ -996,7 +996,7 @@ def _collect_turn_evidence(
             succeeded = tool_result_succeeded(tool, message.get("content"))
 
         raw_receipts = message.get("_side_effect_evidence_receipts")
-        if isinstance(raw_receipts, list) and raw_receipts:
+        if isinstance(raw_receipts, (list, tuple)) and raw_receipts:
             for item in raw_receipts:
                 rec = SideEffectReceipt.from_dict(item)
                 if rec is None:
