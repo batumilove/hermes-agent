@@ -1127,6 +1127,7 @@ class _TargetDelivery:
     live_retryable: Optional[bool] = None
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
+    shared_routes: bool = False
 
     @property
     def is_relay(self) -> bool:
@@ -1260,11 +1261,7 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         }
         media_metadata = {"direct_messages_topic_id": str(thread_id), "notify": t.notify_delivery}
     else:
-        # Forum-style topic or non-topic target: message_thread_id.
-        # Put thread_id in *route_metadata* (not just the DeliveryTarget) deliberately — the
-        # DeliveryRouter's private-chat topic detection (gateway/delivery.py) demands a reply anchor when
-        # thread_id is absent from metadata; cron deliveries have no inbound reply anchor, so the metadata
-        # key bypasses that check and lets the adapter route via a plain message_thread_id. See #52060.
+        # Explicit thread_id bypasses the router's private-chat reply-anchor check: cron has none (#52060).
         route_thread_id = str(thread_id) if thread_id is not None else None
         route_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
         if t.fresh_telegram_topic_assigned and _named_dm_topic(t) is not None:
@@ -1283,6 +1280,10 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         # An ephemeral name is resolved once before text; media and mirrors reuse that numeric id.
         route_metadata["telegram_dm_topic_created_for_send"] = True
         media_metadata["telegram_dm_topic_created_for_send"] = True
+    if t.is_relay and t.shared_routes:
+        # Replies belong to the job owner, not the last profile to use this chat.
+        from hermes_cli.profiles import get_active_profile_name
+        route_metadata["profile"] = media_metadata["profile"] = get_active_profile_name()
     # Name the run's session: a channel keeping a transcript per delivery (mobile push) links it, not a copy.
     route_metadata.update({"session_id": t.run_session_id} if t.run_session_id else {})
     return route_thread_id, route_metadata, media_metadata
@@ -1756,6 +1757,7 @@ def _prepare_target_delivery(
         job=job, platform=platform, platform_name=platform_name, chat_id=chat_id,
         thread_id=thread_id, transport=transport, pconfig=pconfig, runtime_adapter=runtime_adapter,
         target_adapters=target_adapters, config=config, loop=loop, notify_delivery=notify_delivery,
+        shared_routes=isinstance(adapters, _preflight.SharedRouteAdapters),
         origin=origin, origin_target=origin_target, origin_user_id=origin_user_id,
         is_dm_target=is_dm_target, mirror_text=mirror_text, mirror_this_target=mirror_this_target,
         in_channel_surface=in_channel_surface, inchannel_continuable=inchannel_continuable,
