@@ -18,7 +18,8 @@ from typing import Any, Callable, Optional
 from agent.i18n import t
 from gateway.platforms.base import fit_prefix
 from gateway.platforms.base_exec_approval import (
-    approval_timeout_seconds, ea_default_reason_text, ea_reason_label_text, format_approval_timed_out_notice)
+    approval_timeout_seconds, ea_default_reason_text, ea_reason_label_text,
+    format_approval_timed_out_notice, format_approval_window)
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,11 @@ def register_timeout_notice(
         timeout_s = approval_timeout_seconds()
     from gateway.run import _redact_approval_command
     flagged = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+    protected_targets = (
+        [str(item) for item in approval_data.get("targets") or () if item]
+        if approval_data.get("pattern_key") == "protected_instruction_file"
+        else []
+    )
     adapter = getattr(runner._ctx, "_status_adapter", None)
     retire = getattr(type(adapter), "retire_exec_approval", None) if card_message_id or pending_card else None
 
@@ -83,32 +89,49 @@ def register_timeout_notice(
         current = not callable(still_current) or still_current()
         if retire:
             runner._schedule(_retire_card(retire, runner._ctx, request_id, reason == "timeout" and current,
-                                          command, card_message_id, timeout_s, flagged),
+                                          command, card_message_id, timeout_s, flagged,
+                                          protected_targets=protected_targets),
                              "Approval card retirement scheduling error")
             return
         if not current:
             return
         runner._schedule(
-            _post_timeout_notice(runner._ctx, command, card_message_id, timeout_s, flagged),
+            _post_timeout_notice(runner._ctx, command, card_message_id, timeout_s, flagged,
+                                 protected_targets=protected_targets),
             "Approval timeout notice scheduling error")
 
     if not register_gateway_settle(session_key, request_id, settle) and retire:
         settle("gone")  # an answer or withdrawal beat the acknowledgement
 
 
-async def _retire_card(retire, ctx, request_id, timed_out, command, card_message_id, timeout_s, flagged):
+def _timeout_notice_text(timeout_s: int, protected_targets: list[str] | None = None) -> str:
+    if protected_targets:
+        targets = ", ".join(protected_targets)
+        return (
+            f"⌛ Approval timed out after {format_approval_window(timeout_s)} — "
+            f"write to protected file(s) ({targets}) was NOT applied (silence is not consent)."
+        )
+    return format_approval_timed_out_notice(timeout_s)
+
+
+async def _retire_card(
+    retire, ctx, request_id, timed_out, command, card_message_id, timeout_s, flagged,
+    *, protected_targets: list[str] | None = None,
+):
     from gateway.bot_peer_notices import automatic_notices_allowed
 
     notify = timed_out and automatic_notices_allowed(getattr(ctx, "source", None))
-    notice = format_approval_timed_out_notice(timeout_s) if notify else None
+    notice = _timeout_notice_text(timeout_s, protected_targets) if notify else None
     handled = await retire(ctx._status_adapter, request_id, notice, chat_id=ctx._status_chat_id,
                            metadata=ctx._status_thread_metadata)
     if not handled and notify and card_message_id:
-        await _post_timeout_notice(ctx, command, card_message_id, timeout_s, flagged)
+        await _post_timeout_notice(ctx, command, card_message_id, timeout_s, flagged,
+                                   protected_targets=protected_targets)
 
 
 async def _post_timeout_notice(
-        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "") -> None:
+        ctx, command: str, card_message_id: Optional[str], timeout_s: int, reason: str = "",
+        *, protected_targets: list[str] | None = None) -> None:
     from gateway.run import _interim_metadata
 
     from gateway.bot_peer_notices import automatic_notices_allowed
@@ -116,7 +139,7 @@ async def _post_timeout_notice(
     adapter = ctx._status_adapter
     if not automatic_notices_allowed(getattr(ctx, "source", None)):
         return
-    notice = format_approval_timed_out_notice(timeout_s)
+    notice = _timeout_notice_text(timeout_s, protected_targets)
     metadata = _interim_metadata(ctx._status_thread_metadata)
     try:
         # Plain markdown, not the card's platform markup: ``edit_message`` re-formats it itself.

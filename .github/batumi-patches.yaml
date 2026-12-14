@@ -2163,15 +2163,24 @@ patches:
     headings unchanged. The delivery-only check follows every optional output transform; the first-wins
     transform hook cannot replace this mandatory final guard without weakening its behavior.
   paths:
+  - agent/outcome_reporting.py
   - agent/tool_executor_display.py
   - agent/side_effect_evidence.py
   - agent/tool_executor.py
   - agent/turn_finalizer.py
+  - docs/side-effect-evidence-regulator.md
+  - gateway/platforms/_shared.py
+  - gateway/run_turn_runner_approval_settle.py
   - gateway/session.py
   - hermes_state.py
+  - plugins/platforms/telegram/adapter.py
   - run_agent.py
+  - tests/agent/test_side_effect_evidence_attribution.py
   - tests/agent/test_side_effect_evidence_reconciliation.py
   - tests/agent/test_side_effect_evidence_pipeline.py
+  - tests/gateway/test_telegram_protected_approval_and_rendering.py
+  - tools/builtin/files/guards.py
+  - tools/code_execution_rpc.py
   - agent/session_persistence.py
   - gateway/session_transcript.py
   - persistence/sqlite/conversation/_store/identity.py
