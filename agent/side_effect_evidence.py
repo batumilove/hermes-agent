@@ -923,10 +923,10 @@ def _extract_claimed_github_refs(scope: str) -> tuple[str | None, tuple[str, ...
             continue
         if "." in owner and not owner.replace(".", "").isalnum():
             continue
-        repo = candidate
+        if repo is None:
+            repo = candidate
         if m.group(2):
             targets.append(f"pr#{m.group(2)}")
-        break
 
     for pr_m in _PR_CLAIM_RE.finditer(scope):
         targets.append(f"pr#{pr_m.group(1)}")
@@ -1165,15 +1165,13 @@ def _collect_target_spans(scope: str, default_repo: str | None) -> list[tuple[in
 
 def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | None, str | None]]:
     """Return paired ``(repo, target, revision)`` tuples ensuring every target AND every revision is bound."""
-    repo, targets, single_rev = _extract_claimed_github_refs(scope)
-    if not targets:
-        return [(repo, None, single_rev)]
+    repo, _, _ = _extract_claimed_github_refs(scope)
     all_revs = list(_REV_CLAIM_RE.finditer(scope))
-    if len(all_revs) <= 1:
-        return [(repo, target, single_rev) for target in targets]
     spans = _collect_target_spans(scope, repo)
     if not spans:
-        return [(repo, target, single_rev) for target in targets]
+        if all_revs:
+            return [(repo, None, m.group(1).lower()) for m in all_revs]
+        return [(repo, None, None)]
     revs_by_span: list[list[str]] = [[] for _ in spans]
     for rev_m in all_revs:
         rev_val = rev_m.group(1).lower()
