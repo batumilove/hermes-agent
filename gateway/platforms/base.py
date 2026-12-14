@@ -1651,6 +1651,10 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
     turn sees the whole burst; with ``merge_text`` rapid TEXT follow-ups append instead of
     replace."""
     existing = pending_messages.get(session_key)
+    # Never fold human text or attachments into a disposable, delayed goal retry.
+    if isinstance(getattr(existing, "_goal_origin", None), tuple) and not event.internal:
+        pending_messages[session_key] = event
+        return
     if existing:
         existing_type = getattr(existing, "message_type", None)
         existing_is_photo = existing_type == MessageType.PHOTO
