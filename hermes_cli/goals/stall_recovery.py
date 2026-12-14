@@ -33,8 +33,9 @@ DEFAULT_IDLE_THRESHOLD_SECONDS = 15 * 60.0
 DEFAULT_MAX_RECOVERY_ATTEMPTS = 3
 DEFAULT_RECOVERY_COOLDOWN_SECONDS = 15 * 60.0
 _TERMINAL_DELIVERY_STATES = frozenset({"delivered", "abandoned", "expired", "done", "cancelled"})
-_ACTIVE_ADMISSION_STATES = frozenset({"queued", "claimed", "running"})
+_ACTIVE_ADMISSION_STATES = frozenset({"queued", "started", "claimed", "running"})
 _ACTIVE_HANDOFF_STATES = frozenset({"pending", "running", "claimed"})
+_UNCONFIRMED_EFFECT_DISPOSITIONS = frozenset({"unknown", "unconfirmed", "ambiguous"})
 
 
 class StallDisposition(str, Enum):
@@ -135,12 +136,23 @@ def _check_goal_state(state: GoalState, now: float, idle_threshold_s: float) -> 
     return None
 
 
-def _latest_user_timestamp(store: Any, session_id: str) -> Optional[float]:
+def _latest_user_timestamp_and_side_effects(store: Any, session_id: str) -> tuple[Optional[float], bool]:
     from persistence.conversation.messages import TranscriptRead
 
     rows = store.messages.read_transcript(str(session_id), TranscriptRead(limit=50, latest=True))
     latest: Optional[float] = None
+    unconfirmed_effect = False
     for row in rows or ():
+        effect_disp = getattr(row, "effect_disposition", None)
+        if effect_disp is None and isinstance(row, dict):
+            effect_disp = row.get("effect_disposition")
+        if str(effect_disp or "").lower() in _UNCONFIRMED_EFFECT_DISPOSITIONS:
+            unconfirmed_effect = True
+        evidence_ok = getattr(row, "side_effect_evidence_succeeded", None)
+        if evidence_ok is None and isinstance(row, dict):
+            evidence_ok = row.get("side_effect_evidence_succeeded")
+        if evidence_ok is False:
+            unconfirmed_effect = True
         role = getattr(row, "role", None)
         if role is None and isinstance(row, dict):
             role = row.get("role")
@@ -151,7 +163,7 @@ def _latest_user_timestamp(store: Any, session_id: str) -> Optional[float]:
             ts = row.get("timestamp")
         if isinstance(ts, (int, float)):
             latest = max(latest, float(ts)) if latest is not None else float(ts)
-    return latest
+    return latest, unconfirmed_effect
 
 
 def _has_unconfirmed_side_effect(session_row: Any) -> bool:
@@ -180,14 +192,18 @@ def _check_persistence_barriers(
     if coord.get_compression_lock_holder(session_id=sid):
         return StallDisposition.FAIL_CLOSED, "active_lease_or_lock"
     handoff = coord.get_handoff(session_id=sid)
-    if handoff is not None and str(getattr(handoff, "status", "") or "") in _ACTIVE_HANDOFF_STATES:
+    handoff_state = getattr(handoff, "state", None) if handoff is not None else None
+    if handoff_state is None and handoff is not None:
+        handoff_state = getattr(handoff, "status", None)
+    if handoff is not None and str(handoff_state or "") in _ACTIVE_HANDOFF_STATES:
         return StallDisposition.FAIL_CLOSED, "active_lease_or_lock"
     return _check_admissions(store, session_id, owner_id)
 
 
 def _check_admissions(store: Any, session_id: str, owner_id: str) -> Optional[tuple[StallDisposition, str]]:
     for row in store.admissions.list_unknown():
-        if str(getattr(row, "session_id", "")) in {session_id, owner_id}:
+        target = getattr(row, "target_session_id", None) or getattr(row, "session_id", None)
+        if str(target or "") in {session_id, owner_id}:
             return StallDisposition.FAIL_CLOSED, "unknown_admission"
     for row in store.admissions.list(session_id=owner_id, pending_only=False):
         status = str(getattr(row, "status", "") or "")
@@ -321,10 +337,12 @@ def classify_stalled_goal(
         return _result(StallDisposition.FAIL_CLOSED, "unconfirmed_side_effect", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
 
     try:
-        latest_user_ts = _latest_user_timestamp(store, session_id)
+        latest_user_ts, unconfirmed_effect = _latest_user_timestamp_and_side_effects(store, session_id)
     except Exception:  # health: allow BLE001 -- fail-closed audit boundary on transcript read error
         logger.debug("stalled-goal transcript read failed for %s", session_id, exc_info=True)
         return _result(StallDisposition.FAIL_CLOSED, "transcript_read_error", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
+    if unconfirmed_effect:
+        return _result(StallDisposition.FAIL_CLOSED, "unconfirmed_side_effect", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
     if latest_user_ts is not None and latest_user_ts > state.last_turn_at:
         return _result(StallDisposition.SKIP, "newer_user_input", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
 
@@ -334,7 +352,7 @@ def classify_stalled_goal(
         return _result(StallDisposition.FAIL_CLOSED, "route_session_mismatch", turns=state.turns_used, max_turns=state.max_turns, idle_s=idle_s)
 
     try:
-        owner_id = str(store.lineage.root(session_id) or session_id)
+        owner_id = str(store.lineage.conversation_root(session_id) or session_id)
         barrier_issue = _check_persistence_barriers(store, session_id, session_key, owner_id)
     except Exception:  # health: allow BLE001 -- fail-closed audit boundary on persistence barrier check
         logger.debug("stalled-goal persistence check failed for %s", session_id, exc_info=True)
@@ -442,10 +460,6 @@ def _continuation_prompt_for(state: GoalState) -> str:
     return CONTINUATION_PROMPT_TEMPLATE.format(goal=state.goal)
 
 
-def _recovery_meta_key(session_id: str) -> str:
-    return f"goal_recovery:{session_id}"
-
-
 def recover_stalled_goal(
     *,
     store: Any,
@@ -504,9 +518,15 @@ def recover_stalled_goal(
         )
 
     origin_tag = f"{state.created_at:.6f}:{state.turns_used}"
-    rkey = _recovery_meta_key(record.session_id)
-    prev_raw = store.state_meta.get(rkey)
-    prev = json.loads(prev_raw) if prev_raw else {}
+    try:
+        goal_payload = json.loads(raw)
+    except (ValueError, TypeError):
+        return RecoveryOutcome(session_id=record.session_id, status=RecoveryStatus.REFUSED, reason="corrupt_goal_state")
+    if not isinstance(goal_payload, dict):
+        return RecoveryOutcome(session_id=record.session_id, status=RecoveryStatus.REFUSED, reason="corrupt_goal_state")
+
+    prev_rec = goal_payload.get("_stall_recovery")
+    prev = prev_rec if isinstance(prev_rec, dict) else {}
     if prev.get("origin") != origin_tag:
         attempts, last_at = 0, 0.0
     else:
@@ -530,11 +550,16 @@ def recover_stalled_goal(
 
     next_attempt = attempts + 1
     request_id = f"goal-recovery:{record.session_id}:{origin_tag}:{next_attempt}"
-    updated_meta = json.dumps(
-        {"origin": origin_tag, "attempts": next_attempt, "last_attempt_at": now_ts, "request_id": request_id},
-        separators=(",", ":"),
-    )
-    if not store.state_meta.replace(rkey, prev_raw, updated_meta):
+    goal_payload["_stall_recovery"] = {
+        "origin": origin_tag,
+        "attempts": next_attempt,
+        "last_attempt_at": now_ts,
+        "request_id": request_id,
+    }
+    updated_raw = json.dumps(goal_payload, ensure_ascii=False)
+    # Atomic CAS against the existing goal:<session_id> row: works on attempt 1 in SQLite
+    # and rejects if the goal itself was paused, cleared, or replaced concurrently.
+    if not store.state_meta.replace(_meta_key(record.session_id), raw, updated_raw):
         return RecoveryOutcome(
             session_id=record.session_id,
             status=RecoveryStatus.REFUSED,

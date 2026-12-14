@@ -73,11 +73,11 @@ class _FakeStore:
             list=lambda session_id, pending_only=True: [
                 r
                 for r in self._admissions
-                if (not pending_only or getattr(r, "status", None) in {"queued", "claimed", "running"})
+                if (not pending_only or getattr(r, "status", None) in {"queued", "started"})
             ],
             list_unknown=lambda: list(self._unknown_admissions),
         )
-        self.lineage = SimpleNamespace(root=lambda sid: str(sid), tip=lambda sid: str(sid))
+        self.lineage = SimpleNamespace(conversation_root=lambda sid: str(sid), tip=lambda sid: str(sid))
         self.coordination = SimpleNamespace(
             has_post_response_barrier=lambda _k, _s=None: has_barrier,
             stranded_telegram_obligation_id=lambda _k, _s: stranded_telegram_id,
@@ -315,12 +315,12 @@ def test_classify_fails_closed_on_barrier_delivery_lease_unknown_admission_and_s
     assert rec_lease.disposition is StallDisposition.FAIL_CLOSED
     assert "active_lease_or_lock" in rec_lease.reasons
 
-    # 4. Unknown admission
+    # 4. Unknown admission (real AdmissionRecord uses target_session_id)
     rec_unknown = classify_stalled_goal(
         store=_FakeStore(
             meta={f"goal:{sid}": _goal_json(now)},
             sessions={sid: _open_session(sid)},
-            unknown_admissions=[SimpleNamespace(session_id=sid, status="unknown", admission_id="adm-1")],
+            unknown_admissions=[SimpleNamespace(target_session_id=sid, status="unknown", admission_id="adm-1")],
         ),
         session_id=sid,
         route_entry=_route(sid, key),
@@ -331,11 +331,12 @@ def test_classify_fails_closed_on_barrier_delivery_lease_unknown_admission_and_s
     assert rec_unknown.disposition is StallDisposition.FAIL_CLOSED
     assert "unknown_admission" in rec_unknown.reasons
 
-    # 5. Unconfirmed external side-effect marker
+    # 5. Unconfirmed external side-effect marker on transcript row
     rec_side = classify_stalled_goal(
         store=_FakeStore(
             meta={f"goal:{sid}": _goal_json(now)},
-            sessions={sid: _open_session(sid, metadata={"unconfirmed_side_effect": True})},
+            sessions={sid: _open_session(sid)},
+            messages={sid: [SimpleNamespace(role="assistant", timestamp=now - 1200.0, effect_disposition="unknown")]},
         ),
         session_id=sid,
         route_entry=_route(sid, key),
@@ -577,3 +578,59 @@ async def test_probe_live_session_via_viewer_uses_discovered_endpoint_and_omit_m
     assert sample.queue_held is False
     assert sample.authority_epoch == 11
     assert sample.execution_generation == 4
+
+
+def test_real_sqlite_store_classify_and_recover_first_attempt(tmp_path):
+    """Exercise classify_stalled_goal and recover_stalled_goal against a real SQLite Persistence
+    store (catches real repo API & replace() contracts that in-memory fakes can mask)."""
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    store = open_persistence(profile_scope(home=home), eager=True)
+    try:
+        now = 1_700_000_000.0
+        sid = "real-sqlite-sess-1"
+        store.sessions.create_exclusive(
+            SessionId(sid),
+            source="telegram",
+        )
+        store.state_meta.set(f"goal:{sid}", _goal_json(now))
+
+        rec = classify_stalled_goal(
+            store=store,
+            session_id=sid,
+            route_entry=_route(sid),
+            live_probe=lambda: _live_idle(sid),
+            adapter_fifo_probe=lambda: True,
+            now=now,
+        )
+        assert rec.disposition is StallDisposition.RECOVERABLE
+
+        admitted: list[tuple[str, str]] = []
+        out1 = recover_stalled_goal(
+            store=store,
+            record=rec,
+            admit_fn=lambda req_id, prompt: admitted.append((req_id, prompt)),
+            dry_run=False,
+            now=now,
+            max_attempts=2,
+            cooldown_seconds=300.0,
+        )
+        assert out1.status is RecoveryStatus.RECOVERED
+        assert len(admitted) == 1
+
+        cool = recover_stalled_goal(
+            store=store,
+            record=rec,
+            admit_fn=lambda req_id, prompt: admitted.append((req_id, prompt)),
+            dry_run=False,
+            now=now + 30.0,
+            max_attempts=2,
+            cooldown_seconds=300.0,
+        )
+        assert cool.status is RecoveryStatus.COOLDOWN
+    finally:
+        store.close()
+

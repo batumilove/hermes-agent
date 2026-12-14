@@ -253,6 +253,7 @@ class PostResponseWorker:
             self._root_db_path = self._root_home / "state.db"
         self._db_paths: OrderedDict[Path, None] = OrderedDict()
         self._db_paths_lock = threading.Lock()
+        self._evicted_db_paths: set[Path] = set()
         self._round_robin_index = 0
         self._capacity_warning_emitted = False
         # One open storage handle per registered DB, kept for the worker's lifetime. A store
@@ -312,12 +313,13 @@ class PostResponseWorker:
                         self._capacity_warning_emitted = True
                     return False
                 self._db_paths.pop(oldest_profile)
-                self._release_store(oldest_profile)
+                self._evicted_db_paths.add(oldest_profile)
                 if not self._capacity_warning_emitted:
                     logger.warning(
                         "post-response DB path capacity reached; evicted oldest profile from scheduling"
                     )
                     self._capacity_warning_emitted = True
+            self._evicted_db_paths.discard(path)
             self._db_paths[path] = None
         return True
 
@@ -456,7 +458,21 @@ class PostResponseWorker:
         material = f"{type(exc).__name__}:{exc}".encode("utf-8", "replace")
         return "sha256:" + hashlib.sha256(material).hexdigest()
 
+    def _drain_evicted_stores(self) -> None:
+        """Close handles for paths evicted by ``register_db_path`` on the worker thread only."""
+        with self._db_paths_lock:
+            evicted = [p for p in self._evicted_db_paths if p not in self._db_paths]
+            self._evicted_db_paths.clear()
+        for db_path in evicted:
+            self._release_store(db_path)
+
     def _run(self) -> None:
+        try:
+            self._run_loop()
+        finally:
+            self._close_stores()
+
+    def _run_loop(self) -> None:
         # ``__init__`` performs the startup scan before the thread is exposed.
         # Thereafter local commits wake us immediately; fallback action polling
         # and profile discovery are monotonic, low-frequency recovery paths.
@@ -464,6 +480,7 @@ class PostResponseWorker:
         next_discovery_at = time.monotonic() + self._DISCOVERY_SECONDS
         draining = False
         while not self._stop.is_set():
+            self._drain_evicted_stores()
             if self.runner is None:
                 # Test/bare runners are often short lived.  Do not let their
                 # daemon retain a stale store forever; uncompleted rows stay

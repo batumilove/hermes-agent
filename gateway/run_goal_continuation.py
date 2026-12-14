@@ -9,6 +9,7 @@ the goal with an actionable status notice.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from contextlib import suppress
@@ -32,8 +33,7 @@ logger = logging.getLogger("gateway.run")
 _PERMANENT_REFUSAL_REASONS = frozenset(
     {"unauthorized", "forbidden", "invalid_params", "session_closed", "profile_unserved"}
 )
-_INFLIGHT_ADMISSION_STATES = frozenset({"queued", "claimed", "running"})
-_TERMINAL_ADMISSION_STATES = frozenset({"completed", "failed", "interrupted", "rejected"})
+_INFLIGHT_ADMISSION_STATES = frozenset({"queued", "started"})
 
 
 def _coordination_of(runner: Any) -> Optional[Any]:
@@ -175,6 +175,16 @@ async def dispatch_goal_continuation(
     )
 
 
+def _request_id_matches_identity(request_id: str, identity: str) -> bool:
+    if request_id == identity:
+        return True
+    try:
+        parsed = json.loads(request_id)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(parsed, list) and bool(parsed) and parsed[-1] == identity
+
+
 def _matching_admissions(runner: Any, session_id: str, identity: str) -> Optional[list[Any]]:
     from gateway.session_authorities import active_authority
     from gateway.session_persistence import authority_persistence
@@ -187,7 +197,7 @@ def _matching_admissions(runner: Any, session_id: str, identity: str) -> Optiona
         return None
     owner = authority.logical_owner(session_id)
     rows = store.admissions.list(session_id=owner, pending_only=False)
-    return [r for r in rows if identity in str(getattr(r, "request_id", "") or "")]
+    return [r for r in rows if _request_id_matches_identity(str(getattr(r, "request_id", "") or ""), identity)]
 
 
 async def recover_pending_goal_continuations(
@@ -220,28 +230,47 @@ async def recover_pending_goal_continuations(
         if adapter is not None:
             runner._prime_revived_route(adapter, source)
 
-        if pending.admitted:
-            matched = _matching_admissions(runner, sid, pending.identity)
-            if matched is not None:
-                statuses = {str(getattr(r, "status", "") or "") for r in matched}
-                if "unknown" in statuses:
+        # Always check authoritative admissions (even when pending.admitted is False) to catch
+        # crashes between admit_route_wake commit and mark_continuation_admitted.
+        matched = _matching_admissions(runner, sid, pending.identity)
+        if matched:
+            statuses = {str(getattr(r, "status", "") or "") for r in matched}
+            if "unknown" in statuses:
+                await _fail_and_maybe_notify(
+                    runner,
+                    session_id=sid,
+                    identity=pending.identity,
+                    source=source,
+                    error="continuation turn outcome is unknown after interruption or restart",
+                    permanent=True,
+                    now=now_ts,
+                )
+                outcomes.append((sid, "paused_unknown_admission"))
+                continue
+            if statuses & _INFLIGHT_ADMISSION_STATES:
+                continue
+            if "terminal" in statuses:
+                terminal_outcomes = {
+                    str(getattr(r, "outcome", "") or "")
+                    for r in matched
+                    if str(getattr(r, "status", "") or "") == "terminal"
+                }
+                if "completed" in terminal_outcomes:
+                    clear_pending_continuation(sid, pending.identity)
+                    outcomes.append((sid, "cleared_terminal"))
+                else:
+                    outcome_desc = ",".join(sorted(o for o in terminal_outcomes if o)) or "non-completed"
                     await _fail_and_maybe_notify(
                         runner,
                         session_id=sid,
                         identity=pending.identity,
                         source=source,
-                        error="continuation turn outcome is unknown after interruption or restart",
+                        error=f"continuation turn ended with terminal outcome ({outcome_desc})",
                         permanent=True,
                         now=now_ts,
                     )
-                    outcomes.append((sid, "paused_unknown_admission"))
-                    continue
-                if statuses & _INFLIGHT_ADMISSION_STATES:
-                    continue
-                if statuses & _TERMINAL_ADMISSION_STATES:
-                    clear_pending_continuation(sid, pending.identity)
-                    outcomes.append((sid, "cleared_terminal"))
-                    continue
+                    outcomes.append((sid, "paused_terminal_failure"))
+                continue
 
         outcome = await dispatch_goal_continuation(
             runner,

@@ -48,7 +48,7 @@ def hermes_home(tmp_path, monkeypatch):
     goals._DB_CACHE.clear()
 
 
-def _telegram_source(chat_id: str = "1001", thread_id: str = "387509") -> SessionSource:
+def _telegram_source(chat_id: str = "1001", thread_id: str = "42") -> SessionSource:
     return SessionSource(
         platform=Platform.TELEGRAM,
         user_id="U1",
@@ -395,4 +395,70 @@ async def test_watcher_respects_post_response_barrier_and_pauses_on_stranded_tel
     assert st.status == "paused"
     assert st.pending_continuation is None
     runner._send_goal_status_notice.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_watcher_handles_started_and_terminal_admission_outcomes_with_exact_identity(hermes_home):
+    src = _telegram_source()
+    entry = _make_entry(src, "sess-p2-outcomes")
+    mgr = GoalManager(entry.session_id)
+    mgr.set("ship cleanly")
+    with patch(
+        "hermes_cli.goals.manager.judge_goal",
+        return_value=("continue", "next step", False, None, False),
+    ):
+        mgr.evaluate_after_turn("step 1")
+    pending = GoalManager(entry.session_id).state.pending_continuation
+    assert pending is not None
+
+    adapter = SimpleNamespace(_pending_messages={}, _active_sessions={})
+    runner = object.__new__(_TestRunner)
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="x")})
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    runner.session_store = MagicMock()
+    runner.session_store._generate_session_key.return_value = entry.session_key
+    runner.session_store.lookup_by_session_id.return_value = entry
+    runner._restored_source = lambda e: e.origin
+    runner._prime_revived_route = lambda adp, s: None
+    runner._send_goal_status_notice = AsyncMock()
+    runner._running_agents = {}
+    runner.persistence = SimpleNamespace(
+        coordination=SimpleNamespace(
+            has_post_response_barrier=lambda _k, _s=None: False,
+            stranded_telegram_obligation_id=lambda _k, _s: None,
+        )
+    )
+
+    admissions_rows: list[Any] = [
+        # Prefix-collision decoy (must NOT match pending.identity)
+        SimpleNamespace(request_id=f'["goal-continuation","{entry.session_key}","{pending.identity}0"]', status="unknown"),
+        # Exact match in 'started' state -> in-flight, do not re-admit
+        SimpleNamespace(request_id=f'["goal-continuation","{entry.session_key}","{pending.identity}"]', status="started"),
+    ]
+    fake_store = SimpleNamespace(
+        admissions=SimpleNamespace(list=lambda session_id, pending_only=True: list(admissions_rows))
+    )
+    fake_authority = SimpleNamespace(profile_id="default", logical_owner=lambda sid: sid)
+
+    with (
+        patch("gateway.session_authorities.active_authority", return_value=fake_authority),
+        patch("gateway.session_persistence.authority_persistence", return_value=fake_store),
+        patch("gateway.session_automation.admit_route_wake", new_callable=AsyncMock) as admit_mock,
+    ):
+        assert await recover_pending_goal_continuations(runner, now=7000.0) == []
+        admit_mock.assert_not_awaited()
+
+        # Terminal failed outcome -> pauses goal with actionable notice (never silently stalls)
+        admissions_rows[1] = SimpleNamespace(
+            request_id=f'["goal-continuation","{entry.session_key}","{pending.identity}"]',
+            status="terminal",
+            outcome="failed",
+        )
+        res = await recover_pending_goal_continuations(runner, now=7010.0)
+        assert res == [(entry.session_id, "paused_terminal_failure")]
+        st = GoalManager(entry.session_id).state
+        assert st.status == "paused"
+        assert st.pending_continuation is None
+        runner._send_goal_status_notice.assert_awaited_once()
+
 
