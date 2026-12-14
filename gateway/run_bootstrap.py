@@ -458,11 +458,6 @@ async def _start_gateway_start_control_socket(runner):
             future = asyncio.run_coroutine_threadsafe(_snapshot(), _main_loop)
             return future.result(timeout=5.0)
 
-        from hermes_cli.pool_claim import is_pool_unclaimed
-        pool_verbs = {}
-        if is_pool_unclaimed():  # a warm-pool slot only: what its claim route asks of this gateway
-            from gateway.pool_claim import apply_claim_verb
-            pool_verbs["apply-claim"] = apply_claim_verb(runner, _main_loop)
         _control_server = GatewayControlServer(
             verb_handlers={"status": _live_status_handler, "pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
@@ -487,7 +482,7 @@ async def _start_gateway_start_control_socket(runner):
                            # scheduled jobs never depend on the API server channel.
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop), **pool_verbs})
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
@@ -952,6 +947,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
     from pm.extras import suppress_interactive_install_prompts
+    from hermes_cli.pool_claim import claim_started, is_pool_unclaimed
+    if is_pool_unclaimed() and claim_started().exists():
+        from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+        logger.error("Incomplete pool claim; retire this slot")
+        raise SystemExit(GATEWAY_FATAL_CONFIG_EXIT_CODE)
     with suppress_interactive_install_prompts():
         return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 

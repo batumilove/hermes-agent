@@ -1433,13 +1433,19 @@ patches:
   kind: core
   rationale: 'Correct defects found during exact-head review of the imported upstream reconciliation:
     MCP stdio child liveness, reconnect-cycle state, suspect connection health checks, and watchdog coroutine
-    handling; desktop preview, HUD, and focus-chord compatibility; plus the associated regression coverage
+    handling; desktop archived-session filtering, preview, HUD, and focus-chord compatibility; plus the associated regression coverage
     and stale test/documentation cleanup, including imported admission, persistence, launcher,
     compression and readiness fixtures. Support the Git for Windows UCRT64 recovery layout. Narrow
     optional compressor state in existing evaluation harnesses without changing their configured
-    runs. Isolate provider discovery and its module cache across pooled test homes. Accept automatic microphone
-    rearming after an echo drop while checking that the echo is never submitted.'
+    runs. Isolate provider discovery and its module cache across pooled test homes. Limit macOS SQLite
+    test file scans to child processes so they do not inspect unrelated live profiles. Wait for
+    background jobs to finish launching before testing chat-scoped stop on POSIX. Isolate the
+    simulated launchd fleet from real host PIDs and supervision state. Keep interrupted-update
+    tests on simulated Git operations across process runners.'
   paths:
+  - tests/hermes_cli/test_update_launchd_fleet_restart.py
+  - tests/hermes_cli/test_update_fleet_restart_pending.py
+  - tests/gateway/test_stop_kills_chat_processes.py
   - tests/gateway/relay/test_relay_native_turn_lifecycle.py
   - tests/gateway/test_active_session_refusal_completion.py
   - tests/gateway/test_journey_compress_restart_fifo.py
@@ -1466,8 +1472,8 @@ patches:
   - tests/plugins/image_gen/test_openrouter_compat_provider.py
   - tests/e2e/core/parity/_helpers.py
   - tests/e2e/core/parity/test_entrypoint_parity.py
+  - apps/desktop/src/app/command-palette/index.tsx
   - apps/desktop/src/app/chat/composer/focus-chord.test.ts
-  - apps/desktop/src/app/chat/composer/hooks/use-voice-conversation.test.tsx
   - apps/desktop/src/app/chat/right-rail/preview-browser-bar.test.tsx
   - apps/desktop/src/app/chat/right-rail/preview-browser-bar.tsx
   - apps/desktop/src/app/hud/hud-shell.tsx
@@ -1497,8 +1503,12 @@ patches:
   - tests/providers/test_provider_plugin_concurrent_scan.py
   - tests/providers/test_provider_plugin_update.py
   - tests/providers/test_registry_home_scope.py
+  - tests/persistence_sqlite/core/conftest.py
   tests:
-  - pnpm --dir apps/desktop exec vitest run src/app/chat/composer/hooks/use-voice-conversation.test.tsx
+  - scripts/run_tests.sh tests/hermes_cli/test_update_launchd_fleet_restart.py tests/hermes_cli/test_update_posix_pause.py
+    tests/hermes_cli/test_update_fleet_restart_pending.py
+  - scripts/run_tests.sh tests/gateway/test_stop_kills_chat_processes.py tests/tools/test_process_registry.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/
   - scripts/run_tests.sh tests/providers
   - scripts/run_tests.sh tests/scripts/test_reviewed_supply_chain_fixtures.py
   - scripts/run_tests.sh tests/hermes_cli/test_post_update_expose_cli.py
@@ -2048,15 +2058,15 @@ patches:
     to the pinned official catalog plugin and PM-owned SDK selection.
   paths:
   - scripts/install_batumi_components.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/**
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/**
   - tests/plugins/external/langfuse_fixture.py
   - tests/plugins/external/test_langfuse*.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/LICENSE
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/README.md
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/SOURCE.json
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/__init__.py
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/plugin.yaml
-  - tests/plugins/external/fixtures/langfuse-e4bebe2/pyproject.toml
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/LICENSE
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/README.md
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/SOURCE.json
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/__init__.py
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/plugin.yaml
+  - tests/plugins/external/fixtures/langfuse-a42a3b2/pyproject.toml
   - tests/plugins/external/test_langfuse_dependencies.py
   - tests/plugins/external/test_langfuse_plugin.py
   - tests/plugins/external/test_langfuse_tracing.py
