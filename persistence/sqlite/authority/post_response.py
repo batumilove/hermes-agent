@@ -502,6 +502,12 @@ class SessionPostResponseMixin:
         if not limit:
             return []
         max_attempts = max(1, int(max_attempts))
+        # The worker polls every registered store once a second. A read-only peek keeps an idle
+        # pass off the writer: BEGIN IMMEDIATE there counted as a write (periodic WAL checkpoints)
+        # and contended with the store's live turn writes. The claim's own CAS settles any race
+        # with a claimant that took the row between the peek and the write.
+        if not self.list_ready_post_response_actions(limit=1, now=now):
+            return []
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
         def _do(conn):
