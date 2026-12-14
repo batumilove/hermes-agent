@@ -30,7 +30,8 @@ def _current_goal(origin):
     from hermes_cli.goals import GoalManager
     session_id, created, turns = origin
     manager = GoalManager(session_id=session_id)
-    return manager.is_active() and (manager.state.created_at, manager.state.turns_used) == (created, turns)
+    state = manager.state
+    return state is not None and manager.is_active() and (state.created_at, state.turns_used) == (created, turns)
 
 
 async def _defer_goal(runner, event, source, entry, origin):
