@@ -9,20 +9,28 @@ import math
 import os
 import sqlite3
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from persistence.authority.coordination import FinalDeliveryBarrier, PostResponseAction
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import Any, Optional
 
 logger = logging.getLogger("hermes_state")
-T = TypeVar("T")
 _FINALIZABLE_DELIVERY = """(d.state='delivered' OR
     (d.state='abandoned' AND d.last_error IN ('chat not found','bot blocked')))"""
 
-
-if TYPE_CHECKING:
-    from persistence.sqlite._holder import StoreHolder
+# A terminal transition of a claimed action: only the claim that still owns the row, at the attempt it claimed.
+_CLAIMED_ACTION = """UPDATE gateway_post_response_actions
+   SET state=?, owner_pid=NULL, owner_started_at=NULL,
+       next_retry_at=?, last_error=?, updated_at=?
+   WHERE action_key=? AND state='running' AND owner_pid IS ?
+     AND owner_started_at IS ? AND attempts=?"""
 
 
 class SessionPostResponseMixin:
+    """The post-response verbs, held once for two hosts: ``StoreHolder`` runs them on its own writer and reader,
+    ``SQLiteCoordinationRepository`` on the store's holder with failures translated. Each host supplies the two
+    hooks every verb runs on, ``_post_response_write`` and ``_post_response_read``."""
+
     _POST_RESPONSE_MAX_ATTEMPTS = 3
 
     _POST_RESPONSE_RETRY_BASE_SECONDS = 1.0
@@ -32,6 +40,15 @@ class SessionPostResponseMixin:
     _POST_RESPONSE_SCAN_PAGE_SIZE = 100
 
     _POST_RESPONSE_SCAN_CAP = 2_000
+
+    def _post_response_write(
+        self, fn: Callable[[sqlite3.Connection], Any], *,
+        operation: Optional[str] = None, items: Optional[int] = None,
+    ) -> Any:
+        raise NotImplementedError
+
+    def _post_response_read(self) -> AbstractContextManager[sqlite3.Connection]:
+        raise NotImplementedError
 
     @staticmethod
     def _post_response_hash(value: str) -> str:
@@ -123,7 +140,7 @@ class SessionPostResponseMixin:
         )
 
     def create_final_delivery_and_barrier(
-        self: StoreHolder,
+        self,
         *,
         obligation_id: str,
         session_key: str,
@@ -289,19 +306,19 @@ class SessionPostResponseMixin:
             )
 
         # One callback means exactly one BEGIN IMMEDIATE/commit pair.
-        return self._execute_write(
+        return self._post_response_write(
             _do,
             operation="create_final_delivery_and_barrier",
             items=len(action_rows) + 1,
         )
 
     def has_post_response_barrier(
-        self: StoreHolder, session_key: str, session_lineage: Optional[str] = None
+        self, session_key: str, session_lineage: Optional[str] = None
     ) -> bool:
         lineage = str(session_lineage if session_lineage is not None else session_key)
         session_key_hash = SessionPostResponseMixin._post_response_hash(str(session_key))
         lineage_hash = SessionPostResponseMixin._post_response_hash(lineage)
-        with self._read_ctx() as conn:
+        with self._post_response_read() as conn:
             row = conn.execute(
                 """SELECT 1 FROM gateway_post_response_actions
                    WHERE (session_key_hash = ? OR session_lineage_hash = ?)
@@ -310,7 +327,7 @@ class SessionPostResponseMixin:
             ).fetchone()
         return row is not None
 
-    def mark_final_delivery_attempting(self: StoreHolder, obligation_id: str) -> bool:
+    def mark_final_delivery_attempting(self, obligation_id: str) -> bool:
         """Prove the exact precommitted obligation crossed the send boundary."""
 
         def _do(conn):
@@ -323,12 +340,12 @@ class SessionPostResponseMixin:
             return cursor.rowcount == 1
 
         return bool(
-            self._execute_write(_do, operation="mark_final_delivery_attempting")
+            self._post_response_write(_do, operation="mark_final_delivery_attempting")
         )
 
-    def post_response_finalization_ready(self: StoreHolder, session_key: str, session_lineage: str) -> bool:
+    def post_response_finalization_ready(self, session_key: str, session_lineage: str) -> bool:
         """Whether every unfinished barrier has a terminal delivery outcome."""
-        with self._read_ctx() as conn:
+        with self._post_response_read() as conn:
             row = conn.execute(
                 """SELECT 1 FROM gateway_post_response_actions AS a
                    JOIN delivery_obligations AS d ON d.obligation_id=a.obligation_id
@@ -340,7 +357,7 @@ class SessionPostResponseMixin:
         return row is None
 
     def settle_final_delivery(
-        self: StoreHolder, obligation_id: str, *, delivered: bool, error: str = "",
+        self, obligation_id: str, *, delivered: bool, error: str = "",
         operational_error: Optional[str] = None, expected_attempts: Optional[int] = None,
     ) -> bool:
         """Record final platform delivery outcome on this SessionDB receipt."""
@@ -373,9 +390,9 @@ class SessionPostResponseMixin:
             )
             return cursor.rowcount == 1
 
-        return bool(self._execute_write(_do, operation="settle_final_delivery"))
+        return bool(self._post_response_write(_do, operation="settle_final_delivery"))
 
-    def is_final_delivery_delivered(self: StoreHolder, obligation_id: str) -> bool:
+    def is_final_delivery_delivered(self, obligation_id: str) -> bool:
         """Return whether a final-delivery receipt is confirmed delivered.
 
         ``failed`` is deliberately not final for post-response finalization:
@@ -385,23 +402,60 @@ class SessionPostResponseMixin:
         receipt while its barrier exists so the retained active token has a
         durable, inspectable explanation.
         """
-        with self._read_ctx() as conn:
+        with self._post_response_read() as conn:
             row = conn.execute(
                 "SELECT state FROM delivery_obligations WHERE obligation_id=?",
                 (str(obligation_id),),
             ).fetchone()
         return row is not None and row["state"] == "delivered"
 
-    def is_final_delivery_finalizable(self: StoreHolder, obligation_id: str) -> bool:
+    def is_final_delivery_finalizable(self, obligation_id: str) -> bool:
         """Delivered, or explicitly refused by a permanently unavailable target."""
-        with self._read_ctx() as conn:
+        with self._post_response_read() as conn:
             return conn.execute(
                 "SELECT 1 FROM delivery_obligations AS d WHERE obligation_id=? AND "
                 + _FINALIZABLE_DELIVERY, (str(obligation_id),),
             ).fetchone() is not None
 
+    def _scan_ready_actions(
+        self, conn: sqlite3.Connection, now: float, limit: int, label: str,
+        accept: Callable[[sqlite3.Row], bool],
+    ) -> None:
+        """Offer due, reclaimable actions to ``accept`` in scan order until it has taken ``limit``.
+
+        Pages past live running owners, so reclaim candidates never consume the bounded scan before
+        due fresh or retry work; ``accept`` answers whether it took the row.
+        """
+        scanned, taken, cursor = 0, 0, None
+        while scanned < self._POST_RESPONSE_SCAN_CAP and taken < limit:
+            page_size = min(self._POST_RESPONSE_SCAN_PAGE_SIZE, self._POST_RESPONSE_SCAN_CAP - scanned)
+            rows = _post_response_candidate_page(conn, now, cursor, page_size)
+            if not rows:
+                break
+            scanned += len(rows)
+            for row in rows:
+                cursor = (
+                    0 if row["state"] in {"pending", "failed"} else 1,
+                    str(row["obligation_id"]),
+                    int(row["ordinal"]),
+                )
+                if row["state"] == "running" and self._post_response_owner_alive(
+                    row["owner_pid"], row["owner_started_at"]
+                ):
+                    continue
+                if accept(row):
+                    taken += 1
+                    if taken >= limit:
+                        break
+            if len(rows) < page_size:
+                break
+        if scanned >= self._POST_RESPONSE_SCAN_CAP and taken < limit:
+            logger.warning(
+                "post-response %s scan saturated bounded cap (%d)", label, self._POST_RESPONSE_SCAN_CAP
+            )
+
     def list_ready_post_response_actions(
-        self: StoreHolder, *, limit: int = 20, now: Optional[float] = None
+        self, *, limit: int = 20, now: Optional[float] = None
     ) -> list[PostResponseAction]:
         """Return a bounded, non-mutating view of actions eligible to claim."""
         now = time.time() if now is None else float(now)
@@ -409,43 +463,18 @@ class SessionPostResponseMixin:
         if not limit:
             return []
 
-        ready = []
-        scanned = 0
-        scan_cursor = None
-        with self._read_ctx() as conn:
-            while scanned < self._POST_RESPONSE_SCAN_CAP and len(ready) < limit:
-                page_size = min(
-                    self._POST_RESPONSE_SCAN_PAGE_SIZE,
-                    self._POST_RESPONSE_SCAN_CAP - scanned,
-                )
-                rows = _post_response_candidate_page(conn, now, scan_cursor, page_size)
-                if not rows:
-                    break
-                scanned += len(rows)
-                for row in rows:
-                    scan_cursor = (
-                        0 if row["state"] in {"pending", "failed"} else 1,
-                        str(row["obligation_id"]),
-                        int(row["ordinal"]),
-                    )
-                    if row["state"] == "running" and self._post_response_owner_alive(
-                        row["owner_pid"], row["owner_started_at"]
-                    ):
-                        continue
-                    ready.append(self._post_response_action_from_row(row))
-                    if len(ready) >= limit:
-                        break
-                if len(rows) < page_size:
-                    break
-        if scanned >= self._POST_RESPONSE_SCAN_CAP and len(ready) < limit:
-            logger.warning(
-                "post-response ready scan saturated bounded cap (%d)",
-                self._POST_RESPONSE_SCAN_CAP,
-            )
+        ready: list[PostResponseAction] = []
+
+        def _offer(row: sqlite3.Row) -> bool:
+            ready.append(self._post_response_action_from_row(row))
+            return True
+
+        with self._post_response_read() as conn:
+            self._scan_ready_actions(conn, now, limit, "ready", _offer)
         return ready
 
     def claim_ready_post_response_actions(
-        self: StoreHolder,
+        self,
         *,
         limit: int = 20,
         now: Optional[float] = None,
@@ -460,87 +489,56 @@ class SessionPostResponseMixin:
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
         def _do(conn):
-            claimed = []
-            scanned = 0
-            scan_cursor = None
-            while scanned < self._POST_RESPONSE_SCAN_CAP and len(claimed) < limit:
-                page_size = min(
-                    self._POST_RESPONSE_SCAN_PAGE_SIZE,
-                    self._POST_RESPONSE_SCAN_CAP - scanned,
-                )
-                candidates = _post_response_candidate_page(conn, now, scan_cursor, page_size)
-                if not candidates:
-                    break
-                scanned += len(candidates)
-                for row in candidates:
-                    scan_cursor = (
-                        0 if row["state"] in {"pending", "failed"} else 1,
-                        str(row["obligation_id"]),
-                        int(row["ordinal"]),
-                    )
-                    state = str(row["state"])
-                    prior_pid = row["owner_pid"]
-                    prior_started_at = row["owner_started_at"]
-                    if state == "running" and self._post_response_owner_alive(
-                        prior_pid, prior_started_at
-                    ):
-                        continue
-                    if int(row["attempts"]) >= max_attempts:
-                        conn.execute(
-                            """UPDATE gateway_post_response_actions
-                               SET state='blocked', owner_pid=NULL, owner_started_at=NULL,
-                                   next_retry_at=NULL, updated_at=?
-                               WHERE action_key=? AND state=? AND owner_pid IS ?
-                                 AND owner_started_at IS ?""",
-                            (
-                                now,
-                                row["action_key"],
-                                state,
-                                prior_pid,
-                                prior_started_at,
-                            ),
-                        )
-                        continue
-                    update = conn.execute(
+            claimed: list[PostResponseAction] = []
+
+            def _claim(row: sqlite3.Row) -> bool:
+                state, prior_pid, prior_started_at = str(row["state"]), row["owner_pid"], row["owner_started_at"]
+                if int(row["attempts"]) >= max_attempts:
+                    conn.execute(
                         """UPDATE gateway_post_response_actions
-                           SET state='running', owner_pid=?, owner_started_at=?,
-                               attempts=attempts+1, next_retry_at=NULL, last_error=NULL,
-                               updated_at=?
+                           SET state='blocked', owner_pid=NULL, owner_started_at=NULL,
+                               next_retry_at=NULL, updated_at=?
                            WHERE action_key=? AND state=? AND owner_pid IS ?
                              AND owner_started_at IS ?""",
-                        (
-                            owner_pid,
-                            owner_started_at,
-                            now,
-                            row["action_key"],
-                            state,
-                            prior_pid,
-                            prior_started_at,
-                        ),
+                        (now, row["action_key"], state, prior_pid, prior_started_at),
                     )
-                    if update.rowcount:
-                        fresh = conn.execute(
-                            "SELECT * FROM gateway_post_response_actions WHERE action_key=?",
-                            (row["action_key"],),
-                        ).fetchone()
-                        claimed.append(self._post_response_action_from_row(fresh))
-                        if len(claimed) >= limit:
-                            break
-                if len(candidates) < page_size:
-                    break
-            if scanned >= self._POST_RESPONSE_SCAN_CAP and len(claimed) < limit:
-                logger.warning(
-                    "post-response claim scan saturated bounded cap (%d)",
-                    self._POST_RESPONSE_SCAN_CAP,
+                    return False
+                update = conn.execute(
+                    """UPDATE gateway_post_response_actions
+                       SET state='running', owner_pid=?, owner_started_at=?,
+                           attempts=attempts+1, next_retry_at=NULL, last_error=NULL,
+                           updated_at=?
+                       WHERE action_key=? AND state=? AND owner_pid IS ?
+                         AND owner_started_at IS ?""",
+                    (owner_pid, owner_started_at, now, row["action_key"], state, prior_pid, prior_started_at),
                 )
+                if not update.rowcount:
+                    return False
+                fresh = conn.execute(
+                    "SELECT * FROM gateway_post_response_actions WHERE action_key=?",
+                    (row["action_key"],),
+                ).fetchone()
+                claimed.append(self._post_response_action_from_row(fresh))
+                return True
+
+            self._scan_ready_actions(conn, now, limit, "claim", _claim)
             return claimed
 
-        return self._execute_write(
+        return self._post_response_write(
             _do, operation="claim_ready_post_response_actions", items=limit
         )
 
+    def _claimed_action_guard(
+        self, claimed_attempt: int, owner_pid: Optional[int], owner_started_at: Optional[int],
+        now: Optional[float],
+    ) -> tuple[int, int, Optional[int], float]:
+        """The running claim a terminal transition may settle: this process's stamp unless named."""
+        if owner_pid is None:
+            owner_pid, owner_started_at = self._post_response_owner_stamp()
+        return int(claimed_attempt), owner_pid, owner_started_at, time.time() if now is None else float(now)
+
     def complete_post_response_action(
-        self: StoreHolder,
+        self,
         action_key: str,
         *,
         claimed_attempt: int,
@@ -548,25 +546,20 @@ class SessionPostResponseMixin:
         owner_started_at: Optional[int] = None,
         now: Optional[float] = None,
     ) -> bool:
-        if owner_pid is None:
-            owner_pid, owner_started_at = self._post_response_owner_stamp()
-        now = time.time() if now is None else float(now)
+        claimed_attempt, owner_pid, owner_started_at, now = self._claimed_action_guard(
+            claimed_attempt, owner_pid, owner_started_at, now)
 
         def _do(conn):
             cursor = conn.execute(
-                """UPDATE gateway_post_response_actions
-                   SET state='done', owner_pid=NULL, owner_started_at=NULL,
-                       next_retry_at=NULL, last_error=NULL, updated_at=?
-                   WHERE action_key=? AND state='running' AND owner_pid IS ?
-                     AND owner_started_at IS ? AND attempts=?""",
-                (now, action_key, owner_pid, owner_started_at, int(claimed_attempt)),
+                _CLAIMED_ACTION,
+                ("done", None, None, now, action_key, owner_pid, owner_started_at, claimed_attempt),
             )
             return cursor.rowcount == 1
 
-        return bool(self._execute_write(_do, operation="complete_post_response_action"))
+        return bool(self._post_response_write(_do, operation="complete_post_response_action"))
 
     def fail_post_response_action(
-        self: StoreHolder,
+        self,
         action_key: str,
         *,
         claimed_attempt: int,
@@ -576,18 +569,16 @@ class SessionPostResponseMixin:
         now: Optional[float] = None,
         max_attempts: int = _POST_RESPONSE_MAX_ATTEMPTS,
     ) -> bool:
-        if owner_pid is None:
-            owner_pid, owner_started_at = self._post_response_owner_stamp()
-        now = time.time() if now is None else float(now)
+        claimed_attempt, owner_pid, owner_started_at, now = self._claimed_action_guard(
+            claimed_attempt, owner_pid, owner_started_at, now)
         max_attempts = max(1, int(max_attempts))
 
         def _do(conn):
             row = conn.execute(
-                """SELECT attempts, session_identifier_payload, session_lineage_payload
-                   FROM gateway_post_response_actions
+                """SELECT attempts FROM gateway_post_response_actions
                    WHERE action_key=? AND state='running' AND owner_pid IS ?
                      AND owner_started_at IS ? AND attempts=?""",
-                (action_key, owner_pid, owner_started_at, int(claimed_attempt)),
+                (action_key, owner_pid, owner_started_at, claimed_attempt),
             ).fetchone()
             if row is None:
                 return False
@@ -606,11 +597,7 @@ class SessionPostResponseMixin:
                 )
                 next_retry_at = now + delay
             cursor = conn.execute(
-                """UPDATE gateway_post_response_actions
-                   SET state=?, owner_pid=NULL, owner_started_at=NULL,
-                       next_retry_at=?, last_error=?, updated_at=?
-                   WHERE action_key=? AND state='running' AND owner_pid IS ?
-                     AND owner_started_at IS ? AND attempts=?""",
+                _CLAIMED_ACTION,
                 (
                     "blocked" if terminal else "failed",
                     next_retry_at,
@@ -619,18 +606,18 @@ class SessionPostResponseMixin:
                     action_key,
                     owner_pid,
                     owner_started_at,
-                    int(claimed_attempt),
+                    claimed_attempt,
                 ),
             )
             return cursor.rowcount == 1
 
-        return bool(self._execute_write(_do, operation="fail_post_response_action"))
+        return bool(self._post_response_write(_do, operation="fail_post_response_action"))
 
     def get_post_response_barrier_diagnostics(
-        self: StoreHolder, obligation_id: str
+        self, obligation_id: str
     ) -> list[dict[str, Any]]:
         """Return operational status without session identifiers or payloads."""
-        with self._read_ctx() as conn:
+        with self._post_response_read() as conn:
             rows = conn.execute(
                 """SELECT obligation_id, ordinal, action_kind, state, attempts, last_error
                    FROM gateway_post_response_actions
@@ -698,10 +685,12 @@ def _post_response_candidate_page(
 
 
 def _heal_gateway_post_response_action_state(cursor: sqlite3.Cursor) -> None:
-    """Widen the post-response action-state CHECK constraint for ``blocked``.
+    """Bring an older action table to the declared shape (``blocked`` state, ``session_lineage_payload``).
 
     This shape repair is unconditional: an interrupted rollout may have
-    an old table despite an already-current schema_version value.
+    an old table despite an already-current schema_version value. The rebuilt
+    table and its indexes are the declared DDL, so a healed store and a fresh
+    one share one definition.
     """
     row = cursor.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' "
@@ -748,24 +737,7 @@ def _heal_gateway_post_response_action_state(cursor: sqlite3.Cursor) -> None:
             "ALTER TABLE gateway_post_response_actions "
             "RENAME TO gateway_post_response_actions_legacy"
         )
-        cursor.execute(
-            """CREATE TABLE gateway_post_response_actions (
-                obligation_id TEXT NOT NULL REFERENCES delivery_obligations(obligation_id) ON DELETE CASCADE,
-                ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
-                action_key TEXT NOT NULL UNIQUE,
-                action_kind TEXT NOT NULL CHECK (length(action_kind) > 0),
-                session_key_hash TEXT NOT NULL, session_lineage_hash TEXT NOT NULL,
-                session_identifier_payload TEXT NOT NULL,
-                session_lineage_payload TEXT NOT NULL DEFAULT '',
-                payload_json TEXT NOT NULL,
-                state TEXT NOT NULL CHECK (state IN ('pending', 'running', 'done', 'failed', 'blocked')),
-                owner_pid INTEGER, owner_started_at INTEGER,
-                attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-                created_at REAL NOT NULL, updated_at REAL NOT NULL,
-                next_retry_at REAL, last_error TEXT,
-                PRIMARY KEY (obligation_id, ordinal)
-            )"""
-        )
+        cursor.execute(_GATEWAY_POST_RESPONSE_ACTIONS_DDL)
         cursor.execute(
             f"""INSERT INTO gateway_post_response_actions (
                    obligation_id, ordinal, action_key, action_kind,
@@ -783,22 +755,10 @@ def _heal_gateway_post_response_action_state(cursor: sqlite3.Cursor) -> None:
                FROM gateway_post_response_actions_legacy"""
         )
         cursor.execute("DROP TABLE gateway_post_response_actions_legacy")
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_gateway_post_response_actions_ready "
-            "ON gateway_post_response_actions(state, next_retry_at, obligation_id, ordinal)"
-        )
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_gateway_post_response_actions_barrier "
-            "ON gateway_post_response_actions(session_lineage_hash, state)"
-        )
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_gateway_post_response_actions_session_barrier "
-            "ON gateway_post_response_actions(session_key_hash, state)"
-        )
-        cursor.execute(
-            "CREATE INDEX IF NOT EXISTS idx_gateway_post_response_actions_owner "
-            "ON gateway_post_response_actions(state, owner_pid, owner_started_at)"
-        )
+        # The renamed table kept the declared index names on it: they can only
+        # be created for the rebuilt table once it is gone.
+        for statement in _GATEWAY_POST_RESPONSE_INDEXES:
+            cursor.execute(statement)
         # Check the rebuilt child before making the table replacement
         # durable.  An unscoped check here would turn unrelated historical
         # corruption into an irreversible migration failure.
@@ -861,6 +821,17 @@ _GATEWAY_POST_RESPONSE_INDEXES = (
 )
 
 
+def _create_gateway_post_response_tables(conn: sqlite3.Connection) -> None:
+    """The declared action table and its indexes, one statement each (``delivery_obligations`` must exist).
+
+    Shared by the writable open and the recovery destination; a caller may hold a transaction, which
+    ``executescript`` would commit.
+    """
+    conn.execute(_GATEWAY_POST_RESPONSE_ACTIONS_DDL)
+    for statement in _GATEWAY_POST_RESPONSE_INDEXES:
+        conn.execute(statement)
+
+
 def ensure_gateway_post_response_schema(cursor: sqlite3.Cursor) -> None:
     """Bring a store's post-response barrier tables to the current shape on its writer.
 
@@ -872,7 +843,5 @@ def ensure_gateway_post_response_schema(cursor: sqlite3.Cursor) -> None:
 
     conn = cursor.connection
     _ensure_obligations_table(conn)
-    conn.execute(_GATEWAY_POST_RESPONSE_ACTIONS_DDL)
-    for statement in _GATEWAY_POST_RESPONSE_INDEXES:
-        conn.execute(statement)
+    _create_gateway_post_response_tables(conn)
     _heal_gateway_post_response_action_state(cursor)

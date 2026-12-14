@@ -29,6 +29,25 @@ def write_proof(repo, proof):
     (repo / fork_provenance.PROVENANCE_PATH).write_text(json.dumps(proof) + "\n")
 
 
+def append_history(repo, start, count):
+    """Append ``count`` empty commits through one fast-import stream."""
+    ref = git(repo, "symbolic-ref", "HEAD")
+    blocks = []
+    parent = start
+    for index in range(count):
+        message = f"later {index}\n"
+        blocks.append(
+            f"commit {ref}\nmark :{index + 1}\n"
+            "author Fixture <later@example.test> 0 +0000\n"
+            "committer Fixture <later@example.test> 0 +0000\n"
+            f"data {len(message)}\n{message}from {parent}\n"
+        )
+        parent = f":{index + 1}"
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=repo, input="".join(blocks), text=True,
+                   capture_output=True, check=True, timeout=120)
+    return git(repo, "rev-parse", "HEAD")
+
+
 @pytest.fixture(params=["linear", "squash", "rebase"])
 def imported(tmp_path, request):
     repo = tmp_path / "repo"
@@ -251,3 +270,30 @@ def test_trusted_fetch_head_is_frozen_before_provenance_source_fetch(imported, t
     # source fetch replaces FETCH_HEAD with S, which DOES include that base.
     with pytest.raises(fork_provenance.ProvenanceError, match="trusted official upstream"):
         comparison_base(clone, imported["previous"], official_tip="FETCH_HEAD")
+
+
+def test_fork_delta_freezes_trusted_tip_before_provenance_source_fetch(imported, tmp_path):
+    repo = imported["repo"]
+    remote = tmp_path / "delta-freeze.git"
+    git(repo, "clone", "--bare", str(repo), str(remote))
+    branch = git(repo, "branch", "--show-current")
+    clone = tmp_path / "delta-freeze-clone"
+    git(repo, "clone", "--single-branch", "--branch", branch, remote.as_uri(), str(clone))
+    git(clone, "fetch", "origin", "main")
+    stale_tip = git(clone, "rev-parse", "FETCH_HEAD")
+    manifest = clone / ".github/batumi-patches.yaml"
+    with pytest.raises(check_fork_delta.DeltaError, match="trusted official upstream"):
+        check_fork_delta.resolve_upstream_relationship(manifest, cwd=clone, official_tip="FETCH_HEAD")
+    assert git(clone, "rev-parse", "FETCH_HEAD") == imported["source"]
+    assert check_fork_delta.resolve_upstream_relationship(
+        manifest, cwd=clone, official_tip="FETCH_HEAD").mode == "tree-import"
+    with pytest.raises(check_fork_delta.DeltaError, match="trusted official upstream"):
+        check_fork_delta.resolve_upstream_relationship(manifest, cwd=clone, official_tip=stale_tip)
+
+
+def test_import_is_found_beyond_the_first_history_batch(imported):
+    repo = imported["repo"]
+    (repo / "fork.txt").write_text("later improvement\n")
+    later = commit(repo, "ordinary PR")
+    assert append_history(repo, later, 260) != later
+    assert fork_provenance.resolve_v2(repo, imported["upstream"]) == imported["tip"]

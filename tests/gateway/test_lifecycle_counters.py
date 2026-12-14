@@ -470,6 +470,8 @@ async def test_agents_diagnostics_returns_sorted_json_with_snapshot_fields():
     assert data["agent_cache"]["events"]["hit"] == 1
     # agent_cache.entries must reflect the recorded size.
     assert data["agent_cache"]["entries"] == 2
+    assert data["recording"] is True
+    assert data["monotonic_seq"] > 0
     # The raw string must be sorted (stable, deterministic).
     assert out == json.dumps(data, sort_keys=True)
 
@@ -488,6 +490,30 @@ async def test_agents_diagnostics_reports_deferred_cleanup_tasks():
     out = await runner._handle_agents_command(_DiagEvent("/agents --diagnostics"))
 
     assert json.loads(out)["tasks"]["cleanup_active"] == 1
+
+
+@pytest.mark.asyncio
+async def test_agents_diagnostics_reports_live_gauges_when_recording_is_off():
+    """Without the shared-metrics opt-in a counter ignores its setters, so mirroring on it would
+    present zeros as live gauges. The one-shot mirror reports the gauges and names the gap."""
+    from gateway.lifecycle_counters import GatewayLifecycleCounters
+
+    runner = _make_diag_runner()
+    runner._lifecycle_counters = GatewayLifecycleCounters()
+    runner._agent_cache["one"] = (object(), "sig")
+    runner._running_agents["agent:main:test:dm:1"] = object()
+    task = MagicMock()
+    task.done.return_value = False
+    runner._background_tasks.add(task)
+
+    data = json.loads(await runner._handle_agents_command(_DiagEvent("/agents --diagnostics")))
+
+    assert data["recording"] is False
+    assert data["enabled"] is False
+    assert data["agent_cache"]["entries"] == 1
+    assert data["agents"]["running"] == 1
+    assert data["tasks"]["background_active"] == 1
+    assert data["agent_cache"]["events"] == {}
 
 
 @pytest.mark.asyncio

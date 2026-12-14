@@ -351,7 +351,7 @@ jobs:
           accepted=$(tr -d '[:space:]' < .github/upstream-base)
           [[ "$accepted" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$accepted" refs/remotes/upstream/main
-          python scripts/check_fork_delta.py
+          python scripts/check_fork_delta.py --official-tip refs/remotes/upstream/main
 
   fork-contracts:
     name: Fork compatibility contracts
