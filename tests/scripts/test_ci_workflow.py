@@ -58,4 +58,4 @@ def test_fork_delta_has_complete_history_for_accepted_merge():
     run = next(step['run'] for step in steps if 'python scripts/check_fork_delta.py' in step.get('run', ''))
     assert 'https://github.com/NousResearch/hermes-agent.git' in run
     assert 'git merge-base --is-ancestor' in run
-    assert run.rstrip().endswith('python scripts/check_fork_delta.py')
+    assert 'python scripts/check_fork_delta.py --official-tip refs/remotes/upstream/main' in run
