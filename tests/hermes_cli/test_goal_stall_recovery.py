@@ -40,8 +40,8 @@ class _FakeStateMeta:
         self._data[key] = value
         return True
 
-    def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
-        return [(k, v) for k, v in self._data.items() if k.startswith(prefix)]
+    def list_prefix(self, prefix: str) -> list[Any]:
+        return [SimpleNamespace(key=k, value=v) for k, v in self._data.items() if k.startswith(prefix)]
 
 
 class _FakeStore:

@@ -371,7 +371,8 @@ def audit_stalled_goals(
 ) -> list[StallAuditRecord]:
     """Read-only dry-run audit over every ``goal:<session_id>`` entry in *store*."""
     records: list[StallAuditRecord] = []
-    for key, _raw in store.state_meta.list_meta_prefix("goal:"):
+    for entry in store.state_meta.list_prefix("goal:"):
+        key = entry.key if hasattr(entry, "key") else entry[0]
         sid = key[len("goal:") :]
         if not sid:
             continue

@@ -26,6 +26,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals.continuation import (
+    PendingGoalContinuation,
+    goal_continuation_identity,
+    list_pending_goal_continuations,
+)
 from hermes_time import safe_strftime
 
 logger = logging.getLogger(__name__)
@@ -576,6 +581,8 @@ class GoalState:
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
     blocker_verify_pending: bool = False
+    # Durable continuation handoff written atomically with a ``continue`` / ``gate_failed`` verdict.
+    pending_continuation: Optional[PendingGoalContinuation] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -598,6 +605,7 @@ class GoalState:
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
             waiting_reason=data.get("waiting_reason"),
             blocker_verify_pending=bool(data.get("blocker_verify_pending")),
+            pending_continuation=PendingGoalContinuation.from_dict(data.get("pending_continuation")),
             contract=GoalContract.from_dict(data.get("contract")),
             gates=[
                 GoalGate.from_dict(g) for g in (data.get("gates") or [])
@@ -1331,6 +1339,7 @@ class GoalManager:
             return
         self._state.status = "paused"
         self._state.paused_reason = reason
+        self._state.pending_continuation = None
         self._save()
 
     def _pause_decision(self, paused_reason: str, verdict: str, reason: str, message: str) -> dict[str, Any]:
@@ -1360,6 +1369,7 @@ class GoalManager:
             return None
         self._state.status = "paused"
         self._state.paused_reason = reason
+        self._state.pending_continuation = None
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
@@ -1368,6 +1378,7 @@ class GoalManager:
             return None
         self._state.status = "active"
         self._state.paused_reason = None
+        self._state.pending_continuation = None
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
@@ -1379,6 +1390,7 @@ class GoalManager:
         if self._state is None:
             return
         self._state.status = "cleared"
+        self._state.pending_continuation = None
         self._save()
         self._state = None
 
@@ -1388,6 +1400,7 @@ class GoalManager:
         self._state.status = "done"
         self._state.last_verdict = "done"
         self._state.last_reason = reason
+        self._state.pending_continuation = None
         self._save()
 
     # --- /goal add|remove|subgoals user controls ---------------------------------------
@@ -1542,11 +1555,17 @@ class GoalManager:
                     f"then /goal resume.",
                 )
 
-            self._save()
             prompt = CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE.format(
                 goal=state.goal, command=gate.command, exit_code=exit_code, attempt=gate.attempts,
                 max_retries=gate.max_retries, output=tail or "(no output)",
             )
+            if state.turns_used < state.max_turns:
+                state.pending_continuation = PendingGoalContinuation(
+                    identity=goal_continuation_identity(self.session_id, state.created_at, state.turns_used),
+                    prompt=prompt,
+                    created_at=time.time(),
+                )
+            self._save()
             return _decision(
                 "active", True, prompt, "gate_failed",
                 f"gate failed ({failure}): $ {gate.command}",
@@ -1767,7 +1786,15 @@ class GoalManager:
             if state.turns_used >= state.max_turns:
                 # The verify turn spent the last turn: cleared, but no budget left to carry on.
                 return self._budget_pause(state, "cleared", reason, " (blocker cleared)")
-            return _decision("active", True, self.next_continuation_prompt(), "cleared", reason,
+            prompt = self.next_continuation_prompt()
+            if prompt:
+                state.pending_continuation = PendingGoalContinuation(
+                    identity=goal_continuation_identity(self.session_id, state.created_at, state.turns_used),
+                    prompt=prompt,
+                    created_at=time.time(),
+                )
+                self._save()
+            return _decision("active", True, prompt, "cleared", reason,
                              "▶ Blocker cleared, resuming the goal.")
         if verify or count_miss:
             return self._blocker_miss(state, blocker, reason)
@@ -1796,6 +1823,7 @@ class GoalManager:
 
         state.turns_used += 1
         state.last_turn_at = time.time()
+        state.pending_continuation = None
 
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).
@@ -1864,9 +1892,16 @@ class GoalManager:
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "continue", reason)
 
+        prompt = self.next_continuation_prompt()
+        if prompt:
+            state.pending_continuation = PendingGoalContinuation(
+                identity=goal_continuation_identity(self.session_id, state.created_at, state.turns_used),
+                prompt=prompt,
+                created_at=time.time(),
+            )
         self._save()
         return _decision(
-            "active", True, self.next_continuation_prompt(), "continue", reason,
+            "active", True, prompt, "continue", reason,
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
@@ -1907,14 +1942,17 @@ __all__ = [
     "GoalGate",
     "GoalManager",
     "GoalState",
+    "PendingGoalContinuation",
     "clear_goal",
     "count_active_delegations",
     "draft_contract",
     "gather_background_processes",
+    "goal_continuation_identity",
     "goal_kick_prompt",
     "judge_goal",
     "last_user_message_content",
     "last_user_message_from_db",
+    "list_pending_goal_continuations",
     "load_goal",
     "migrate_goal_to_session",
     "parse_contract",

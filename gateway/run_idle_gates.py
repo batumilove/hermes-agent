@@ -67,6 +67,12 @@ def profile_has_active_loop(profile_home: Path) -> bool:
     return _gate(profile_home, store_has_active_loop)
 
 
+def profile_has_pending_goal_continuation(profile_home: Path) -> bool:
+    from hermes_cli.goals.continuation import store_has_pending_goal_continuation
+
+    return _gate(profile_home, store_has_pending_goal_continuation)
+
+
 def profile_has_pending_handoff(profile_home: Path) -> bool:
     return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs())
 

@@ -393,26 +393,23 @@ class GatewayGoalsMixin:
         prompt = decision.get("continuation_prompt") or ""
         if not decision.get("should_continue") or not prompt or source is None:
             return
-        if getattr(source, "platform", None) == Platform.LOCAL:
-            # A local session's adapter FIFO has no reader: its turns are authority admissions.
-            # Commit the continuation there, as main's TUI chained it after the turn.
-            from gateway.session_automation import admit_route_wake
+        from gateway.run_goal_continuation import dispatch_goal_continuation
+        from hermes_cli.goals.continuation import PendingGoalContinuation, goal_continuation_identity
+
+        pending = getattr(mgr.state, "pending_continuation", None)
+        if pending is None and mgr.state is not None:
+            pending = PendingGoalContinuation(
+                identity=goal_continuation_identity(session_entry.session_id, mgr.state.created_at, mgr.state.turns_used),
+                prompt=prompt,
+                created_at=time.time(),
+            )
+        if pending is not None:
             try:
-                await admit_route_wake(self, self._delivery_adapter_for(source), source, prompt, "goal-continuation")
-            except Exception:  # health: allow BLE001 -- best-effort like the FIFO enqueue below; traceback logged
-                logger.debug("goal continuation: local admission failed", exc_info=True)
-            return
-        # Enqueue via the adapter's FIFO so a user message already in flight preempts naturally.
-        try:
-            adapter = self._delivery_adapter_for(source)
-            _quick_key = self._session_key_for_source(source)
-            if adapter and _quick_key:
-                event = self._synthetic_prompt_event(source, prompt)
-                # Private provenance, never inferred from user-controlled prompt text.
-                event._goal_origin = (session_entry.session_id, mgr.state.created_at, mgr.state.turns_used)
-                self._enqueue_fifo(_quick_key, event, adapter)
-        except Exception as exc:
-            logger.debug("goal continuation: enqueue failed: %s", exc)
+                await dispatch_goal_continuation(
+                    self, session_entry=session_entry, source=source, mgr=mgr, pending=pending,
+                )
+            except Exception as exc:
+                logger.debug("goal continuation: dispatch failed: %s", exc)
 
     async def _run_post_turn_hooks(
         self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None,
@@ -711,7 +708,8 @@ class GatewayGoalsMixin:
         profile's store is scanned under its own runtime scope (same shape as ``_handoff_watcher``),
         and each hit is fired against that profile's adapters."""
         from gateway.run import _async_profile_runtime_scope, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import profile_has_active_loop
+        from gateway.run_goal_continuation import recover_pending_goal_continuations
+        from gateway.run_idle_gates import profile_has_active_loop, profile_has_pending_goal_continuation
         await asyncio.sleep(5)  # let platforms finish connecting
         warned_no_route: set = set()
 
@@ -734,6 +732,7 @@ class GatewayGoalsMixin:
             now = time.time()
             for sid, state in active_loops:
                 await self._loop_wakeup_fire_one(sid, state, now, warned_no_route, profile_name)
+            await recover_pending_goal_continuations(self, profile=profile_name, now=now)
 
         while self._running:
             try:
@@ -741,9 +740,10 @@ class GatewayGoalsMixin:
                 # trips the loop-liveness watchdog (exit 75).
                 for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
                     # Idle gate (run_idle_gates): skip the scope entry when the profile's store holds
-                    # no active loop. The root scan (None) is unscoped and stays cheap.
+                    # neither an active loop nor a pending durable goal continuation.
                     if profile_home is not None and not await self._run_in_executor_with_context(
-                            profile_has_active_loop, profile_home):
+                        lambda h=profile_home: profile_has_active_loop(h) or profile_has_pending_goal_continuation(h)
+                    ):
                         continue
                     async with _scope(profile_home):
                         await _scan_one_store(profile_name)
