@@ -541,11 +541,13 @@ def test_recover_stalled_goal_refuses_dry_run_candidate_and_concurrent_change():
 
 @pytest.mark.asyncio
 async def test_probe_live_session_via_viewer_uses_discovered_endpoint_and_omit_messages(tmp_path):
+    from hermes_cli.gateway_client import GatewayClient
+
     home = tmp_path / "profile-a"
     home.mkdir()
     fake_ep = SimpleNamespace(profile_id="profile-a", home=str(home))
-    fake_client = MagicMock()
-    fake_client.call = AsyncMock(
+    fake_client = MagicMock(spec=GatewayClient)
+    fake_client.rpc = AsyncMock(
         return_value={
             "stored_session_id": "sess-1",
             "running": False,
@@ -571,7 +573,7 @@ async def test_probe_live_session_via_viewer_uses_discovered_endpoint_and_omit_m
 
     disc.assert_called_once_with(home)
     conn.assert_called_once_with(endpoint=fake_ep)
-    fake_client.call.assert_awaited_once_with("session.resume", {"session_id": "sess-1", "omit_messages": True})
+    fake_client.rpc.assert_awaited_once_with("session.resume", session_id="sess-1", omit_messages=True)
     assert sample.stored_session_id == "sess-1"
     assert sample.running is False
     assert sample.pending == ()

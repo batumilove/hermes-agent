@@ -434,7 +434,7 @@ async def probe_live_session_via_viewer(
             f"gateway endpoint profile mismatch: expected {expected_profile_id!r}, got {getattr(endpoint, 'profile_id', None)!r}"
         )
     async with connect_gateway(endpoint=endpoint) as client:
-        reply = await client.call("session.resume", {"session_id": session_id, "omit_messages": True})
+        reply = await client.rpc("session.resume", session_id=session_id, omit_messages=True)
     if not isinstance(reply, dict):
         raise RuntimeError("unexpected non-dict session.resume reply")
     return LiveSessionSample(
