@@ -495,11 +495,12 @@ def fmt_dur(seconds: float | None) -> str:
         return "—"
     if seconds < 60:
         return f"{seconds:.1f}s"
-    m = int(seconds // 60)
-    s = seconds % 60
+    # Round to the nearest whole second before splitting, so a seconds value
+    # that rounds to 60 carries into the minutes (119.9s is "2m", not "1m60s").
+    m, s = divmod(round(seconds), 60)
     if s == 0:
         return f"{m}m"
-    return f"{m}m{s:.0f}s"
+    return f"{m}m{s}s"
 
 
 def fmt_delta(current: float | None, baseline: float | None) -> tuple[str, str]:

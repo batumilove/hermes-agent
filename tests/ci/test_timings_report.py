@@ -124,3 +124,15 @@ def test_detail_shows_top_deltas():
     assert "fast-job" in result["detail"]
     # Sorted by abs delta — slow-job (+60) before fast-job (-30)
     assert result["detail"].index("slow-job") < result["detail"].index("fast-job")
+
+
+def test_fmt_dur_rounds_and_carries_seconds_into_minutes():
+    # The remaining 59.9 seconds round up to the next minute.
+    assert _mod.fmt_dur(119.9) == "2m"
+    assert _mod.fmt_dur(119.6) == "2m"
+    # A zero seconds suffix is omitted, including when it rounds away.
+    assert _mod.fmt_dur(60.4) == "1m"
+    assert _mod.fmt_dur(180.4) == "3m"
+    # None and sub-minute behavior is unchanged.
+    assert _mod.fmt_dur(None) == "—"
+    assert _mod.fmt_dur(59.9) == "59.9s"
