@@ -2210,6 +2210,22 @@ patches:
     after all optional output rewrites, trusted pre-decoration verdict persistence, and resume-safe tool
     identity. A plugin extraction must first prove ordered final validation, replay isolation, overlapping
     turns and owning-profile behavior; an ordinary first-wins transform does not meet that gate.
+- id: telegram-private-topic-approval-placement
+  kind: core
+  rationale: Keep private-topic Telegram approval cards, callbacks, diagnostics, and timeout retirement on
+    one verified topic route without leaking to root chat or leaving stale interactive buttons.
+  paths:
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_approval_placement.py tests/gateway/test_telegram_approval_diagnostic.py
+    tests/gateway/test_approval_delivery_observability.py
+  retirement: Remove when upstream Telegram approval delivery verifies private-topic placement and retires expired cards.
 - id: provider-fallback-lifecycle
   kind: core
   rationale: Expose provider fallback transitions to edge telemetry and re-arm exhaustion reporting when
