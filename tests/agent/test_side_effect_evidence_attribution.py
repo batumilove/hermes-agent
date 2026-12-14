@@ -609,3 +609,119 @@ def test_second_review_edge_cases_all_fail_closed():
         "I couldn\u2019t verify PR #4 in batumilove/hermes-agent.",
         turn_id="turn-1",
     ).requires_evidence
+
+
+def test_third_review_edge_cases_all_fail_closed():
+    """--disable-auto/--auto=true/--help=true, stale github receipt, issue!=PR, coordinated #5, backtick branch, footer dedup."""
+    from agent.side_effect_evidence import append_warning_once
+
+    # 1. --disable-auto, --auto=true, --help=true do not prove merge
+    for flag in ("--disable-auto", "--auto=true", "--help=true"):
+        msg = _terminal_msg(
+            f"gh pr merge 4 -R batumilove/hermes-agent {flag}",
+            {"output": "ok", "exit_code": 0, "error": None},
+            turn_id="turn-1",
+        )
+        assert evaluate_side_effect_evidence(
+            [{"role": "user", "content": "merge"}, msg],
+            "I merged PR #4 in batumilove/hermes-agent.",
+            turn_id="turn-1",
+        ).requires_evidence
+
+    # 2. Stale github_create_pr receipt must NOT leave generic github evidence behind
+    stale_gh = {
+        "role": "tool",
+        "name": "github_create_pr",
+        "content": json.dumps({"url": "https://github.com/batumilove/hermes-agent/pull/4"}),
+        "_side_effect_evidence_succeeded": True,
+        "_side_effect_evidence_receipts": [
+            {
+                "domain": "github",
+                "action": "pr_create",
+                "kind": "mutation",
+                "outcome": "succeeded",
+                "tool_name": "github_create_pr",
+                "turn_id": "turn-0",
+                "repo": "batumilove/hermes-agent",
+                "target": "pr#4",
+                "nested": False,
+            }
+        ],
+    }
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, stale_gh],
+        "I merged PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 3. github_create_issue cannot satisfy "I opened a PR"
+    issue_create = {
+        "role": "tool",
+        "name": "github_create_issue",
+        "content": json.dumps({"url": "https://github.com/batumilove/hermes-agent/issues/1"}),
+        "_side_effect_evidence_succeeded": True,
+    }
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "open"}, issue_create],
+        "I opened a PR.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 4. Coordinated "PR #4 and #5" + backticked branch `main`
+    merge_pr4 = _terminal_msg(
+        "gh pr merge 4 -R batumilove/hermes-agent",
+        {"output": "https://github.com/batumilove/hermes-agent/pull/4\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, merge_pr4],
+        "I merged PR #4 and #5 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    push_fix = _terminal_msg(
+        "git push origin fix/foo",
+        {"output": "To github.com:batumilove/hermes-agent.git\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "push"}, push_fix],
+        "I pushed branch `main` to origin.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 5. Multi-sentence "PR #4 is open. Independent review passed for PR #5." does not print PR #4 approval
+    pr4_approved = _terminal_msg(
+        "gh pr view 4 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=4,
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "status": "COMPLETED"}],
+        ),
+        turn_id="turn-1",
+    )
+    footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "PR #4 is open. Independent review passed for PR #5.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in footer.lower()
+
+    # 6. Reapplying identical regulator footer containing Outcome status does not duplicate Outcome status
+    open_view = _terminal_msg(
+        "gh pr view 584 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=584,
+            state="OPEN",
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "title": "review rate limited"}],
+        ),
+        turn_id="turn-1",
+    )
+    full_footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "ship"}, open_view],
+        "I merged PR #584 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    once = append_warning_once("I merged PR #584 in batumilove/hermes-agent.", full_footer)
+    twice = append_warning_once(once, full_footer)
+    assert twice.count("Outcome status:") == 1
+    assert twice.count("Side-effect evidence regulator") == 1
