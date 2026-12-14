@@ -18,7 +18,7 @@ from typing import Any, Callable, Generator, Iterator, Optional
 from persistence.core.admin import SessionRecoveryError, SessionRecoverySafetyError, SessionRecoverySourceError
 
 # One canonical copy of the post-response barrier DDL: the ledger's module owns it.
-from persistence.sqlite.authority.post_response import _GATEWAY_POST_RESPONSE_ACTIONS_DDL, _GATEWAY_POST_RESPONSE_INDEXES
+from persistence.sqlite.authority.post_response import _create_gateway_post_response_tables
 
 from .._holder import StoreHolder
 from .._schema_ddl import FTS_STORAGE_VERSION, SCHEMA_VERSION
@@ -36,24 +36,14 @@ _CANONICAL_TABLES = (
 _TOPIC_TABLES = ("telegram_dm_topic_mode", "telegram_dm_topic_bindings")
 
 
-# The gateway's post-response barrier table. It references ``delivery_obligations``, so the registry below
-# keeps it after that parent. One statement each: a caller may hold a transaction (``executescript`` would
-# commit it).
-_POST_RESPONSE_ACTIONS_DDL = (_GATEWAY_POST_RESPONSE_ACTIONS_DDL, *_GATEWAY_POST_RESPONSE_INDEXES)
-
-
-def _init_post_response_schema(conn: sqlite3.Connection) -> None:
-    for statement in _POST_RESPONSE_ACTIONS_DDL:
-        conn.execute(statement)
-
-
 # state.db tables created lazily by a gateway module (the base schema never creates them on a fresh
 # destination) -> the initializer owning their DDL. Recovery creates them before copying so owed rows
 # don't silently vanish from a "complete" salvage. Register new lazy tables HERE, not as ``if table ==``.
-# Gateway-owned tables go after the canonical session rows, parent before child.
+# Gateway-owned tables go after the canonical session rows, parent before child: the post-response barrier
+# table references ``delivery_obligations``.
 _AUXILIARY_TABLE_SCHEMAS: dict[str, Callable[[sqlite3.Connection], None]] = {
     "delivery_obligations": _ensure_obligations_table,
-    "gateway_post_response_actions": _init_post_response_schema,
+    "gateway_post_response_actions": _create_gateway_post_response_tables,
 }
 _AUXILIARY_TABLES = tuple(_AUXILIARY_TABLE_SCHEMAS)
 # Salvage is a transcript output, not a runnable clone of accepted work. Copying

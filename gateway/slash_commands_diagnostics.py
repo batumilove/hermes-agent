@@ -1,15 +1,18 @@
 """Aggregate lifecycle diagnostics for the explicit /agents diagnostics option."""
+
 import json
+
+from gateway.lifecycle_counters import GatewayLifecycleCounters
+
 
 def agents_diagnostics(self, event):
     from gateway.run import _AGENT_CACHE_IDLE_TTL_SECS, _AGENT_CACHE_MAX_SIZE
     get_args = getattr(event, "get_command_args", None)
     if not callable(get_args) or get_args().strip() != "--diagnostics":
         return None
-    counters = getattr(self, "_lifecycle_counters", None)
-    if counters is None:
-        from gateway.lifecycle_counters import GatewayLifecycleCounters
-        counters = GatewayLifecycleCounters()
+    runner_counters = getattr(self, "_lifecycle_counters", None)
+    recording = runner_counters is not None and runner_counters.enabled
+    counters = runner_counters if recording else GatewayLifecycleCounters(enabled=True)
     cache = getattr(self, "_agent_cache", None)
     cache_lock = getattr(self, "_agent_cache_lock", None)
     if cache is not None:
@@ -31,4 +34,7 @@ def agents_diagnostics(self, event):
         sum(1 for task in cleanup if not task.done()),
     )
     counters.set_executor(getattr(self, "_executor", None))
-    return json.dumps(counters.snapshot(), sort_keys=True)
+    snapshot = counters.snapshot()
+    snapshot["enabled"] = recording
+    snapshot["recording"] = recording
+    return json.dumps(snapshot, sort_keys=True)

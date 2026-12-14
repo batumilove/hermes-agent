@@ -1,5 +1,7 @@
 """Actual Git ancestry determines whether an upstream import resets the comparison tree."""
+from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -54,3 +56,21 @@ def test_normal_repo_preserves_comparison_and_malformed_record_fails(graph):
     path.write_text('HEAD\n', encoding='utf-8')
     with pytest.raises(ValueError, match='full SHA'):
         accepted_upstream(repo)
+
+
+def test_comparison_cli_needs_only_the_standard_library(graph):
+    repo, _, fork, accepted = graph
+    script = Path(__file__).resolve().parents[2] / 'scripts/fork_check_base.py'
+
+    def comparison(reference):
+        result = subprocess.run(
+            [sys.executable, '-S', str(script), '--comparison', reference, '--official-tip', 'upstream'],
+            cwd=repo, capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.split()
+
+    _git(repo, 'merge', '--no-ff', 'upstream', '-m', 'reconcile')
+    merged = _git(repo, 'rev-parse', 'HEAD')
+    assert comparison(fork) == [accepted]
+    assert comparison(merged) == [merged]

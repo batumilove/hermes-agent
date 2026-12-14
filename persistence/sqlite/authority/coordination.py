@@ -1,6 +1,7 @@
 """``CoordinationRepository`` on SQLite: the compression lock, the turn lease, the hygiene streak, session handoffs and
 the delegation ledger of the bound profile's ``state.db`` (the delivery-obligation verbs come from
-``DeliveryObligationVerbs``), each verb one transaction of the store or of a ledger through the store holder.
+``DeliveryObligationVerbs``, the post-response barrier verbs from ``SessionPostResponseMixin``), each verb one
+transaction of the store or of a ledger through the store holder.
 
 The lease verbs resolve the conversation key and judge a holder's liveness with the conversation store's bodies. The
 housekeeping repositories import the store's write-guard checks (``_guarded_ids``, ``_write_guards_reject``) from
@@ -12,7 +13,8 @@ import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, Optional
+from contextlib import contextmanager
+from typing import Any, Literal, Optional
 
 from persistence import (
     AuthorityRefusal, DelegationId, JsonValue, PersistenceError, SessionId, StoreContention, StoreReplaced,
@@ -35,10 +37,8 @@ from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
+from .post_response import SessionPostResponseMixin
 from .subagents import KEEP_WAITING_UNITS_SQL, SubagentLedgerVerbs, recover_subagents
-
-if TYPE_CHECKING:
-    from persistence.authority.coordination import FinalDeliveryBarrier, PostResponseAction
 
 __all__ = ["SQLiteCoordinationRepository"]
 
@@ -129,13 +129,24 @@ def _exhausted_warning(delegation_id: str) -> None:
                                delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
 
 
-class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs):
+class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationVerbs, SubagentLedgerVerbs):
     """Compression lock, turn lease, hygiene streak, handoffs and the two ledgers of the bound profile's
     ``state.db``, the delegation ledger with its subagent records. The ledger verbs run through the registered writer
-    with the ledgers' 10 s lock wait."""
+    with the ledgers' 10 s lock wait; the post-response barrier verbs are the holder's own, run on the bound
+    store's holder with the store's failures translated."""
 
     def __init__(self, store: SQLiteStore) -> None:
         self._store = store
+
+    def _post_response_write(self, fn, *, operation=None, items=None):
+        with translated():
+            return self._store.holder()._execute_write(fn, operation=operation, items=items)
+
+    @contextmanager
+    def _post_response_read(self):
+        with translated():
+            with self._store.holder()._read_ctx() as conn:
+                yield conn
 
     def _ledger_write(self, fn, *, patience_s=LEDGER_PATIENCE_S):
         """One ledger transaction on the store's writer (BEGIN IMMEDIATE) with the ledgers' lock wait."""
@@ -194,135 +205,6 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             raise
         except _LOCK_FAILURES as exc:
             logger.warning("%s(%s) failed: %s", op, session_id, exc)
-
-    def has_post_response_barrier(self, session_key: str, session_lineage: Optional[str] = None) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.has_post_response_barrier(
-                self._store.holder(), session_key, session_lineage)
-
-    def stranded_telegram_obligation_id(self, session_key: str, session_lineage: str) -> Optional[str]:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.stranded_telegram_obligation_id(
-                self._store.holder(), session_key, session_lineage)
-
-    def post_response_finalization_ready(self, session_key: str, session_lineage: str) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.post_response_finalization_ready(
-                self._store.holder(), session_key, session_lineage)
-
-    def create_final_delivery_and_barrier(
-        self,
-        *,
-        obligation_id: str,
-        session_key: str,
-        platform: str,
-        chat_id: str,
-        thread_id: Optional[str],
-        content: str,
-        actions: list[dict[str, Any]],
-        session_lineage: Optional[str] = None,
-        adapter_profile: Optional[str] = None,
-        routing_metadata: Optional[dict[str, Any]] = None,
-    ) -> FinalDeliveryBarrier:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.create_final_delivery_and_barrier(
-                self._store.holder(), obligation_id=obligation_id, session_key=session_key,
-                platform=platform, chat_id=chat_id, thread_id=thread_id, content=content,
-                actions=actions, session_lineage=session_lineage, adapter_profile=adapter_profile,
-                routing_metadata=routing_metadata)
-
-    def mark_final_delivery_attempting(self, obligation_id: str) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.mark_final_delivery_attempting(
-                self._store.holder(), obligation_id)
-
-    def settle_final_delivery(
-        self, obligation_id: str, *, delivered: bool, error: str = "",
-        operational_error: Optional[str] = None, expected_attempts: Optional[int] = None,
-    ) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.settle_final_delivery(
-                self._store.holder(), obligation_id, delivered=delivered, error=error,
-                operational_error=operational_error, expected_attempts=expected_attempts)
-
-    def is_final_delivery_delivered(self, obligation_id: str) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.is_final_delivery_delivered(
-                self._store.holder(), obligation_id)
-
-    def is_final_delivery_finalizable(self, obligation_id: str) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.is_final_delivery_finalizable(
-                self._store.holder(), obligation_id)
-
-    def list_ready_post_response_actions(
-        self, *, limit: int = 20, now: Optional[float] = None
-    ) -> list[PostResponseAction]:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.list_ready_post_response_actions(
-                self._store.holder(), limit=limit, now=now)
-
-    def claim_ready_post_response_actions(
-        self,
-        *,
-        limit: int = 20,
-        now: Optional[float] = None,
-        max_attempts: int = 3,
-    ) -> list[PostResponseAction]:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.claim_ready_post_response_actions(
-                self._store.holder(), limit=limit, now=now, max_attempts=max_attempts)
-
-    def complete_post_response_action(
-        self,
-        action_key: str,
-        *,
-        claimed_attempt: int,
-        owner_pid: Optional[int] = None,
-        owner_started_at: Optional[int] = None,
-        now: Optional[float] = None,
-    ) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.complete_post_response_action(
-                self._store.holder(), action_key, claimed_attempt=claimed_attempt,
-                owner_pid=owner_pid, owner_started_at=owner_started_at, now=now)
-
-    def fail_post_response_action(
-        self,
-        action_key: str,
-        *,
-        claimed_attempt: int,
-        owner_pid: Optional[int] = None,
-        owner_started_at: Optional[int] = None,
-        error: Any = "",
-        now: Optional[float] = None,
-        max_attempts: int = 3,
-    ) -> bool:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.fail_post_response_action(
-                self._store.holder(), action_key, claimed_attempt=claimed_attempt,
-                owner_pid=owner_pid, owner_started_at=owner_started_at, error=error,
-                now=now, max_attempts=max_attempts)
-
-    def get_post_response_barrier_diagnostics(
-        self, obligation_id: str
-    ) -> list[dict[str, Any]]:
-        from persistence.sqlite.authority.post_response import SessionPostResponseMixin
-        with translated():
-            return SessionPostResponseMixin.get_post_response_barrier_diagnostics(
-                self._store.holder(), obligation_id)
 
     # ── compression lock ────────────────────────────────────────────────────
 
