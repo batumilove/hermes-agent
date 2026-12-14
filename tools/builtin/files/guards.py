@@ -381,8 +381,18 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
     enabled, extra = _protected_instruction_config()
     if not enabled:
         return None
-    reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra)
-                           for p in paths) if r]
+    reasons: list[str] = []
+    for path in paths:
+        reason = _protected_instruction_reason(path, task_id, enabled=enabled, extra_patterns=extra)
+        if not reason:
+            continue
+        display = os.path.normpath(path).replace("\\", "/")
+        # Preserve directory identity (e.g. gateway/AGENTS.md vs tests/AGENTS.md) rather than
+        # collapsing distinct protected files into a single bare basename.
+        if os.path.basename(display) != reason and reason not in display:
+            reasons.append(f"{display} ({reason})")
+        else:
+            reasons.append(display)
     if not reasons:
         return None
     return _request_protected_instruction_approval(reasons, task_id)

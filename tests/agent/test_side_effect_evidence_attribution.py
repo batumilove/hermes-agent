@@ -368,3 +368,153 @@ def test_partial_outcome_report_formats_all_six_milestones_precisely():
     for label in ("staged", "published branch", "open PR", "merged", "installed", "live verified"):
         assert label in rendered
     assert "not independent review" in rendered.lower() or "rate limited" in rendered.lower()
+
+
+def test_compound_shell_commands_fail_closed_for_github_receipts():
+    """true || gh pr merge ... and gh pr merge ...; true must never mint merge evidence."""
+    for cmd in (
+        "true || gh pr merge 4 -R batumilove/hermes-agent",
+        "gh pr merge 4 -R batumilove/hermes-agent || true",
+        "gh pr merge 4 -R batumilove/hermes-agent; true",
+        "echo fake | gh pr view 4 -R batumilove/hermes-agent",
+    ):
+        msg = _terminal_msg(cmd, {"output": "", "exit_code": 0, "error": None}, turn_id="turn-1")
+        decision = evaluate_side_effect_evidence(
+            [{"role": "user", "content": "merge"}, msg],
+            "I merged PR #4 in batumilove/hermes-agent.",
+            turn_id="turn-1",
+        )
+        assert decision.requires_evidence
+        assert "github" in decision.missing_evidence_for
+
+
+def test_action_state_and_missing_fields_are_strictly_bound():
+    """Creation != merge, OPEN != MERGED, and missing repo/revision/turn_id never wildcard."""
+    create_msg = _terminal_msg(
+        "gh pr create --repo batumilove/hermes-agent --title t --body b",
+        {"output": "https://github.com/batumilove/hermes-agent/pull/4\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    # Creation receipt cannot satisfy a merge claim.
+    merge_on_create = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, create_msg],
+        "I merged PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert merge_on_create.requires_evidence and "github" in merge_on_create.missing_evidence_for
+
+    # OPEN readback cannot satisfy a verified-MERGED claim.
+    open_view = _terminal_msg(
+        "gh pr view 4 --repo batumilove/hermes-agent --json number,state,url,headRefOid",
+        _gh_pr_view_payload(number=4, state="OPEN"),
+        turn_id="turn-1",
+    )
+    merged_readback = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, open_view],
+        "Verified PR #4 in batumilove/hermes-agent is MERGED.",
+        turn_id="turn-1",
+    )
+    assert merged_readback.requires_evidence and "github" in merged_readback.missing_evidence_for
+
+    # Receipt with missing revision cannot satisfy an explicit revision claim.
+    no_rev_claim = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "open"}, create_msg],
+        "I created PR #4 in batumilove/hermes-agent at head 0c7459cc.",
+        turn_id="turn-1",
+    )
+    assert no_rev_claim.requires_evidence and "github" in no_rev_claim.missing_evidence_for
+
+
+def test_push_claims_and_cross_sentence_pr_isolation():
+    """Push claims require branch_push evidence; sentence 1's PR #4 cannot satisfy sentence 2's PR #5."""
+    no_push = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "push"}],
+        "I pushed branch fix/foo to origin.",
+        turn_id="turn-1",
+    )
+    assert no_push.requires_evidence and "github" in no_push.missing_evidence_for
+
+    push_msg = _terminal_msg(
+        "git push -u origin fix/foo",
+        {"output": "To github.com:batumilove/hermes-agent.git\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    with_push = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "push"}, push_msg],
+        "I pushed branch fix/foo to origin.",
+        turn_id="turn-1",
+    )
+    assert not with_push.requires_evidence
+
+    create_pr4 = _terminal_msg(
+        "gh pr create --repo batumilove/hermes-agent --title t --body b",
+        {"output": "https://github.com/batumilove/hermes-agent/pull/4\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    cross_sentence = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "work"}, create_pr4],
+        "I created PR #4 in batumilove/hermes-agent. I merged PR #5.",
+        turn_id="turn-1",
+    )
+    assert cross_sentence.requires_evidence and "github" in cross_sentence.missing_evidence_for
+
+
+def test_npm_audit_and_unrelated_pr_checks_do_not_prove_independent_review():
+    """npm audit is not code review; PR #4's review check cannot prove PR #5's review."""
+    npm_audit = classify_review_check({"name": "npm audit", "conclusion": "SUCCESS", "status": "COMPLETED"})
+    assert npm_audit.is_independent_review is False
+    assert npm_audit.status == ReviewStatus.NOT_REVIEWED
+
+    pr4_approved = _terminal_msg(
+        "gh pr view 4 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=4,
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "status": "COMPLETED"}],
+        ),
+        turn_id="turn-1",
+    )
+    wrong_pr_review = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #5 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert wrong_pr_review.requires_evidence and "independent_review" in wrong_pr_review.missing_evidence_for
+
+
+def test_footer_includes_six_stage_partial_outcome_report_on_overclaim():
+    """Production footer includes six-stage Outcome status when over-claiming with partial receipts."""
+    open_view = _terminal_msg(
+        "gh pr view 584 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup",
+        _gh_pr_view_payload(
+            number=584,
+            state="OPEN",
+            checks=[{"name": "Code Review", "conclusion": "SUCCESS", "title": "review rate limited"}],
+        ),
+        turn_id="turn-1",
+    )
+    footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "ship"}, open_view],
+        "I merged PR #584 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert "Outcome status:" in footer
+    assert "- open PR: done" in footer
+    assert "- merged: not_done" in footer
+    assert "rate limited (not independent review)" in footer
+
+
+def test_negated_readback_and_warning_dedup_whitespace_preservation():
+    """Negated readback does not warn; single-newline warnings dedup; ordinary text is untouched."""
+    negated = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}],
+        "I could not verify PR #4 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert not negated.requires_evidence
+
+    single_nl = "Done.\n⚠️ Side-effect evidence regulator: missing github.\n⚠️ Side-effect evidence regulator: missing github."
+    deduped = deduplicate_response_warnings(single_nl)
+    assert deduped.count("Side-effect evidence regulator") == 1
+
+    ordinary = "Paragraph 1\n\n\nParagraph 2   \n"
+    assert deduplicate_response_warnings(ordinary) == ordinary

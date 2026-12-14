@@ -22,7 +22,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Literal, Sequence
 
-from agent.outcome_reporting import ReviewStatus, summarize_review_checks
+from agent.outcome_reporting import (
+    ReviewStatus,
+    build_outcome_report_from_receipts,
+    format_partial_outcome_report,
+    summarize_review_checks,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -58,9 +63,11 @@ _INDEPENDENT_REVIEW_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _NEGATION_BEFORE_REVIEW_RE = re.compile(
-    r"\b(?:not|no|never|without|isn't|wasn't|hasn't|haven't)\b[^.!?\n]{0,30}$",
+    r"\b(?:not|no|never|without|isn't|wasn't|hasn't|haven't|didn't|couldn't|can't|"
+    r"cannot|unable\s+to|failed\s+to|could\s+not|did\s+not)\b[^.!?\n]{0,35}$",
     re.IGNORECASE,
 )
+_PR_STATE_CLAIM_RE = re.compile(r"\b(open|merged|closed)\b", re.IGNORECASE)
 _GITHUB_READBACK_VERIFY_RE = re.compile(
     r"\b(?:verif(?:y|ied)|confirm(?:ed)?|reported|checked|observed)\b[^.!?\n]{0,120}"
     r"\b(?:pr|pull\s+request|issue)\s*#?\d+\b",
@@ -263,13 +270,13 @@ def _matching_claim_scopes(
     *,
     required_terms: tuple[str, ...] = (),
     context_terms: tuple[str, ...] = (),
-) -> list[str]:
-    """Return normalized claim context scopes where an affirmative side-effect verb appears."""
+) -> list[tuple[str, str]]:
+    """Return ``(sentence, context_scope)`` pairs where an affirmative side-effect verb appears."""
     stripped = _strip_non_claim_spans(str(text or ""))
     # Typography must not turn a contracted denial into a completion claim.
     normalized = stripped.lower().replace("\u2019", "'").replace("\u2018", "'")
     sentences = [part.strip() for part in _SENTENCE_SPLIT_RE.split(normalized) if part.strip()]
-    matched_scopes: list[str] = []
+    matched_scopes: list[tuple[str, str]] = []
 
     for sentence_index, sentence in enumerate(sentences):
         previous = sentences[sentence_index - 1] if sentence_index else ""
@@ -356,7 +363,7 @@ def _matching_claim_scopes(
                 or "successfully" in clause
                 or "completed" in clause
             ):
-                matched_scopes.append(context_scope)
+                matched_scopes.append((sentence, context_scope))
                 break
     return matched_scopes
 
@@ -485,29 +492,49 @@ def tool_result_succeeded(tool_name: str, content: Any) -> bool:
         return False
 
 
-def _split_shell_segments(command: str) -> list[list[str]]:
-    """Split a shell command string into token lists per command segment."""
-    if not command or not isinstance(command, str):
-        return []
+_UNSAFE_SHELL_CONTROL_TOKENS = frozenset({"||", ";", "|", "&", ">", ">>", "<", "<<"})
+
+
+def _extract_trusted_shell_command(command: str) -> list[str] | None:
+    """Return token list ONLY for a single simple command (or ``cd <dir> && <cmd>``).
+
+    Compound control operators (``||``, ``;``, ``|``, ``&``), redirections, and
+    command substitutions fail closed so masked failures (e.g. ``true || gh pr merge``)
+    or injected stdout can never mint a trusted receipt.
+    """
+    if not command or not isinstance(command, str) or "\n" in command.strip():
+        return None
+    if "$(" in command or "`" in command:
+        return None
     try:
         lexer = shlex.shlex(command, posix=True)
         lexer.whitespace_split = True
         lexer.commenters = "#"
         tokens = list(lexer)
     except ValueError:
-        return []
+        return None
+    if not tokens:
+        return None
     segments: list[list[str]] = []
     current: list[str] = []
     for tok in tokens:
-        if tok in {"&&", "||", ";", "|"}:
-            if current:
-                segments.append(current)
-                current = []
+        if tok in _UNSAFE_SHELL_CONTROL_TOKENS or any(op in tok for op in ("||", ";", "|", ">", "<")):
+            return None
+        if tok == "&&":
+            if not current:
+                return None
+            segments.append(current)
+            current = []
         else:
             current.append(tok)
-    if current:
-        segments.append(current)
-    return segments
+    if not current:
+        return None
+    segments.append(current)
+    if len(segments) == 1:
+        return segments[0]
+    if len(segments) == 2 and segments[0][0] == "cd":
+        return segments[1]
+    return None
 
 
 def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
@@ -662,6 +689,7 @@ def _parse_gh_segment(
 
 def _parse_git_segment(
     tokens: list[str],
+    output: str = "",
     *,
     outcome: ReceiptOutcome,
     tool_name: str,
@@ -684,6 +712,10 @@ def _parse_git_segment(
         return None
     positional = [t for t in rest if not t.startswith("-")]
     branch = positional[1] if len(positional) >= 2 else (positional[0] if positional else None)
+    repo: str | None = None
+    repo_m = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?(?:\s|$)", output, re.IGNORECASE)
+    if repo_m:
+        repo = repo_m.group(1).lower()
     return SideEffectReceipt(
         domain="github",
         action="branch_push",
@@ -691,7 +723,8 @@ def _parse_git_segment(
         outcome=outcome,
         tool_name=tool_name,
         turn_id=turn_id,
-        target=f"branch:{branch}" if branch else None,
+        repo=repo,
+        target=f"branch:{branch.lower()}" if branch else None,
         nested=nested,
     )
 
@@ -727,10 +760,9 @@ def extract_side_effect_receipts(
     if tool == "terminal":
         command = str(args.get("command") or "")
         output = str(parsed.get("output") or "")
-        for seg in _split_shell_segments(command):
-            cleaned = _strip_cmd_wrappers(seg)
-            if not cleaned:
-                continue
+        trusted_cmd = _extract_trusted_shell_command(command)
+        cleaned = _strip_cmd_wrappers(trusted_cmd) if trusted_cmd else []
+        if cleaned:
             exe = cleaned[0].rsplit("/", 1)[-1].lower()
             if exe == "gh":
                 rec = _parse_gh_segment(
@@ -740,7 +772,7 @@ def extract_side_effect_receipts(
                     receipts.append(rec)
             elif exe == "git":
                 rec = _parse_git_segment(
-                    cleaned, outcome=outcome, tool_name=tool, turn_id=turn_id, nested=nested
+                    cleaned, output, outcome=outcome, tool_name=tool, turn_id=turn_id, nested=nested
                 )
                 if rec is not None:
                     receipts.append(rec)
@@ -833,8 +865,13 @@ def _extract_claimed_github_refs(scope: str) -> tuple[str | None, str | None, st
         candidate = m.group(1).lower()
         if candidate.startswith(("http", "https")) or "/" not in candidate:
             continue
+        prefix = scope[max(0, m.start() - 12) : m.start()]
+        if re.search(r"\bbranch\s+$", prefix):
+            if target is None:
+                target = f"branch:{candidate}"
+            continue
         owner, _ = candidate.split("/", 1)
-        if owner in {"pr", "pull", "issue", "issues", "branch", "file", "status"}:
+        if owner in {"pr", "pull", "issue", "issues", "branch", "file", "status", "origin", "fix", "feat", "chore", "deploy", "sync"}:
             continue
         if "." in owner and not owner.replace(".", "").isalnum():
             continue
@@ -862,6 +899,8 @@ def _receipt_matches_claim(
     receipt: SideEffectReceipt,
     *,
     required_kind: ReceiptKind | None,
+    allowed_actions: frozenset[str] | None = None,
+    required_state: str | None = None,
     repo: str | None,
     target: str | None,
     revision: str | None,
@@ -871,13 +910,22 @@ def _receipt_matches_claim(
         return False
     if required_kind is not None and receipt.kind != required_kind:
         return False
-    if turn_id is not None and receipt.turn_id is not None and receipt.turn_id != turn_id:
+    if allowed_actions is not None and not (
+        receipt.action in allowed_actions
+        or (receipt.tool_name.startswith("github") and "legacy_github" in allowed_actions)
+    ):
         return False
-    if repo is not None and receipt.repo is not None and receipt.repo != repo:
+    if required_state is not None and receipt.state != required_state:
         return False
-    if target is not None and receipt.target is not None and receipt.target != target:
+    if turn_id is not None and receipt.turn_id != turn_id:
         return False
-    if revision is not None and receipt.revision is not None:
+    if repo is not None and receipt.repo != repo:
+        return False
+    if target is not None and receipt.target != target:
+        return False
+    if revision is not None:
+        if receipt.revision is None:
+            return False
         if not (receipt.revision.startswith(revision) or revision.startswith(receipt.revision)):
             return False
     return True
@@ -940,29 +988,53 @@ def _collect_turn_evidence(
     return evidence, receipts
 
 
+_GITHUB_MUTATION_GROUPS: tuple[tuple[tuple[str, ...], tuple[str, ...], frozenset[str]], ...] = (
+    (
+        ("created", "opened", "submitted"),
+        ("github", "issue", "pull request", "pr"),
+        frozenset({"pr_create", "issue_create", "legacy_github"}),
+    ),
+    (
+        ("merged",),
+        ("github", "pull request", "pr"),
+        frozenset({"pr_merge", "legacy_github"}),
+    ),
+    (
+        ("pushed",),
+        ("branch", "origin", "remote", "github", "repo", "repository", "commit", "commits", "pr", "pull request"),
+        frozenset({"branch_push", "legacy_github"}),
+    ),
+)
+
+
 def _missing_github_mutation_evidence(
     final_response: str, evidence: set[str], receipts: Sequence[SideEffectReceipt], turn_id: str | None
 ) -> bool:
-    github_scopes = _matching_claim_scopes(
-        final_response,
-        ("created", "opened", "submitted", "merged"),
-        context_terms=("github", "issue", "pull request", "pr"),
-    )
-    if not github_scopes:
-        return False
     github_receipts = [r for r in receipts if r.domain == "github"]
-    for scope in github_scopes:
-        repo, target, revision = _extract_claimed_github_refs(scope)
-        if github_receipts:
-            if not any(
-                _receipt_matches_claim(
-                    rec, required_kind="mutation", repo=repo, target=target, revision=revision, turn_id=turn_id
-                )
-                for rec in github_receipts
-            ):
+    for verbs, context_terms, allowed_actions in _GITHUB_MUTATION_GROUPS:
+        scopes = _matching_claim_scopes(final_response, verbs, context_terms=context_terms)
+        for sentence, context_scope in scopes:
+            # Extract target and revision from the current sentence ONLY so an earlier
+            # sentence's PR number cannot leak into and substantiate a different claim.
+            sent_repo, target, revision = _extract_claimed_github_refs(sentence)
+            ctx_repo, _, _ = _extract_claimed_github_refs(context_scope)
+            repo = sent_repo or ctx_repo
+            if github_receipts:
+                if not any(
+                    _receipt_matches_claim(
+                        rec,
+                        required_kind="mutation",
+                        allowed_actions=allowed_actions,
+                        repo=repo,
+                        target=target,
+                        revision=revision,
+                        turn_id=turn_id,
+                    )
+                    for rec in github_receipts
+                ):
+                    return True
+            elif "github" not in evidence:
                 return True
-        elif "github" not in evidence:
-            return True
     return False
 
 
@@ -971,6 +1043,9 @@ def _missing_github_readback_evidence(
 ) -> bool:
     github_receipts = [r for r in receipts if r.domain == "github"]
     for readback_match in _GITHUB_READBACK_VERIFY_RE.finditer(cleaned_response):
+        prefix = cleaned_response[max(0, readback_match.start() - 40) : readback_match.start()]
+        if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
+            continue
         sentence_start = max(
             cleaned_response.rfind("\n", 0, readback_match.start()),
             cleaned_response.rfind(".", 0, readback_match.start()),
@@ -982,9 +1057,17 @@ def _missing_github_readback_evidence(
         repo, target, revision = _extract_claimed_github_refs(scope)
         if not (repo or target or revision):
             continue
+        state_m = _PR_STATE_CLAIM_RE.search(scope)
+        claimed_state = state_m.group(1).upper() if state_m else None
         if not any(
             _receipt_matches_claim(
-                rec, required_kind=None, repo=repo, target=target, revision=revision, turn_id=turn_id
+                rec,
+                required_kind=None,
+                required_state=claimed_state,
+                repo=repo,
+                target=target,
+                revision=revision,
+                turn_id=turn_id,
             )
             for rec in github_receipts
         ):
@@ -993,16 +1076,35 @@ def _missing_github_readback_evidence(
 
 
 def _missing_independent_review_evidence(
-    cleaned_response: str, receipts: Sequence[SideEffectReceipt]
+    cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None = None
 ) -> bool:
-    has_claim = any(
-        not _NEGATION_BEFORE_REVIEW_RE.search(cleaned_response[max(0, m.start() - 40) : m.start()])
-        for m in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response)
-    )
-    if not has_claim:
-        return False
-    all_checks = [c for rec in receipts if rec.outcome == "succeeded" for c in rec.review_checks]
-    return summarize_review_checks(all_checks) != ReviewStatus.INDEPENDENT_APPROVED
+    for match in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response):
+        prefix = cleaned_response[max(0, match.start() - 40) : match.start()]
+        if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
+            continue
+        sentence_start = max(
+            cleaned_response.rfind("\n", 0, match.start()),
+            cleaned_response.rfind(".", 0, match.start()),
+        ) + 1
+        sentence_end = cleaned_response.find("\n", match.end())
+        scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
+        repo, target, revision = _extract_claimed_github_refs(scope)
+        matching_checks = [
+            c
+            for rec in receipts
+            if _receipt_matches_claim(
+                rec,
+                required_kind=None,
+                repo=repo,
+                target=target,
+                revision=revision,
+                turn_id=turn_id,
+            )
+            for c in rec.review_checks
+        ]
+        if summarize_review_checks(matching_checks) != ReviewStatus.INDEPENDENT_APPROVED:
+            return True
+    return False
 
 
 def evaluate_side_effect_evidence(
@@ -1022,7 +1124,7 @@ def evaluate_side_effect_evidence(
     ):
         missing.append("github")
 
-    if _missing_independent_review_evidence(cleaned_response, receipts):
+    if _missing_independent_review_evidence(cleaned_response, receipts, turn_id=turn_id):
         missing.append("independent_review")
 
     if _has_affirmative_side_effect_claim(
@@ -1076,25 +1178,69 @@ def evaluate_side_effect_evidence(
     return EvidenceDecision(bool(missing), list(dict.fromkeys(missing)))
 
 
-def deduplicate_response_warnings(text: str) -> str:
-    """Remove duplicate identical warning paragraphs within a single response.
+def _split_warning_blocks(text: str) -> list[tuple[str, bool, str]]:
+    """Split text into ``(separator, is_warning, block_text)`` preserving original separators."""
+    lines = text.splitlines(keepends=True)
+    blocks: list[tuple[str, bool, str]] = []
+    buf: list[str] = []
+    pending_sep = ""
+    in_warning = False
 
-    Preserves all distinct warnings and all non-warning body paragraphs.
-    Stateless per response, so future turns are never suppressed.
+    def flush() -> None:
+        nonlocal buf, pending_sep, in_warning
+        if not buf:
+            return
+        raw = "".join(buf)
+        stripped = raw.rstrip("\r\n")
+        trailing = raw[len(stripped) :]
+        blocks.append((pending_sep, in_warning, stripped))
+        pending_sep = trailing
+        buf = []
+        in_warning = False
+
+    for line in lines:
+        stripped_line = line.lstrip()
+        if not stripped_line:
+            if in_warning:
+                flush()
+                pending_sep += line
+            else:
+                buf.append(line)
+            continue
+        starts_warning = stripped_line.startswith(_WARNING_PREFIXES)
+        if starts_warning:
+            flush()
+            in_warning = True
+            buf.append(line)
+        else:
+            buf.append(line)
+    flush()
+    if pending_sep:
+        blocks.append((pending_sep, False, ""))
+    return blocks
+
+
+def deduplicate_response_warnings(text: str) -> str:
+    """Remove duplicate identical warning blocks within a single response.
+
+    Leaves ordinary messages (with no warning lines) byte-for-byte untouched,
+    preserves distinct warnings and non-warning blank lines, and handles
+    warnings separated by either single or double newlines.
     """
     if not text or not isinstance(text, str):
         return text
-    paragraphs = re.split(r"\n{2,}", text.rstrip())
+    if not any(line.lstrip().startswith(_WARNING_PREFIXES) for line in text.splitlines()):
+        return text
     seen_warnings: set[str] = set()
-    kept: list[str] = []
-    for para in paragraphs:
-        stripped = para.strip()
-        if stripped.startswith(_WARNING_PREFIXES):
-            if stripped in seen_warnings:
+    out: list[str] = []
+    for sep, is_warning, block in _split_warning_blocks(text):
+        if is_warning:
+            key = block.strip()
+            if key in seen_warnings:
                 continue
-            seen_warnings.add(stripped)
-        kept.append(para)
-    return "\n\n".join(kept)
+            seen_warnings.add(key)
+        out.append(sep + block)
+    return "".join(out)
 
 
 def append_warning_once(text: str, warning: str) -> str:
@@ -1103,8 +1249,12 @@ def append_warning_once(text: str, warning: str) -> str:
         return deduplicate_response_warnings(text)
     deduped = deduplicate_response_warnings(text)
     normalized_warning = warning.strip()
-    existing = {p.strip() for p in re.split(r"\n{2,}", deduped) if p.strip()}
-    if normalized_warning in existing:
+    existing_warnings = {
+        block.strip()
+        for _, is_warning, block in _split_warning_blocks(deduped)
+        if is_warning and block.strip()
+    }
+    if normalized_warning in existing_warnings:
         return deduped
     base = deduped.rstrip()
     return f"{base}\n\n{normalized_warning}" if base else normalized_warning
@@ -1119,8 +1269,14 @@ def build_side_effect_evidence_footer(
     if not decision.requires_evidence:
         return ""
     missing = ", ".join(decision.missing_evidence_for)
-    return (
+    footer = (
         "⚠️ Side-effect evidence regulator: this response claims external or "
         f"state-changing action(s) without current-turn evidence for: {missing}. "
         "Require a tool result handle/status/readback before treating the claim as complete."
     )
+    _, receipts = _collect_turn_evidence(messages, turn_id=turn_id)
+    github_receipts = [r for r in receipts if r.domain == "github" and r.outcome == "succeeded"]
+    if github_receipts and ({"github", "independent_review"} & set(decision.missing_evidence_for)):
+        report = build_outcome_report_from_receipts(github_receipts)
+        footer = f"{footer}\n{format_partial_outcome_report(report)}"
+    return footer

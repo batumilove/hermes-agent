@@ -2,8 +2,8 @@
 
 Separates delivery milestones (staged, published branch, open PR, merged,
 installed, live verified) so partial progress is reported precisely, and
-prevents green checks labelled as rate-limited/skipped from being treated as
-independent review.
+prevents green checks labelled as rate-limited/skipped or unrelated tooling
+checks (such as ``npm audit``) from being treated as independent review.
 """
 
 from __future__ import annotations
@@ -58,8 +58,14 @@ _RATE_LIMIT_RE = re.compile(
     r"too\s+many\s+requests|throttled|review\s+skipped)\b",
     re.IGNORECASE,
 )
+_NON_REVIEW_AUDIT_RE = re.compile(
+    r"\b(?:npm|pnpm|yarn|pip|cargo|bundle|composer|security|dependency|license|vuln(?:erability)?)\s*[-_]?\s*audit\b",
+    re.IGNORECASE,
+)
 _REVIEW_CHECK_RE = re.compile(
-    r"\b(?:review|reviewer|code[\s_-]*review|codex|coderabbit|copilot|greptile|audit|approval)\b",
+    r"\b(?:code[\s_-]*review|pr[\s_-]*review|pull[\s_-]*request[\s_-]*review|"
+    r"independent[\s_-]*review|peer[\s_-]*review|human[\s_-]*review|"
+    r"reviewer|coderabbit|copilot[\s_-]*review|greptile|codex[\s_-]*review)\b",
     re.IGNORECASE,
 )
 _CHANGES_REQUESTED_RE = re.compile(
@@ -84,7 +90,8 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
     """Classify a single check run or commit status.
 
     A check with conclusion/state ``SUCCESS`` whose name, title, summary, or
-    description indicates rate limiting is NEVER independent review.
+    description indicates rate limiting, or an unrelated security/dependency
+    audit check (e.g. ``npm audit``), is NEVER independent review.
     """
     name = str(check.get("name") or check.get("context") or check.get("title") or "check").strip()
     conclusion = str(check.get("conclusion") or check.get("state") or "").strip().upper()
@@ -100,6 +107,14 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
             status=ReviewStatus.NOT_REVIEWED_RATE_LIMITED,
             is_independent_review=False,
             reason="check reported rate limited; not independent review",
+        )
+
+    if _NON_REVIEW_AUDIT_RE.search(blob):
+        return ReviewCheckClassification(
+            name=name,
+            status=ReviewStatus.NOT_REVIEWED,
+            is_independent_review=False,
+            reason="automated dependency/security audit is not independent code review",
         )
 
     if run_status in _PENDING_STATES or conclusion in _PENDING_STATES:
@@ -177,6 +192,45 @@ _REVIEW_STATUS_TEXT: dict[ReviewStatus, str] = {
     ReviewStatus.CHANGES_REQUESTED: "changes requested (not approved)",
     ReviewStatus.NOT_REVIEWED: "not independently reviewed",
 }
+
+
+def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcomeReport:
+    """Derive a conservative six-stage PartialOutcomeReport from current-turn receipts."""
+    stages: dict[OutcomeStage, MilestoneStatus] = {
+        stage: MilestoneStatus.NOT_DONE for stage in OutcomeStage
+    }
+    notes: dict[OutcomeStage, str] = {}
+    checks: list[Mapping[str, Any]] = []
+
+    for rec in receipts:
+        if getattr(rec, "outcome", None) != "succeeded":
+            continue
+        action = str(getattr(rec, "action", "") or "")
+        state = str(getattr(rec, "state", "") or "").upper()
+        target = getattr(rec, "target", None)
+        repo = getattr(rec, "repo", None)
+        ref_note = " ".join(part for part in (repo, target) if part)
+        if action == "branch_push":
+            stages[OutcomeStage.PUBLISHED_BRANCH] = MilestoneStatus.DONE
+            if ref_note:
+                notes[OutcomeStage.PUBLISHED_BRANCH] = ref_note
+        elif action in {"pr_create", "pr_view"} and state in {"OPEN", ""}:
+            stages[OutcomeStage.OPEN_PR] = MilestoneStatus.DONE
+            if ref_note:
+                notes[OutcomeStage.OPEN_PR] = ref_note
+        elif action == "pr_merge" or (action == "pr_view" and state == "MERGED"):
+            stages[OutcomeStage.MERGED] = MilestoneStatus.DONE
+            if ref_note:
+                notes[OutcomeStage.MERGED] = ref_note
+        rec_checks = getattr(rec, "review_checks", ())
+        if rec_checks:
+            checks.extend(c for c in rec_checks if isinstance(c, Mapping))
+
+    return PartialOutcomeReport(
+        stages=stages,
+        review_status=summarize_review_checks(checks),
+        notes=notes,
+    )
 
 
 def format_partial_outcome_report(report: PartialOutcomeReport) -> str:

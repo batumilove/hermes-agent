@@ -106,7 +106,7 @@ def test_protected_file_approval_visible_in_originating_topic_and_explicit_timeo
     monkeypatch.setattr("approval.gate._gateway_notify_cb", lambda _sk: turn._approval_notify_sync)
     monkeypatch.setattr(gateway_wait, "_poll_event", lambda *args, **kwargs: "timeout")
 
-    blocked_msg = file_guards._request_protected_instruction_approval(
+    blocked_msg = file_guards._check_protected_instruction_write(
         ["gateway/AGENTS.md", "tests/AGENTS.md"], task_id="default"
     )
 
