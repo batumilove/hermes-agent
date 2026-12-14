@@ -725,3 +725,30 @@ def test_third_review_edge_cases_all_fail_closed():
     twice = append_warning_once(once, full_footer)
     assert twice.count("Outcome status:") == 1
     assert twice.count("Side-effect evidence regulator") == 1
+
+    # 7. Multiple inline-code spans preserve every target
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "push"}, push_fix],
+        "I pushed branch `main` to `origin`.",
+        turn_id="turn-1",
+    ).requires_evidence
+    assert evaluate_side_effect_evidence(
+        [{"role": "user", "content": "merge"}, merge_pr4],
+        "I merged PR `#4` and `#5` in `batumilove/hermes-agent`.",
+        turn_id="turn-1",
+    ).requires_evidence
+
+    # 8. Reversed sentence order & different head revision in footer scoping
+    rev_order = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #5. PR #4 is open.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in rev_order.lower()
+
+    wrong_rev = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in wrong_rev.lower()

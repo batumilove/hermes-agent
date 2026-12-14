@@ -100,8 +100,7 @@ _REV_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
-_INLINE_CODE_MULTIWORD_RE = re.compile(r"`[^`\n]*\s[^`\n]*`")
-_INLINE_CODE_SINGLE_RE = re.compile(r"`([^`\s]+)`")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
 _QUOTED_PHRASE_RE = re.compile(
     r"""(?<![\w])(?:"[^"\n]{4,}"|'[^'\n]*\s[^'\n]*'|“[^”\n]{4,}”|‘[^’\n]*\s[^’\n]*’)(?![\w])"""
@@ -239,8 +238,10 @@ def _strip_non_claim_spans(text: str) -> str:
     ]
     cleaned = "\n\n".join(kept)
     cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
-    cleaned = _INLINE_CODE_MULTIWORD_RE.sub(" ", cleaned)
-    cleaned = _INLINE_CODE_SINGLE_RE.sub(r"\1", cleaned)
+    cleaned = _INLINE_CODE_RE.sub(
+        lambda m: " " if any(ch.isspace() for ch in m.group(1)) else m.group(1),
+        cleaned,
+    )
     cleaned = _BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
     cleaned = _QUOTED_PHRASE_RE.sub(" ", cleaned)
     return cleaned
@@ -1092,6 +1093,19 @@ def _missing_github_mutation_evidence(
     return False
 
 
+def _sentence_slice(text: str, start_pos: int, end_pos: int) -> str:
+    """Return the single sentence containing ``[start_pos, end_pos)``."""
+    s_start = max(
+        text.rfind("\n", 0, start_pos),
+        text.rfind(".", 0, start_pos),
+        text.rfind("!", 0, start_pos),
+        text.rfind("?", 0, start_pos),
+    ) + 1
+    tail_candidates = [pos for sep in ("\n", ".", "!", "?") if (pos := text.find(sep, end_pos)) != -1]
+    s_end = min(tail_candidates) if tail_candidates else len(text)
+    return text[s_start:s_end].lower()
+
+
 def _missing_github_readback_evidence(
     cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None
 ) -> bool:
@@ -1100,12 +1114,7 @@ def _missing_github_readback_evidence(
         prefix = cleaned_response[max(0, readback_match.start() - 40) : readback_match.start()]
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
             continue
-        sentence_start = max(
-            cleaned_response.rfind("\n", 0, readback_match.start()),
-            cleaned_response.rfind(".", 0, readback_match.start()),
-        ) + 1
-        sentence_end = cleaned_response.find("\n", readback_match.end())
-        scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
+        scope = _sentence_slice(cleaned_response, readback_match.start(), readback_match.end())
         if _HISTORICAL_CLAIM_RE.search(scope):
             continue
         repo, targets, revision = _extract_claimed_github_refs(scope)
@@ -1137,12 +1146,7 @@ def _missing_independent_review_evidence(
         prefix = cleaned_response[max(0, match.start() - 40) : match.start()]
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
             continue
-        sentence_start = max(
-            cleaned_response.rfind("\n", 0, match.start()),
-            cleaned_response.rfind(".", 0, match.start()),
-        ) + 1
-        sentence_end = cleaned_response.find("\n", match.end())
-        scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
+        scope = _sentence_slice(cleaned_response, match.start(), match.end())
         repo, targets, revision = _extract_claimed_github_refs(scope)
         for target in targets or (None,):
             matching_checks = [
@@ -1360,31 +1364,41 @@ def _scope_receipts_for_footer(
     missing: Sequence[str],
     turn_id: str | None,
 ) -> list[SideEffectReceipt]:
-    """Select only receipts matching the failing claim(s) so unrelated PRs never contradict the warning."""
+    """Select only receipts matching the failing claim(s) so unrelated PRs/revs never contradict the warning."""
     failing_targets: set[str] = set()
     failing_repos: set[str] = set()
+    failing_revs: set[str] = set()
     if "independent_review" in missing:
         for m in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response):
             prefix = cleaned_response[max(0, m.start() - 40) : m.start()]
             if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
                 continue
-            start = max(cleaned_response.rfind("\n", 0, m.start()), cleaned_response.rfind(".", 0, m.start())) + 1
-            end = cleaned_response.find("\n", m.end())
-            repo, targets, _ = _extract_claimed_github_refs(
-                cleaned_response[start : (len(cleaned_response) if end == -1 else end)].lower()
+            repo, targets, rev = _extract_claimed_github_refs(
+                _sentence_slice(cleaned_response, m.start(), m.end())
             )
             if repo:
                 failing_repos.add(repo)
             failing_targets.update(targets)
-    if not failing_targets and not failing_repos:
-        repo, targets, _ = _extract_claimed_github_refs(cleaned_response.lower())
+            if rev:
+                failing_revs.add(rev)
+    if not failing_targets and not failing_repos and not failing_revs:
+        repo, targets, rev = _extract_claimed_github_refs(cleaned_response.lower())
         if repo:
             failing_repos.add(repo)
         failing_targets.update(targets)
+        if rev:
+            failing_revs.add(rev)
     return [
         r
         for r in github_receipts
         if (turn_id is None or r.turn_id == turn_id)
         and (not failing_repos or r.repo in failing_repos)
         and (not failing_targets or r.target in failing_targets)
+        and (
+            not failing_revs
+            or (
+                r.revision is not None
+                and any(r.revision.startswith(rev) or rev.startswith(r.revision) for rev in failing_revs)
+            )
+        )
     ]
