@@ -3,7 +3,7 @@ components:
 - id: hermes-extensions
   repository: batumilove/hermes-extensions
   url: https://github.com/batumilove/hermes-extensions.git
-  commit: 8146695b37fbe4b2661fccd0ebcaadbe6759f2f9
+  commit: 76b3bbd79febfd490e9e48bc59f5f9e9014e16b7
   kind: plugin-bundle
   plugins:
   - batumi-insights
