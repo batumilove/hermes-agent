@@ -24,6 +24,7 @@ from agent.deadline import run_bounded_async
 from agent.ssl_verify import platform_ssl_context
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal,
+    deduplicate_response_warnings as _deduplicate_response_warnings,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     mark_live_gate_baseline, platform_gate_env as _scoped_gate_env,
 )
@@ -3492,6 +3493,7 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         # Skip blank or invisible-only text (Telegram 400 empty-text, or a visually empty bubble).
         if is_visually_empty(content):
             return SendResult(success=True, message_id=None)
+        content = _deduplicate_response_warnings(content)
         # One chat at a time (held only around the API calls, never across the reconnect wait above), so
         # two concurrent split replies to one chat cannot interleave their chunks (#114396).
         async with self._chat_send_lock(chat_id):

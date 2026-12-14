@@ -1,0 +1,370 @@
+"""Attribution, deduplication, and outcome-reporting contracts for side-effect evidence.
+
+Covers HERMES-EVIDENCE-387509-R1:
+- Direct and nested (`execute_code`) receipt attribution with target, action,
+  turn, outcome, and revision binding.
+- Separation of prior-action status readback (`gh pr view`) from proof of new
+  mutation (`gh pr create`).
+- Rejection of wrong repo, stale/failed/truncated reads, quoted claims, and
+  fabricated stdout.
+- Per-response warning deduplication across transforms/footers/retries without
+  hiding distinct failures or future warnings.
+- Precise partial-outcome reporting and rate-limited review check classification.
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from agent.outcome_reporting import (
+    MilestoneStatus,
+    OutcomeStage,
+    PartialOutcomeReport,
+    ReviewStatus,
+    classify_review_check,
+    format_partial_outcome_report,
+)
+from agent.side_effect_evidence import (
+    build_side_effect_evidence_footer,
+    deduplicate_response_warnings,
+    evaluate_side_effect_evidence,
+    extract_side_effect_receipts,
+    record_nested_tool_evidence,
+    recording_nested_evidence,
+)
+from agent.turn_finalizer import finalize_turn
+from tests.agent.test_turn_finalizer_final_response_persistence import FakeAgent
+
+
+WARNING = "Side-effect evidence regulator"
+
+
+def _terminal_msg(command: str, result: dict, *, turn_id: str = "turn-1") -> dict:
+    receipts = extract_side_effect_receipts(
+        "terminal",
+        {"command": command},
+        result,
+        succeeded=result.get("exit_code") == 0 and not result.get("error"),
+        turn_id=turn_id,
+    )
+    return {
+        "role": "tool",
+        "name": "terminal",
+        "content": json.dumps(result),
+        "_side_effect_evidence_succeeded": result.get("exit_code") == 0 and not result.get("error"),
+        "_side_effect_evidence_receipts": [r.to_dict() for r in receipts],
+    }
+
+
+def _gh_pr_view_payload(
+    *,
+    repo: str = "batumilove/hermes-agent",
+    number: int = 584,
+    state: str = "OPEN",
+    head: str = "0c7459cc06e39bb37739e3d39288d7e9b43149f9",
+    checks: list[dict] | None = None,
+) -> dict:
+    body: dict = {
+        "number": number,
+        "state": state,
+        "url": f"https://github.com/{repo}/pull/{number}",
+        "headRefOid": head,
+        "headRefName": "fix/goal-retry",
+    }
+    if checks is not None:
+        body["statusCheckRollup"] = checks
+    return {"output": json.dumps(body), "exit_code": 0, "error": None}
+
+
+def test_direct_gh_pr_view_satisfies_status_readback_not_new_mutation():
+    """gh pr view OPEN proves status readback for that repo/PR/head, NOT a new PR creation."""
+    cmd = "gh pr view 584 --repo batumilove/hermes-agent --json number,state,url,headRefOid,headRefName"
+    messages = [
+        {"role": "user", "content": "check PR 584"},
+        _terminal_msg(cmd, _gh_pr_view_payload(), turn_id="turn-1"),
+    ]
+
+    # Status readback of an existing PR with matching repo, PR, and head must pass cleanly.
+    readback_reply = (
+        "Verified PR #584 in batumilove/hermes-agent is OPEN at head "
+        "0c7459cc06e39bb37739e3d39288d7e9b43149f9."
+    )
+    decision_readback = evaluate_side_effect_evidence(messages, readback_reply, turn_id="turn-1")
+    assert not decision_readback.requires_evidence
+
+    # Claiming a NEW mutation ("I opened/created PR #584") must STILL fail closed on a read-only view.
+    mutation_claim = (
+        "I created PR #584 in batumilove/hermes-agent at head "
+        "0c7459cc06e39bb37739e3d39288d7e9b43149f9."
+    )
+    decision_mutation = evaluate_side_effect_evidence(messages, mutation_claim, turn_id="turn-1")
+    assert decision_mutation.requires_evidence
+    assert "github" in decision_mutation.missing_evidence_for
+
+
+def test_direct_gh_pr_create_satisfies_matching_mutation_and_rejects_mismatches():
+    """A real gh pr create receipt binds repo and PR number; mismatches fail closed."""
+    cmd = "gh pr create --repo batumilove/hermes-agent --title 'Fix' --body 'Body'"
+    result = {
+        "output": "https://github.com/batumilove/hermes-agent/pull/585\n",
+        "exit_code": 0,
+        "error": None,
+    }
+    messages = [
+        {"role": "user", "content": "open PR"},
+        _terminal_msg(cmd, result, turn_id="turn-1"),
+    ]
+
+    ok_decision = evaluate_side_effect_evidence(
+        messages,
+        "I opened PR #585 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert not ok_decision.requires_evidence
+
+    # Wrong repo must be rejected.
+    wrong_repo = evaluate_side_effect_evidence(
+        messages,
+        "I opened PR #585 in otherorg/other-repo.",
+        turn_id="turn-1",
+    )
+    assert wrong_repo.requires_evidence
+    assert "github" in wrong_repo.missing_evidence_for
+
+    # Wrong PR number must be rejected.
+    wrong_pr = evaluate_side_effect_evidence(
+        messages,
+        "I opened PR #999 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert wrong_pr.requires_evidence
+    assert "github" in wrong_pr.missing_evidence_for
+
+    # Stale turn_id must be rejected.
+    stale_turn = evaluate_side_effect_evidence(
+        messages,
+        "I opened PR #585 in batumilove/hermes-agent.",
+        turn_id="turn-2",
+    )
+    assert stale_turn.requires_evidence
+    assert "github" in stale_turn.missing_evidence_for
+
+
+def test_nested_execute_code_rpc_receipt_is_trusted_while_fabricated_stdout_is_rejected():
+    """Nested host-side RPC calls inside execute_code produce trusted receipts; print() does not."""
+    with recording_nested_evidence(turn_id="turn-1") as collected:
+        record_nested_tool_evidence(
+            "terminal",
+            {"command": "gh pr create --repo batumilove/hermes-agent --title x --body y"},
+            json.dumps({
+                "output": "https://github.com/batumilove/hermes-agent/pull/586\n",
+                "exit_code": 0,
+                "error": None,
+            }),
+        )
+
+    nested_msg = {
+        "role": "tool",
+        "name": "execute_code",
+        "content": json.dumps({"status": "success", "exit_code": 0, "output": "done"}),
+        "_side_effect_evidence_succeeded": True,
+        "_side_effect_evidence_receipts": [r.to_dict() for r in collected],
+    }
+    messages = [{"role": "user", "content": "open PR"}, nested_msg]
+    decision = evaluate_side_effect_evidence(
+        messages, "I created PR #586 in batumilove/hermes-agent.", turn_id="turn-1"
+    )
+    assert not decision.requires_evidence
+
+    # Fabricated stdout via echo or execute_code print() produces NO github receipt.
+    echo_msg = _terminal_msg(
+        'echo "https://github.com/batumilove/hermes-agent/pull/586"',
+        {"output": "https://github.com/batumilove/hermes-agent/pull/586\n", "exit_code": 0, "error": None},
+        turn_id="turn-1",
+    )
+    fabricated_exec = {
+        "role": "tool",
+        "name": "execute_code",
+        "content": json.dumps({
+            "status": "success",
+            "exit_code": 0,
+            "output": "https://github.com/batumilove/hermes-agent/pull/586\n",
+        }),
+        "_side_effect_evidence_succeeded": True,
+        "_side_effect_evidence_receipts": [],
+    }
+    for fake_msg in (echo_msg, fabricated_exec):
+        fake_decision = evaluate_side_effect_evidence(
+            [{"role": "user", "content": "open PR"}, fake_msg],
+            "I created PR #586 in batumilove/hermes-agent.",
+            turn_id="turn-1",
+        )
+        assert fake_decision.requires_evidence
+        assert "github" in fake_decision.missing_evidence_for
+
+
+def test_truncated_and_failed_github_reads_are_rejected():
+    """Truncated, failed, wrong-repo, wrong-head, and fabricated reads must fail closed on readback claims."""
+    cmd = "gh pr view 584 --repo batumilove/hermes-agent --json number,state,url,headRefOid"
+    truncated_result = {**_gh_pr_view_payload(), "truncated": True}
+    failed_result = {"output": "HTTP 404", "exit_code": 1, "error": None}
+    wrong_repo_result = _gh_pr_view_payload(repo="otherorg/wrong-repo")
+    wrong_head_result = _gh_pr_view_payload(head="deadbeef1234567890abcdef1234567890abcdef")
+
+    for bad_result in (truncated_result, failed_result):
+        receipts = extract_side_effect_receipts(
+            "terminal",
+            {"command": cmd},
+            bad_result,
+            succeeded=bad_result.get("exit_code") == 0,
+            turn_id="turn-1",
+        )
+        assert all(r.outcome != "succeeded" for r in receipts)
+
+    readback_claim = (
+        "Verified PR #584 in batumilove/hermes-agent is OPEN at head "
+        "0c7459cc06e39bb37739e3d39288d7e9b43149f9."
+    )
+    for bad_msg in (
+        _terminal_msg(cmd, truncated_result, turn_id="turn-1"),
+        _terminal_msg(cmd, failed_result, turn_id="turn-1"),
+        _terminal_msg(cmd, wrong_repo_result, turn_id="turn-1"),
+        _terminal_msg(cmd, wrong_head_result, turn_id="turn-1"),
+        _terminal_msg(f"echo '{_gh_pr_view_payload()['output']}'", _gh_pr_view_payload(), turn_id="turn-1"),
+    ):
+        decision = evaluate_side_effect_evidence(
+            [{"role": "user", "content": "check PR"}, bad_msg],
+            readback_claim,
+            turn_id="turn-1",
+        )
+        assert decision.requires_evidence
+        assert "github" in decision.missing_evidence_for
+
+
+def test_quoted_claims_and_cited_warnings_do_not_trigger_false_positives():
+    """Quoting the regulator warning, a command, or a blockquote is not a fresh side-effect claim."""
+    quoted_reply = (
+        'The incident log showed: "Side-effect evidence regulator: this response claims external or '
+        'state-changing action(s) without current-turn evidence for: github".\n\n'
+        '> "I created PR #584 and deployed to production."\n\n'
+        "Example command: `gh pr create --title 'opened PR #584'`.\n"
+        "```\nI opened PR #584 on github.\n```"
+    )
+    decision = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "summarize incident"}],
+        quoted_reply,
+    )
+    assert not decision.requires_evidence
+
+
+def test_duplicate_warning_around_failed_file_footer_is_deduplicated_per_response(monkeypatch):
+    """Exact incident repro: plugin warning + failed-file warning must NOT append regulator twice."""
+    claim = "I created PR #584 on GitHub."
+    existing_warning = build_side_effect_evidence_footer([], claim)
+    assert WARNING in existing_warning
+
+    def invoke_hook(name, **_kwargs):
+        if name == "transform_llm_output":
+            return [claim + "\n\n" + existing_warning]
+        return []
+
+    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke_hook)
+
+    agent = FakeAgent()
+    agent._turn_failed_file_mutations = {
+        "gateway/AGENTS.md": {
+            "tool": "patch",
+            "error_preview": "BLOCKED: approval prompt timed out without a user response.",
+        }
+    }
+    agent._file_mutation_verifier_enabled = lambda: True
+    agent._file_mutations_still_failed = lambda failed: failed
+    agent._format_file_mutation_failure_footer = (
+        lambda failed: "⚠️ Note: 1 file edit failed during this turn:\n- `gateway/AGENTS.md` (patch): timed out"
+    )
+
+    result = finalize_turn(
+        agent,
+        final_response=claim,
+        api_call_count=1,
+        interrupted=False,
+        failed=False,
+        messages=[{"role": "user", "content": "update"}],
+        conversation_history=[],
+        effective_task_id="task",
+        turn_id="turn-1",
+        user_message="update",
+        original_user_message="update",
+        _should_review_memory=False,
+        _turn_exit_reason="text_response(final)",
+    )
+
+    final_text = result["final_response"]
+    assert final_text.count(WARNING) == 1
+    assert "gateway/AGENTS.md" in final_text
+
+    # Future turn must still emit the warning (dedup is per-response only).
+    next_footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "next turn"}], claim
+    )
+    assert WARNING in next_footer
+
+
+def test_deduplicate_response_warnings_preserves_distinct_warnings():
+    w_gh = "⚠️ Side-effect evidence regulator: missing github."
+    w_deploy = "⚠️ Side-effect evidence regulator: missing deploy."
+    w_file = "⚠️ Note: 1 file edit failed: gateway/AGENTS.md"
+    combined = f"Body.\n\n{w_gh}\n\n{w_file}\n\n{w_gh}\n\n{w_deploy}\n\n{w_file}"
+    deduped = deduplicate_response_warnings(combined)
+    assert deduped.count(w_gh) == 1
+    assert deduped.count(w_file) == 1
+    assert deduped.count(w_deploy) == 1
+
+
+def test_rate_limited_green_check_is_not_independent_review():
+    """A SUCCESS check labelled 'review rate limited' must NOT count as independent review."""
+    check = {
+        "name": "Code Review",
+        "conclusion": "SUCCESS",
+        "status": "COMPLETED",
+        "title": "review rate limited",
+    }
+    classified = classify_review_check(check)
+    assert classified.status == ReviewStatus.NOT_REVIEWED_RATE_LIMITED
+    assert classified.is_independent_review is False
+
+    # And claiming independent review passed with only that check must fail closed!
+    cmd = "gh pr view 584 --repo batumilove/hermes-agent --json number,state,url,headRefOid,statusCheckRollup"
+    messages = [
+        {"role": "user", "content": "check review"},
+        _terminal_msg(cmd, _gh_pr_view_payload(checks=[check]), turn_id="turn-1"),
+    ]
+    decision = evaluate_side_effect_evidence(
+        messages,
+        "Independent review passed for PR #584 in batumilove/hermes-agent.",
+        turn_id="turn-1",
+    )
+    assert decision.requires_evidence
+    assert "independent_review" in decision.missing_evidence_for
+
+
+def test_partial_outcome_report_formats_all_six_milestones_precisely():
+    report = PartialOutcomeReport(
+        stages={
+            OutcomeStage.STAGED: MilestoneStatus.DONE,
+            OutcomeStage.PUBLISHED_BRANCH: MilestoneStatus.NOT_DONE,
+            OutcomeStage.OPEN_PR: MilestoneStatus.NOT_DONE,
+            OutcomeStage.MERGED: MilestoneStatus.NOT_DONE,
+            OutcomeStage.INSTALLED: MilestoneStatus.NOT_DONE,
+            OutcomeStage.LIVE_VERIFIED: MilestoneStatus.NOT_DONE,
+        },
+        review_status=ReviewStatus.NOT_REVIEWED_RATE_LIMITED,
+        notes={OutcomeStage.STAGED: "local branch fix/hermes-evidence-387509-r1"},
+    )
+    rendered = format_partial_outcome_report(report)
+    for label in ("staged", "published branch", "open PR", "merged", "installed", "live verified"):
+        assert label in rendered
+    assert "not independent review" in rendered.lower() or "rate limited" in rendered.lower()

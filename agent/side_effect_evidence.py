@@ -3,6 +3,12 @@
 The regulator is observational: it appends a delivery-only qualification when
 an assistant claims a completed external/state-changing action without a
 matching successful tool result in the current turn.
+
+Direct and nested (``execute_code``) tool results are attributed via host-side
+``SideEffectReceipt`` records computed before output decoration, separating
+prior-action status readback (``gh pr view``) from proof of new mutation
+(``gh pr create`` / ``gh pr merge`` / ``git push``) and binding target, action,
+turn, outcome, and revision.
 """
 
 from __future__ import annotations
@@ -10,8 +16,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterator, Literal, Sequence
+
+from agent.outcome_reporting import ReviewStatus, summarize_review_checks
 
 
 logger = logging.getLogger(__name__)
@@ -40,6 +51,21 @@ _REPORTING_CLAIM_RE = re.compile(
     r"readback|observed|found|logs?\s+(?:show|shows|showed))\b"
 )
 _FIRST_PERSON_RE = re.compile(r"\b(?:i|we|i've|we've|i have|we have)\b")
+_INDEPENDENT_REVIEW_CLAIM_RE = re.compile(
+    r"\b(?:independent\s+review\s+(?:passed|approved|succeeded|complete(?:d)?)|"
+    r"(?:passed|completed|received)\s+independent\s+review|"
+    r"independently\s+reviewed(?:\s+and\s+(?:approved|passed))?)\b",
+    re.IGNORECASE,
+)
+_NEGATION_BEFORE_REVIEW_RE = re.compile(
+    r"\b(?:not|no|never|without|isn't|wasn't|hasn't|haven't)\b[^.!?\n]{0,30}$",
+    re.IGNORECASE,
+)
+_GITHUB_READBACK_VERIFY_RE = re.compile(
+    r"\b(?:verif(?:y|ied)|confirm(?:ed)?|reported|checked|observed)\b[^.!?\n]{0,120}"
+    r"\b(?:pr|pull\s+request|issue)\s*#?\d+\b",
+    re.IGNORECASE,
+)
 _ERROR_MARKERS = (
     "traceback (most recent call last)",
     "unrecognized arguments",
@@ -49,12 +75,166 @@ _ERROR_MARKERS = (
     '"status":"error"',
     '"status": "error"',
 )
+_TRUNCATION_MARKERS = (
+    "[output truncated",
+    "... truncated",
+    "[... spill capped ...]",
+    "cell stdout exceeded the inline cap",
+)
+_GITHUB_URL_RE = re.compile(
+    r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d+)",
+    re.IGNORECASE,
+)
+_REPO_CLAIM_RE = re.compile(r"\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:#(\d+))?\b")
+_PR_CLAIM_RE = re.compile(r"\b(?:pr|pull\s+request)\s*#?(\d+)\b", re.IGNORECASE)
+_ISSUE_CLAIM_RE = re.compile(r"\bissue\s*#?(\d+)\b", re.IGNORECASE)
+_REV_CLAIM_RE = re.compile(
+    r"\b(?:head|commit|rev(?:ision)?|sha)\s*[=:`'\"]?\s*([0-9a-f]{7,40})\b",
+    re.IGNORECASE,
+)
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
+_QUOTED_PHRASE_RE = re.compile(
+    r"""(?<![\w])(?:"[^"\n]{4,}"|'[^'\n]*\s[^'\n]*'|“[^”\n]{4,}”|‘[^’\n]*\s[^’\n]*’)(?![\w])"""
+)
+_WARNING_PREFIXES = ("⚠️", "⚠", "⌛")
+
+ReceiptKind = Literal["mutation", "readback"]
+ReceiptOutcome = Literal["succeeded", "failed", "blocked", "timed_out", "truncated"]
+
+
+@dataclass(frozen=True)
+class SideEffectReceipt:
+    """Trusted host-side receipt for a direct or nested tool invocation."""
+
+    domain: str
+    action: str
+    kind: ReceiptKind
+    outcome: ReceiptOutcome
+    tool_name: str
+    turn_id: str | None = None
+    repo: str | None = None
+    target: str | None = None
+    revision: str | None = None
+    state: str | None = None
+    url: str | None = None
+    nested: bool = False
+    review_checks: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "domain": self.domain,
+            "action": self.action,
+            "kind": self.kind,
+            "outcome": self.outcome,
+            "tool_name": self.tool_name,
+            "nested": self.nested,
+        }
+        for key in ("turn_id", "repo", "target", "revision", "state", "url"):
+            val = getattr(self, key)
+            if val is not None:
+                data[key] = val
+        if self.review_checks:
+            data["review_checks"] = [dict(item) for item in self.review_checks]
+        return data
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> SideEffectReceipt | None:
+        if not isinstance(raw, dict):
+            return None
+        domain = raw.get("domain")
+        action = raw.get("action")
+        kind = raw.get("kind")
+        outcome = raw.get("outcome")
+        tool_name = raw.get("tool_name")
+        if not (
+            isinstance(domain, str)
+            and isinstance(action, str)
+            and kind in ("mutation", "readback")
+            and outcome in ("succeeded", "failed", "blocked", "timed_out", "truncated")
+            and isinstance(tool_name, str)
+        ):
+            return None
+        checks_raw = raw.get("review_checks")
+        checks = tuple(dict(c) for c in checks_raw if isinstance(c, dict)) if isinstance(checks_raw, list) else ()
+        return cls(
+            domain=domain,
+            action=action,
+            kind=kind,
+            outcome=outcome,
+            tool_name=tool_name,
+            turn_id=raw.get("turn_id") if isinstance(raw.get("turn_id"), str) else None,
+            repo=raw.get("repo").lower() if isinstance(raw.get("repo"), str) else None,
+            target=raw.get("target").lower() if isinstance(raw.get("target"), str) else None,
+            revision=raw.get("revision").lower() if isinstance(raw.get("revision"), str) else None,
+            state=raw.get("state").upper() if isinstance(raw.get("state"), str) else None,
+            url=raw.get("url") if isinstance(raw.get("url"), str) else None,
+            nested=bool(raw.get("nested", False)),
+            review_checks=checks,
+        )
 
 
 @dataclass(frozen=True)
 class EvidenceDecision:
     requires_evidence: bool
     missing_evidence_for: list[str] = field(default_factory=list)
+
+
+_NESTED_EVIDENCE_SINK: ContextVar[tuple[list[SideEffectReceipt], str | None] | None] = ContextVar(
+    "_side_effect_nested_evidence_sink", default=None
+)
+
+
+@contextmanager
+def recording_nested_evidence(*, turn_id: str | None = None) -> Iterator[list[SideEffectReceipt]]:
+    """Collect host-trusted receipts for nested tool calls made inside ``execute_code``."""
+    bucket: list[SideEffectReceipt] = []
+    token = _NESTED_EVIDENCE_SINK.set((bucket, turn_id))
+    try:
+        yield bucket
+    finally:
+        _NESTED_EVIDENCE_SINK.reset(token)
+
+
+def record_nested_tool_evidence(tool_name: str, tool_args: Any, raw_result: Any) -> None:
+    """Record host-side receipts for one nested sandbox RPC tool call."""
+    sink = _NESTED_EVIDENCE_SINK.get()
+    if sink is None:
+        return
+    bucket, turn_id = sink
+    try:
+        succeeded = tool_result_succeeded(tool_name, raw_result)
+        args = tool_args if isinstance(tool_args, dict) else {}
+        receipts = extract_side_effect_receipts(
+            tool_name,
+            args,
+            raw_result,
+            succeeded=succeeded,
+            turn_id=turn_id,
+            nested=True,
+        )
+        bucket.extend(receipts)
+    except Exception:
+        logger.debug("Nested tool evidence capture failed", exc_info=True)
+
+
+def _strip_non_claim_spans(text: str) -> str:
+    """Remove code blocks, blockquotes, existing regulator warnings, and quoted citations."""
+    if not text:
+        return ""
+    paragraphs = re.split(r"\n{2,}", text)
+    kept = [
+        p for p in paragraphs
+        if not p.lstrip().startswith("⚠️ Side-effect evidence regulator:")
+        and not p.lstrip().startswith("⚠ Side-effect evidence regulator:")
+    ]
+    cleaned = "\n\n".join(kept)
+    cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
+    cleaned = _INLINE_CODE_RE.sub(" ", cleaned)
+    cleaned = _BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
+    cleaned = _QUOTED_PHRASE_RE.sub(" ", cleaned)
+    return cleaned
 
 
 def _has_unnegated_verb(clause: str, verb: str) -> bool:
@@ -77,16 +257,19 @@ def _has_unnegated_verb(clause: str, verb: str) -> bool:
     return False
 
 
-def _has_affirmative_side_effect_claim(
+def _matching_claim_scopes(
     text: str,
     verbs: tuple[str, ...],
     *,
     required_terms: tuple[str, ...] = (),
     context_terms: tuple[str, ...] = (),
-) -> bool:
+) -> list[str]:
+    """Return normalized claim context scopes where an affirmative side-effect verb appears."""
+    stripped = _strip_non_claim_spans(str(text or ""))
     # Typography must not turn a contracted denial into a completion claim.
-    normalized = str(text or "").lower().replace("\u2019", "'").replace("\u2018", "'")
+    normalized = stripped.lower().replace("\u2019", "'").replace("\u2018", "'")
     sentences = [part.strip() for part in _SENTENCE_SPLIT_RE.split(normalized) if part.strip()]
+    matched_scopes: list[str] = []
 
     for sentence_index, sentence in enumerate(sentences):
         previous = sentences[sentence_index - 1] if sentence_index else ""
@@ -173,8 +356,23 @@ def _has_affirmative_side_effect_claim(
                 or "successfully" in clause
                 or "completed" in clause
             ):
-                return True
-    return False
+                matched_scopes.append(context_scope)
+                break
+    return matched_scopes
+
+
+def _has_affirmative_side_effect_claim(
+    text: str,
+    verbs: tuple[str, ...],
+    *,
+    required_terms: tuple[str, ...] = (),
+    context_terms: tuple[str, ...] = (),
+) -> bool:
+    return bool(
+        _matching_claim_scopes(
+            text, verbs, required_terms=required_terms, context_terms=context_terms
+        )
+    )
 
 
 def _current_turn_tool_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -195,6 +393,15 @@ def _parsed_result(content: Any) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def _result_is_truncated(result: dict[str, Any]) -> bool:
+    if result.get("truncated") is True or result.get("stdout_clipped") is True:
+        return True
+    if result.get("stdout_spill_path"):
+        return True
+    output = str(result.get("output") or "").lower()
+    return any(marker in output for marker in _TRUNCATION_MARKERS)
 
 
 def _tool_result_succeeded(tool_name: str, content: Any) -> bool:
@@ -278,16 +485,411 @@ def tool_result_succeeded(tool_name: str, content: Any) -> bool:
         return False
 
 
-def _evidence_from_messages(messages: list[dict[str, Any]]) -> set[str]:
+def _split_shell_segments(command: str) -> list[list[str]]:
+    """Split a shell command string into token lists per command segment."""
+    if not command or not isinstance(command, str):
+        return []
+    try:
+        lexer = shlex.shlex(command, posix=True)
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if tok in {"&&", "||", ";", "|"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def _strip_cmd_wrappers(tokens: list[str]) -> list[str]:
+    """Strip leading env/VAR=val/command prefixes to expose the actual executable."""
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in {"env", "command"}:
+            idx += 1
+            continue
+        if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].isidentifier():
+            idx += 1
+            continue
+        break
+    return tokens[idx:]
+
+
+def _flag_value(tokens: Sequence[str], flags: tuple[str, ...]) -> str | None:
+    for i, tok in enumerate(tokens):
+        for flag in flags:
+            if tok == flag and i + 1 < len(tokens):
+                return tokens[i + 1]
+            if tok.startswith(flag + "="):
+                return tok.split("=", 1)[1]
+    return None
+
+
+def _parse_gh_segment(
+    tokens: list[str],
+    output: str,
+    *,
+    outcome: ReceiptOutcome,
+    tool_name: str,
+    turn_id: str | None,
+    nested: bool,
+) -> SideEffectReceipt | None:
+    if len(tokens) < 3:
+        return None
+    noun, verb = tokens[1].lower(), tokens[2].lower()
+    repo_flag = _flag_value(tokens[3:], ("--repo", "-R"))
+    repo = repo_flag.lower() if repo_flag and "/" in repo_flag else None
+
+    if noun == "pr" and verb in {"create", "merge", "edit", "close", "reopen", "comment"}:
+        url_match = _GITHUB_URL_RE.search(output)
+        url = url_match.group(0) if url_match else None
+        if url_match:
+            repo = url_match.group(1).lower()
+            target = f"pr#{url_match.group(3)}"
+        else:
+            num = next((t.lstrip("#") for t in tokens[3:] if t.lstrip("#").isdigit()), None)
+            target = f"pr#{num}" if num else None
+        state = "MERGED" if verb == "merge" and outcome == "succeeded" else ("OPEN" if verb == "create" and outcome == "succeeded" else None)
+        return SideEffectReceipt(
+            domain="github",
+            action=f"pr_{verb}",
+            kind="mutation",
+            outcome=outcome,
+            tool_name=tool_name,
+            turn_id=turn_id,
+            repo=repo,
+            target=target,
+            state=state,
+            url=url,
+            nested=nested,
+        )
+
+    if noun == "issue" and verb in {"create", "close", "reopen", "edit", "comment"}:
+        url_match = _GITHUB_URL_RE.search(output)
+        url = url_match.group(0) if url_match else None
+        if url_match:
+            repo = url_match.group(1).lower()
+            target = f"issue#{url_match.group(3)}"
+        else:
+            num = next((t.lstrip("#") for t in tokens[3:] if t.lstrip("#").isdigit()), None)
+            target = f"issue#{num}" if num else None
+        return SideEffectReceipt(
+            domain="github",
+            action=f"issue_{verb}",
+            kind="mutation",
+            outcome=outcome,
+            tool_name=tool_name,
+            turn_id=turn_id,
+            repo=repo,
+            target=target,
+            url=url,
+            nested=nested,
+        )
+
+    if noun in {"pr", "issue"} and verb in {"view", "checks", "status"}:
+        parsed_out: dict[str, Any] | None = None
+        stripped_out = output.strip()
+        if stripped_out.startswith("{"):
+            try:
+                loaded = json.loads(stripped_out)
+                if isinstance(loaded, dict):
+                    parsed_out = loaded
+            except ValueError:
+                parsed_out = None
+        if "--json" in tokens[3:] and outcome == "succeeded" and parsed_out is None:
+            outcome = "truncated"
+
+        target: str | None = None
+        revision: str | None = None
+        state: str | None = None
+        url: str | None = None
+        checks: tuple[dict[str, Any], ...] = ()
+
+        if parsed_out is not None:
+            url = parsed_out.get("url") if isinstance(parsed_out.get("url"), str) else None
+            if url:
+                m = _GITHUB_URL_RE.search(url)
+                if m:
+                    repo = m.group(1).lower()
+                    target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
+            if target is None and parsed_out.get("number") is not None:
+                target = f"{noun}#{parsed_out['number']}"
+            if isinstance(parsed_out.get("state"), str):
+                state = parsed_out["state"].upper()
+            oid = parsed_out.get("headRefOid") or parsed_out.get("head_sha")
+            if isinstance(oid, str) and oid.strip():
+                revision = oid.strip().lower()
+            rollup = parsed_out.get("statusCheckRollup")
+            if isinstance(rollup, list):
+                checks = tuple(dict(c) for c in rollup if isinstance(c, dict))
+        else:
+            url_match = _GITHUB_URL_RE.search(output)
+            if url_match:
+                url = url_match.group(0)
+                repo = url_match.group(1).lower()
+                target = f"{'pr' if url_match.group(2).lower() == 'pull' else 'issue'}#{url_match.group(3)}"
+            state_m = re.search(r"(?im)^state:\s*([A-Z]+)\b", output)
+            if state_m:
+                state = state_m.group(1).upper()
+
+        return SideEffectReceipt(
+            domain="github",
+            action=f"{noun}_{verb}",
+            kind="readback",
+            outcome=outcome,
+            tool_name=tool_name,
+            turn_id=turn_id,
+            repo=repo,
+            target=target,
+            revision=revision,
+            state=state,
+            url=url,
+            nested=nested,
+            review_checks=checks,
+        )
+    return None
+
+
+def _parse_git_segment(
+    tokens: list[str],
+    *,
+    outcome: ReceiptOutcome,
+    tool_name: str,
+    turn_id: str | None,
+    nested: bool,
+) -> SideEffectReceipt | None:
+    idx = 1
+    while idx < len(tokens):
+        if tokens[idx] in {"-C", "-c", "--git-dir", "--work-tree"}:
+            idx += 2
+            continue
+        if tokens[idx].startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens) or tokens[idx].lower() != "push":
+        return None
+    rest = tokens[idx + 1 :]
+    if any(flag in rest for flag in ("--dry-run", "-n")):
+        return None
+    positional = [t for t in rest if not t.startswith("-")]
+    branch = positional[1] if len(positional) >= 2 else (positional[0] if positional else None)
+    return SideEffectReceipt(
+        domain="github",
+        action="branch_push",
+        kind="mutation",
+        outcome=outcome,
+        tool_name=tool_name,
+        turn_id=turn_id,
+        target=f"branch:{branch}" if branch else None,
+        nested=nested,
+    )
+
+
+def extract_side_effect_receipts(
+    tool_name: str,
+    tool_args: dict[str, Any] | None,
+    raw_result: Any,
+    *,
+    succeeded: bool,
+    blocked: bool = False,
+    timed_out: bool = False,
+    turn_id: str | None = None,
+    nested: bool = False,
+) -> list[SideEffectReceipt]:
+    """Extract host-trusted receipts from a tool's real arguments and raw result."""
+    tool = str(tool_name or "").lower()
+    args = tool_args if isinstance(tool_args, dict) else {}
+    parsed = _parsed_result(raw_result) or {}
+
+    if blocked:
+        outcome: ReceiptOutcome = "blocked"
+    elif timed_out:
+        outcome = "timed_out"
+    elif not succeeded:
+        outcome = "failed"
+    elif _result_is_truncated(parsed):
+        outcome = "truncated"
+    else:
+        outcome = "succeeded"
+
+    receipts: list[SideEffectReceipt] = []
+    if tool == "terminal":
+        command = str(args.get("command") or "")
+        output = str(parsed.get("output") or "")
+        for seg in _split_shell_segments(command):
+            cleaned = _strip_cmd_wrappers(seg)
+            if not cleaned:
+                continue
+            exe = cleaned[0].rsplit("/", 1)[-1].lower()
+            if exe == "gh":
+                rec = _parse_gh_segment(
+                    cleaned, output, outcome=outcome, tool_name=tool, turn_id=turn_id, nested=nested
+                )
+                if rec is not None:
+                    receipts.append(rec)
+            elif exe == "git":
+                rec = _parse_git_segment(
+                    cleaned, outcome=outcome, tool_name=tool, turn_id=turn_id, nested=nested
+                )
+                if rec is not None:
+                    receipts.append(rec)
+        receipts.append(
+            SideEffectReceipt(
+                domain="generic_side_effect",
+                action="terminal_exec",
+                kind="mutation",
+                outcome=outcome,
+                tool_name=tool,
+                turn_id=turn_id,
+                nested=nested,
+            )
+        )
+        return receipts
+
+    if tool.startswith("github"):
+        is_readback = any(tok in tool for tok in ("_get", "_view", "_list", "_search", "_check"))
+        url = parsed.get("url") if isinstance(parsed.get("url"), str) else None
+        raw_repo = parsed.get("repo")
+        repo = raw_repo.lower() if isinstance(raw_repo, str) else None
+        target = None
+        if url:
+            m = _GITHUB_URL_RE.search(url)
+            if m:
+                repo = m.group(1).lower()
+                target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
+        receipts.append(
+            SideEffectReceipt(
+                domain="github",
+                action=tool,
+                kind="readback" if is_readback else "mutation",
+                outcome=outcome,
+                tool_name=tool,
+                turn_id=turn_id,
+                repo=repo,
+                target=target,
+                url=url,
+                nested=nested,
+            )
+        )
+        return receipts
+
+    simple_domain = _SIMPLE_TOOL_DOMAINS.get(tool)
+    if simple_domain is not None:
+        receipts.append(SideEffectReceipt(simple_domain, tool, "mutation", outcome, tool, turn_id=turn_id, nested=nested))
+    return receipts
+
+
+_SIMPLE_TOOL_DOMAINS: dict[str, str] = {
+    "send_message": "send_message",
+    "cronjob": "cronjob",
+    "browser_click": "browser",
+    "browser_type": "browser",
+    "browser_press": "browser",
+    "image_generate": "media",
+    "text_to_speech": "media",
+    "execute_code": "generic_side_effect",
+    "process": "generic_side_effect",
+    "mcp_executor_execute": "generic_side_effect",
+    "mcp__executor__execute": "generic_side_effect",
+}
+
+
+def capture_tool_evidence_receipts(
+    tool_name: str,
+    tool_args: dict[str, Any] | None,
+    raw_result: Any,
+    nested_receipts: Sequence[SideEffectReceipt],
+    *,
+    succeeded: bool,
+    blocked: bool = False,
+    turn_id: str | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Combine direct + nested host-trusted receipts into serializable dicts."""
+    direct = extract_side_effect_receipts(
+        tool_name, tool_args, raw_result, succeeded=succeeded, blocked=blocked, turn_id=turn_id,
+    )
+    combined = [*direct, *(nested_receipts if not blocked else ())]
+    return tuple(r.to_dict() for r in combined)
+
+
+def _extract_claimed_github_refs(scope: str) -> tuple[str | None, str | None, str | None]:
+    """Extract optional (repo, target, revision) explicitly named in a claim scope."""
+    repo: str | None = None
+    target: str | None = None
+    revision: str | None = None
+
+    for m in _REPO_CLAIM_RE.finditer(scope):
+        candidate = m.group(1).lower()
+        if candidate.startswith(("http", "https")) or "/" not in candidate:
+            continue
+        owner, _ = candidate.split("/", 1)
+        if owner in {"pr", "pull", "issue", "issues", "branch", "file", "status"}:
+            continue
+        if "." in owner and not owner.replace(".", "").isalnum():
+            continue
+        repo = candidate
+        if m.group(2):
+            target = f"pr#{m.group(2)}"
+        break
+
+    pr_m = _PR_CLAIM_RE.search(scope)
+    if pr_m:
+        target = f"pr#{pr_m.group(1)}"
+    else:
+        issue_m = _ISSUE_CLAIM_RE.search(scope)
+        if issue_m:
+            target = f"issue#{issue_m.group(1)}"
+
+    rev_m = _REV_CLAIM_RE.search(scope)
+    if rev_m:
+        revision = rev_m.group(1).lower()
+
+    return repo, target, revision
+
+
+def _receipt_matches_claim(
+    receipt: SideEffectReceipt,
+    *,
+    required_kind: ReceiptKind | None,
+    repo: str | None,
+    target: str | None,
+    revision: str | None,
+    turn_id: str | None,
+) -> bool:
+    if receipt.domain != "github" or receipt.outcome != "succeeded":
+        return False
+    if required_kind is not None and receipt.kind != required_kind:
+        return False
+    if turn_id is not None and receipt.turn_id is not None and receipt.turn_id != turn_id:
+        return False
+    if repo is not None and receipt.repo is not None and receipt.repo != repo:
+        return False
+    if target is not None and receipt.target is not None and receipt.target != target:
+        return False
+    if revision is not None and receipt.revision is not None:
+        if not (receipt.revision.startswith(revision) or revision.startswith(receipt.revision)):
+            return False
+    return True
+
+
+def _collect_turn_evidence(
+    messages: list[dict[str, Any]], *, turn_id: str | None = None
+) -> tuple[set[str], list[SideEffectReceipt]]:
     evidence: set[str] = set()
+    receipts: list[SideEffectReceipt] = []
     for message in _current_turn_tool_messages(messages):
-        # Live tool messages carry ``name`` while SQLite resume rows carry
-        # the durable ``tool_name`` projection.  Treat both as the same
-        # identity without mutating replayed history.
         tool = str(message.get("name") or message.get("tool_name") or "")
-        # This private marker is computed from the structured result before
-        # persistence stubs, guardrail observations, or subdirectory hints can
-        # decorate its content. Provider transports strip underscore metadata.
         trusted_success = message.get("_side_effect_evidence_succeeded")
         if trusted_success is True:
             succeeded = True
@@ -295,14 +897,34 @@ def _evidence_from_messages(messages: list[dict[str, Any]]) -> set[str]:
             succeeded = False
         else:
             succeeded = tool_result_succeeded(tool, message.get("content"))
-        if not succeeded:
+
+        raw_receipts = message.get("_side_effect_evidence_receipts")
+        if isinstance(raw_receipts, list) and raw_receipts:
+            for item in raw_receipts:
+                rec = SideEffectReceipt.from_dict(item)
+                if rec is None:
+                    continue
+                if turn_id is not None and rec.turn_id is not None and rec.turn_id != turn_id:
+                    continue
+                receipts.append(rec)
+                if rec.outcome == "succeeded":
+                    if rec.domain != "github" or rec.kind == "mutation":
+                        evidence.add(rec.domain)
+            if not succeeded:
+                continue
+        elif not succeeded:
             continue
+
         if tool == "send_message":
             evidence.add("send_message")
         if tool == "cronjob":
             evidence.add("cronjob")
         if tool.startswith("github"):
             evidence.add("github")
+            if not raw_receipts:
+                receipts.extend(
+                    extract_side_effect_receipts(tool, None, message.get("content"), succeeded=True, turn_id=turn_id)
+                )
         if tool in {"browser_click", "browser_type", "browser_press"}:
             evidence.add("browser")
         if tool in {"image_generate", "text_to_speech"}:
@@ -315,25 +937,94 @@ def _evidence_from_messages(messages: list[dict[str, Any]]) -> set[str]:
             "mcp__executor__execute",
         }:
             evidence.add("generic_side_effect")
-    return evidence
+    return evidence, receipts
+
+
+def _missing_github_mutation_evidence(
+    final_response: str, evidence: set[str], receipts: Sequence[SideEffectReceipt], turn_id: str | None
+) -> bool:
+    github_scopes = _matching_claim_scopes(
+        final_response,
+        ("created", "opened", "submitted", "merged"),
+        context_terms=("github", "issue", "pull request", "pr"),
+    )
+    if not github_scopes:
+        return False
+    github_receipts = [r for r in receipts if r.domain == "github"]
+    for scope in github_scopes:
+        repo, target, revision = _extract_claimed_github_refs(scope)
+        if github_receipts:
+            if not any(
+                _receipt_matches_claim(
+                    rec, required_kind="mutation", repo=repo, target=target, revision=revision, turn_id=turn_id
+                )
+                for rec in github_receipts
+            ):
+                return True
+        elif "github" not in evidence:
+            return True
+    return False
+
+
+def _missing_github_readback_evidence(
+    cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None
+) -> bool:
+    github_receipts = [r for r in receipts if r.domain == "github"]
+    for readback_match in _GITHUB_READBACK_VERIFY_RE.finditer(cleaned_response):
+        sentence_start = max(
+            cleaned_response.rfind("\n", 0, readback_match.start()),
+            cleaned_response.rfind(".", 0, readback_match.start()),
+        ) + 1
+        sentence_end = cleaned_response.find("\n", readback_match.end())
+        scope = cleaned_response[sentence_start : (len(cleaned_response) if sentence_end == -1 else sentence_end)].lower()
+        if _HISTORICAL_CLAIM_RE.search(scope):
+            continue
+        repo, target, revision = _extract_claimed_github_refs(scope)
+        if not (repo or target or revision):
+            continue
+        if not any(
+            _receipt_matches_claim(
+                rec, required_kind=None, repo=repo, target=target, revision=revision, turn_id=turn_id
+            )
+            for rec in github_receipts
+        ):
+            return True
+    return False
+
+
+def _missing_independent_review_evidence(
+    cleaned_response: str, receipts: Sequence[SideEffectReceipt]
+) -> bool:
+    has_claim = any(
+        not _NEGATION_BEFORE_REVIEW_RE.search(cleaned_response[max(0, m.start() - 40) : m.start()])
+        for m in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response)
+    )
+    if not has_claim:
+        return False
+    all_checks = [c for rec in receipts if rec.outcome == "succeeded" for c in rec.review_checks]
+    return summarize_review_checks(all_checks) != ReviewStatus.INDEPENDENT_APPROVED
 
 
 def evaluate_side_effect_evidence(
-    messages: list[dict[str, Any]], final_response: str
+    messages: list[dict[str, Any]], final_response: str, *, turn_id: str | None = None
 ) -> EvidenceDecision:
-    evidence = _evidence_from_messages(messages)
+    evidence, receipts = _collect_turn_evidence(messages, turn_id=turn_id)
     missing: list[str] = []
 
     if _has_affirmative_side_effect_claim(
         final_response, ("sent",), required_terms=("message",)
     ) and "send_message" not in evidence:
         missing.append("send_message")
-    if _has_affirmative_side_effect_claim(
-        final_response,
-        ("created", "opened", "submitted"),
-        context_terms=("github", "issue", "pull request", "pr"),
-    ) and "github" not in evidence:
+
+    cleaned_response = _strip_non_claim_spans(str(final_response or ""))
+    if _missing_github_mutation_evidence(final_response, evidence, receipts, turn_id) or (
+        _missing_github_readback_evidence(cleaned_response, receipts, turn_id)
+    ):
         missing.append("github")
+
+    if _missing_independent_review_evidence(cleaned_response, receipts):
+        missing.append("independent_review")
+
     if _has_affirmative_side_effect_claim(
         final_response,
         ("created", "paused", "resumed", "ran", "scheduled"),
@@ -385,12 +1076,46 @@ def evaluate_side_effect_evidence(
     return EvidenceDecision(bool(missing), list(dict.fromkeys(missing)))
 
 
+def deduplicate_response_warnings(text: str) -> str:
+    """Remove duplicate identical warning paragraphs within a single response.
+
+    Preserves all distinct warnings and all non-warning body paragraphs.
+    Stateless per response, so future turns are never suppressed.
+    """
+    if not text or not isinstance(text, str):
+        return text
+    paragraphs = re.split(r"\n{2,}", text.rstrip())
+    seen_warnings: set[str] = set()
+    kept: list[str] = []
+    for para in paragraphs:
+        stripped = para.strip()
+        if stripped.startswith(_WARNING_PREFIXES):
+            if stripped in seen_warnings:
+                continue
+            seen_warnings.add(stripped)
+        kept.append(para)
+    return "\n\n".join(kept)
+
+
+def append_warning_once(text: str, warning: str) -> str:
+    """Append ``warning`` to ``text`` only if an identical warning block is not already present."""
+    if not warning:
+        return deduplicate_response_warnings(text)
+    deduped = deduplicate_response_warnings(text)
+    normalized_warning = warning.strip()
+    existing = {p.strip() for p in re.split(r"\n{2,}", deduped) if p.strip()}
+    if normalized_warning in existing:
+        return deduped
+    base = deduped.rstrip()
+    return f"{base}\n\n{normalized_warning}" if base else normalized_warning
+
+
 def build_side_effect_evidence_footer(
-    messages: list[dict[str, Any]], final_response: str
+    messages: list[dict[str, Any]], final_response: str, *, turn_id: str | None = None
 ) -> str:
     """Return a delivery-only warning for unsupported current-turn claims."""
 
-    decision = evaluate_side_effect_evidence(messages, final_response)
+    decision = evaluate_side_effect_evidence(messages, final_response, turn_id=turn_id)
     if not decision.requires_evidence:
         return ""
     missing = ", ".join(decision.missing_evidence_for)
