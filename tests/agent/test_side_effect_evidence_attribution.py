@@ -752,3 +752,18 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert "independent review passed" not in wrong_rev.lower()
+
+    # 9. In-word dots (v1.2) do not split sentence, and paired (target, rev) prevents cross-claim leakage
+    dot_rev = evaluate_side_effect_evidence(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 (v1.2) at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert dot_rev.requires_evidence and "independent_review" in dot_rev.missing_evidence_for
+
+    paired_footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 at head deadbeef. Independent review passed for PR #5 at head 0c7459cc06.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in paired_footer.lower()

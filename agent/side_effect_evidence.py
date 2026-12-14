@@ -1094,15 +1094,12 @@ def _missing_github_mutation_evidence(
 
 
 def _sentence_slice(text: str, start_pos: int, end_pos: int) -> str:
-    """Return the single sentence containing ``[start_pos, end_pos)``."""
-    s_start = max(
-        text.rfind("\n", 0, start_pos),
-        text.rfind(".", 0, start_pos),
-        text.rfind("!", 0, start_pos),
-        text.rfind("?", 0, start_pos),
-    ) + 1
-    tail_candidates = [pos for sep in ("\n", ".", "!", "?") if (pos := text.find(sep, end_pos)) != -1]
-    s_end = min(tail_candidates) if tail_candidates else len(text)
+    """Return the single sentence containing ``[start_pos, end_pos)`` (ignoring in-word dots like ``v1.2``)."""
+    s_start = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(text, 0, start_pos):
+        s_start = m.end()
+    next_sep = _SENTENCE_SPLIT_RE.search(text, end_pos)
+    s_end = next_sep.start() if next_sep is not None else len(text)
     return text[s_start:s_end].lower()
 
 
@@ -1364,10 +1361,8 @@ def _scope_receipts_for_footer(
     missing: Sequence[str],
     turn_id: str | None,
 ) -> list[SideEffectReceipt]:
-    """Select only receipts matching the failing claim(s) so unrelated PRs/revs never contradict the warning."""
-    failing_targets: set[str] = set()
-    failing_repos: set[str] = set()
-    failing_revs: set[str] = set()
+    """Select only receipts matching a failing claim's paired (repo, target, revision)."""
+    failing_claims: list[tuple[str | None, str | None, str | None]] = []
     if "independent_review" in missing:
         for m in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response):
             prefix = cleaned_response[max(0, m.start() - 40) : m.start()]
@@ -1376,29 +1371,19 @@ def _scope_receipts_for_footer(
             repo, targets, rev = _extract_claimed_github_refs(
                 _sentence_slice(cleaned_response, m.start(), m.end())
             )
-            if repo:
-                failing_repos.add(repo)
-            failing_targets.update(targets)
-            if rev:
-                failing_revs.add(rev)
-    if not failing_targets and not failing_repos and not failing_revs:
+            for target in targets or (None,):
+                failing_claims.append((repo, target, rev))
+    if not failing_claims:
         repo, targets, rev = _extract_claimed_github_refs(cleaned_response.lower())
-        if repo:
-            failing_repos.add(repo)
-        failing_targets.update(targets)
-        if rev:
-            failing_revs.add(rev)
+        for target in targets or (None,):
+            failing_claims.append((repo, target, rev))
     return [
         r
         for r in github_receipts
-        if (turn_id is None or r.turn_id == turn_id)
-        and (not failing_repos or r.repo in failing_repos)
-        and (not failing_targets or r.target in failing_targets)
-        and (
-            not failing_revs
-            or (
-                r.revision is not None
-                and any(r.revision.startswith(rev) or rev.startswith(r.revision) for rev in failing_revs)
+        if any(
+            _receipt_matches_claim(
+                r, required_kind=None, repo=repo, target=target, revision=rev, turn_id=turn_id
             )
+            for repo, target, rev in failing_claims
         )
     ]
