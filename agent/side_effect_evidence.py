@@ -1136,6 +1136,33 @@ def _missing_github_readback_evidence(
     return False
 
 
+def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | None, str | None]]:
+    """Return paired ``(repo, target, revision)`` tuples bound per target within one sentence."""
+    repo, targets, single_rev = _extract_claimed_github_refs(scope)
+    if not targets:
+        return [(repo, None, single_rev)]
+    all_revs = list(_REV_CLAIM_RE.finditer(scope))
+    if len(targets) == 1 or len(all_revs) <= 1:
+        return [(repo, target, single_rev) for target in targets]
+    # Multiple targets AND multiple revisions in one sentence: bind each revision to its owning target slice.
+    target_spans: list[tuple[int, str]] = []
+    for pr_m in _PR_CLAIM_RE.finditer(scope):
+        target_spans.append((pr_m.start(), f"pr#{pr_m.group(1)}"))
+    for issue_m in _ISSUE_CLAIM_RE.finditer(scope):
+        target_spans.append((issue_m.start(), f"issue#{issue_m.group(1)}"))
+    for bm in _BRANCH_CLAIM_RE.finditer(scope):
+        branch_name = bm.group(1).rstrip(".,;:!?").lower()
+        if branch_name and branch_name not in {"to", "on", "in", "from", "into"}:
+            target_spans.append((bm.start(), f"branch:{branch_name}"))
+    target_spans.sort(key=lambda item: item[0])
+    pairs: list[tuple[str | None, str | None, str | None]] = []
+    for idx, (pos, target) in enumerate(target_spans):
+        end = target_spans[idx + 1][0] if idx + 1 < len(target_spans) else len(scope)
+        local_rev_m = _REV_CLAIM_RE.search(scope[pos:end])
+        pairs.append((repo, target, local_rev_m.group(1).lower() if local_rev_m else None))
+    return pairs or [(repo, target, single_rev) for target in targets]
+
+
 def _missing_independent_review_evidence(
     cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None = None
 ) -> bool:
@@ -1144,8 +1171,7 @@ def _missing_independent_review_evidence(
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
             continue
         scope = _sentence_slice(cleaned_response, match.start(), match.end())
-        repo, targets, revision = _extract_claimed_github_refs(scope)
-        for target in targets or (None,):
+        for repo, target, revision in _extract_claimed_github_pairs(scope):
             matching_checks = [
                 c
                 for rec in receipts
@@ -1361,22 +1387,27 @@ def _scope_receipts_for_footer(
     missing: Sequence[str],
     turn_id: str | None,
 ) -> list[SideEffectReceipt]:
-    """Select only receipts matching a failing claim's paired (repo, target, revision)."""
+    """Select only receipts matching UNSATISFIED failing claim(s)' paired (repo, target, revision)."""
     failing_claims: list[tuple[str | None, str | None, str | None]] = []
     if "independent_review" in missing:
         for m in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response):
             prefix = cleaned_response[max(0, m.start() - 40) : m.start()]
             if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
                 continue
-            repo, targets, rev = _extract_claimed_github_refs(
-                _sentence_slice(cleaned_response, m.start(), m.end())
-            )
-            for target in targets or (None,):
-                failing_claims.append((repo, target, rev))
+            scope = _sentence_slice(cleaned_response, m.start(), m.end())
+            for repo, target, rev in _extract_claimed_github_pairs(scope):
+                matching_checks = [
+                    c
+                    for r in github_receipts
+                    if _receipt_matches_claim(
+                        r, required_kind=None, repo=repo, target=target, revision=rev, turn_id=turn_id
+                    )
+                    for c in r.review_checks
+                ]
+                if summarize_review_checks(matching_checks) != ReviewStatus.INDEPENDENT_APPROVED:
+                    failing_claims.append((repo, target, rev))
     if not failing_claims:
-        repo, targets, rev = _extract_claimed_github_refs(cleaned_response.lower())
-        for target in targets or (None,):
-            failing_claims.append((repo, target, rev))
+        failing_claims = _extract_claimed_github_pairs(cleaned_response.lower())
     return [
         r
         for r in github_receipts

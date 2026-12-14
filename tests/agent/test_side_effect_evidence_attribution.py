@@ -767,3 +767,18 @@ def test_third_review_edge_cases_all_fail_closed():
         turn_id="turn-1",
     )
     assert "independent review passed" not in paired_footer.lower()
+
+    # 10. Single sentence with multiple PRs & revisions + satisfied PR #4 alongside unsatisfied PR #5
+    multi_rev_footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #5 at head 0c7459cc06 and PR #4 at head deadbeef.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in multi_rev_footer.lower()
+
+    mixed_satisfied_footer = build_side_effect_evidence_footer(
+        [{"role": "user", "content": "check"}, pr4_approved],
+        "Independent review passed for PR #4 at head 0c7459cc06. Independent review passed for PR #5.",
+        turn_id="turn-1",
+    )
+    assert "independent review passed" not in mixed_satisfied_footer.lower()
