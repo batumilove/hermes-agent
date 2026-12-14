@@ -300,3 +300,26 @@ def test_read_only_cron_predicate_boundaries():
     assert is_ro(["cron", "list"]) and is_ro(["cron", "runs", "x"]) and is_ro(["cron", "incidents", "--state", "x"])
     assert not is_ro(["cron", "incidents", "ack", "x"]) and not is_ro(["cron", "run", "x"])
     assert not is_ro(["cron"]) and not is_ro(["gateway", "status"]) and not is_ro([])
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("module", ["gateway.systemd_stop_mark", "gateway.cgroup_cleanup"])
+def test_stop_hook_defers_completion_to_next_launch(launch, module):
+    root, _home, facts, pending, selected, promoted, calls = launch
+    records = {path: path.read_bytes() for path in (facts, pending)}
+    assert venv_sync.prepare_launch(root, ["--run-module", module]) is None
+    assert calls == [] and selected_venv(root) == selected
+    assert {path: path.read_bytes() for path in records} == records
+
+    assert venv_sync.prepare_launch(root, ["gateway", "run"]) == Path(sys.executable)
+    assert len(calls) == 1 and not pending.exists()
+    assert selected_venv(root) == promoted
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("module", ["gateway.systemd_stop_mark", "gateway.cgroup_cleanup"])
+def test_stop_hook_with_extra_arguments_still_completes_update(launch, module):
+    root, _home, _facts, pending, _selected, promoted, calls = launch
+    assert venv_sync.prepare_launch(root, ["--run-module", module, "extra"]) == Path(sys.executable)
+    assert len(calls) == 1 and not pending.exists()
+    assert selected_venv(root) == promoted
