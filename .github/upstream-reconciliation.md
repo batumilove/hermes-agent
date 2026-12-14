@@ -104,7 +104,7 @@ pull requests use the target branch as their baseline.
 - Feishu uses the official 2.0.1 plugin at `a2cd37a61a88`. The fork retains
   its webhook protections as a separately verified installation patch. The
   plugin source and the fork patch have distinct provenance.
-- The official Langfuse catalog plugin is 2.1.0 at `e4bebe24b33a`. Its
+- The official Langfuse catalog plugin is 2.1.1 at `a42a3b2208a9`. Its
   refreshed fixture records the exact source bytes and pins SDK 4.15.2. Packaged
   plugin admission retains the live branch’s installed provenance module and
   its regression test in an isolated PM workspace.
