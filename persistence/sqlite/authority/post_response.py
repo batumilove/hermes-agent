@@ -134,6 +134,7 @@ class SessionPostResponseMixin:
         actions: list[dict[str, Any]],
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
+        routing_metadata: Optional[dict[str, Any]] = None,
     ) -> FinalDeliveryBarrier:
         """Atomically persist a final-delivery receipt and ordered actions.
 
@@ -179,7 +180,7 @@ class SessionPostResponseMixin:
             # identity hit. Returning success for a changed final response
             # would falsely tell the caller that its barrier is durable.
             existing = conn.execute(
-                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile
+                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile, routing_metadata
                    FROM delivery_obligations WHERE obligation_id=?""",
                 (obligation_id,),
             ).fetchone()
@@ -192,7 +193,7 @@ class SessionPostResponseMixin:
                 adapter_profile,
             )
             if existing is not None:
-                if tuple(existing) != expected_obligation:
+                if tuple(existing)[:-1] != expected_obligation or json.loads(existing[-1] or "{}") != (routing_metadata or {}):
                     raise ValueError(
                         "existing delivery obligation does not match retry"
                     )
@@ -243,8 +244,8 @@ class SessionPostResponseMixin:
                 """INSERT INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)""",
+                    owner_pid, owner_started_at, adapter_profile, routing_metadata)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)""",
                 (
                     obligation_id,
                     session_identifier,
@@ -257,6 +258,7 @@ class SessionPostResponseMixin:
                     owner_pid,
                     owner_started_at,
                     adapter_profile,
+                    json.dumps(routing_metadata, sort_keys=True) if routing_metadata else None,
                 ),
             )
             for ordinal, action_key, action_kind, payload_json in action_rows:
