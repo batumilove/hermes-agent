@@ -48,6 +48,34 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
 3. Verify no protected instruction files (`gateway/AGENTS.md`, `tests/AGENTS.md`) were modified.
 4. Obtain independent review (not a rate-limited green check) and explicit approval before push, merge, install, or gateway restart.
 
+### Live acceptance after an authorized rollout
+
+Record the installed revision and gateway start time. Confirm the receiving profile
+and private topic before testing. Keep message text, account identifiers and raw
+logs private.
+
+1. Ask for the current state and head SHA of a known PR. Compare a successful
+   `gh pr view NUMBER --repo OWNER/REPO --json number,url,state,headRefOid,mergedAt`
+   result with the saved answer and the outgoing Telegram sent record for that
+   turn. Expect matching state and head with no missing-evidence warning.
+   A read establishes current state only. A claim that this turn merged the PR
+   requires its own successful mutation receipt.
+2. Follow the [private-topic card check](../skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md#telegram-approval-buttons-missing-in-a-private-topic).
+   Match the diagnostic start, callback and finish by request ID. Record the
+   denial separately from the PR result. The inert card cannot establish that
+   a protected write timed out.
+3. Keep destructive and negative cases offline. Run the attribution and Telegram
+   rendering suites above plus `tests/gateway/test_telegram_approval_diagnostic.py`.
+   Check direct and nested receipts in list and tuple form, punctuation immediately
+   after a repository name, and wrong-revision rejection. A mixed response must
+   retain the failed-file notice and exactly one copy of each distinct warning.
+   A later response may warn again. Verify timeout wording with synthetic targets
+   without retrying any protected write.
+
+Report publication, merge, installation and each live result separately. Record
+the reviewed revision and verdict. Skipped and rate-limited reviews provide no
+independent verdict even when their checks are green.
+
 ## 4. Rollback Checks
 
 - All changes are isolated to pure Python modules and tests with **zero SQLite schema migrations**, **zero config.yaml schema changes**, and **zero dependency/lockfile changes**.
