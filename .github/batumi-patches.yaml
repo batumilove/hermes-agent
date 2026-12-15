@@ -73,6 +73,7 @@ patches:
   kind: operations
   rationale: Distinguish exact cache hits from fallback hits using the restore-key marker
     before the colon. A primary key can contain the same text without being a fallback.
+    Show small cache sizes and signed changes in KiB so nonzero values stay visible.
   paths:
   - scripts/ci/cache_report.py
   - tests/ci/test_cache_report.py
@@ -80,7 +81,8 @@ patches:
   - scripts/run_tests.sh tests/ci/test_cache_report.py
   - python3 scripts/check_fork_delta.py
   retirement: Remove when upstream distinguishes the log marker from key text and covers
-    exact and fallback hits with and without a declared input key.
+    exact and fallback hits with and without a declared input key. Require equivalent
+    coverage for small sizes and signed changes at the byte, KiB and MiB boundaries.
 - id: ci-timing-baseline-provenance
   kind: operations
   rationale: Preserve and HTML-escape the timing baseline's actual source branch instead of labeling

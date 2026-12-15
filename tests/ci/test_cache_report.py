@@ -1,5 +1,5 @@
 """Protect archive accounting, not report wording or markup."""
-from scripts.ci.cache_report import parse_cache_log
+from scripts.ci.cache_report import _bytes, parse_cache_log
 
 
 def test_cache_accounting() -> None:
@@ -66,3 +66,16 @@ Cache restored from key: linux-restore-key
         ("fallback", "linux-primary", "linux-restore-key"),
         ("fallback", None, "linux-restore-key"),
     ]
+
+
+def test_bytes_kib_range() -> None:
+    assert _bytes(1024) == "1.00 KiB"
+    assert _bytes(-1024, signed=True) == "-1.00 KiB"
+    assert _bytes(1536, signed=True) == "+1.50 KiB"
+    assert _bytes(-512 * 1024) == "-512.00 KiB"
+    assert _bytes(1024 * 1024 - 1) == "1024.00 KiB"
+    assert _bytes(1024 * 1024) == "1.00 MiB"
+    assert _bytes(-1024 * 1024, signed=True) == "-1.00 MiB"
+    assert _bytes(1023) == "1,023 B"
+    assert _bytes(-1023, signed=True) == "-1,023 B"
+    assert _bytes(None) == "unknown"

@@ -240,8 +240,10 @@ def _bytes(value: int | None, *, signed: bool = False) -> str:
     exact = f"{value:+,}" if signed else f"{value:,}"
     if abs(value) < 1024:
         return f"{exact} B"
-    mib = f"{value / (1024 * 1024):+.2f}" if signed else f"{value / (1024 * 1024):.2f}"
-    return f"{mib} MiB"
+    fmt = "+.2f" if signed else ".2f"
+    if abs(value) < 1024 * 1024:
+        return f"{value / 1024:{fmt}} KiB"
+    return f"{value / (1024 * 1024):{fmt}} MiB"
 
 
 def _archive_size(entry: dict | None) -> int | None:
