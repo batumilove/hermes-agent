@@ -173,3 +173,41 @@ def test_regressions_table_skips_steps_with_missing_durations():
     assert '<span class="tag fast">-8.0s</span>' in html
     # The one-second threshold still filters sub-second noise.
     assert "noise" not in html
+
+
+def test_step_details_summary_dash_when_duration_missing():
+    """An unmeasured current job (absent or None duration_s) shows an em dash,
+    not 0.0s or a delta against a measured 10 s baseline; a real measured 0.0s
+    stays comparable. Per-step rows are kept in every case."""
+    def with_step(job: dict, step_dur: float) -> dict:
+        return {**job, "steps": [{
+            "name": "run", "number": 1, "status": "completed", "conclusion": "success",
+            "started_at": _ts(0), "completed_at": _ts(step_dur), "duration_s": step_dur,
+        }]}
+
+    baseline = _timings([with_step(_job("tests", 10.0), 4.0)])
+
+    # (label, has_key, value): key removed entirely, key present but None, real 0.0.
+    for label, has_key, value in [("absent", False, None), ("none", True, None), ("zero", True, 0.0)]:
+        cur_job = with_step(_job("tests", 10.0), 5.0)
+        if has_key:
+            cur_job["duration_s"] = value
+        else:
+            del cur_job["duration_s"]
+
+        html = _mod._step_details(_timings([cur_job]), baseline)
+        summary = html.split("<summary>", 1)[1].split("</summary>", 1)[0]
+
+        if value is None:
+            assert "—" in summary, label
+            assert "0.0s" not in summary, label
+            assert "-10.0s" not in summary, label
+            assert "-100.0%" not in summary, label
+        else:
+            assert "0.0s" in summary, label
+            assert "-10.0s (-100.0%)" in summary, label
+        # Per-step table is unaffected by the job-level duration.
+        assert "<td>run</td>" in html, label
+        assert '<td class="num">5.0s</td>' in html, label
+        assert '<td class="num">4.0s</td>' in html, label
+        assert "+1.0s (+25.0%)" in html, label

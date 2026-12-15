@@ -918,7 +918,9 @@ def _step_details(timings: dict, baseline: dict | None) -> str:
         bl = bl_map.get(j["name"], {})
         bl_steps = {s["name"]: s for s in bl.get("steps", [])}
 
-        dur = j.get("duration_s") or 0
+        # None must stay None: an unmeasured job shows "—" and gets no delta
+        # against a measured baseline; a real measured 0.0s stays comparable.
+        dur = j.get("duration_s")
         queue = j.get("queue_s")
         bl_dur = bl.get("duration_s") if bl and not is_skipped(bl) else None
         delta_text, delta_cls = fmt_delta(dur, bl_dur)
@@ -926,7 +928,7 @@ def _step_details(timings: dict, baseline: dict | None) -> str:
         summary_text = f'{escape(j["name"])} — {fmt_dur(dur)}'
         if queue is not None and queue >= 1.0:
             summary_text += f' <span class="neutral">(queued {fmt_dur(queue)})</span>'
-        if bl_dur is not None:
+        if dur is not None and bl_dur is not None:
             summary_text += f' <span class="{delta_cls}">({delta_text})</span>'
 
         step_rows = []
