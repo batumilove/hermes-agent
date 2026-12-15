@@ -61,6 +61,22 @@ Common gateway problems:
 - **Gateway dies on WSL2 close**: WSL2 requires `systemd=true` in `/etc/wsl.conf` for systemd services to work. Without it, gateway falls back to `nohup` (dies when session closes).
 - **Gateway crash loop**: Reset the failed state: `systemctl --user reset-failed hermes-gateway`
 
+### Telegram approval buttons missing in a private topic
+
+1. Confirm the receiving bot, profile, topic and approximate time. Look for inline buttons under the message. A working clarification prompt or a test in another topic leaves this approval path unverified.
+2. For an authorized live check, wait for the turn and any pending approval to finish. Have the owner send `/approvals test-card` once as a new message in that private topic. Never retry the protected action to reproduce a display issue.
+3. Expect one **Telegram approval display test** card with **Once** and **Deny** and no copy in the main chat. If anything differs, stop without tapping or resending. Otherwise have the owner tap **Deny** once and confirm that the decision replaces the buttons.
+4. When log access is authorized, filter on the gateway host by time and `request_id`. Share only sanitized results. Keep message bodies, command text, account IDs and raw log lines private.
+
+| Evidence | What it establishes |
+| --- | --- |
+| Usage reply after `/approvals test` | The gateway parsed a mode command. Leave the mode unchanged. Confirm no card is pending before using `/approvals test-card`. The local CLI policy test sends no card. |
+| No diagnostic start found | Intake is unconfirmed. Check whether the owner sent the message and whether the running gateway supports the test. |
+| `Telegram approval acknowledged` | Compare `requested_thread` and `returned_thread` with the intended topic. Check `requested_anchor` against `returned_anchor` when replies are enabled. Inspect `placement` and `keyboard` separately. A missing field leaves that detail unknown. Even a match cannot establish that the owner saw the card. |
+| `Telegram approval send failed` | If `ambiguous=True`, the card may have arrived. Avoid duplicate sends. If placement failed, check for a notice in the intended topic. |
+| `Telegram approval callback received` | A tap reached the gateway. Check for `resolved=1` on the same request and message, then `resolved=True denied=True` on the diagnostic finish record. |
+| Timeout or missing callback | No confirmed decision. A timeout leaves the operation blocked. Verify visible button removal separately with the owner. |
+
 ### Platform-specific issues
 - **Discord bot silent**: Must enable **Message Content Intent** in Bot → Privileged Gateway Intents.
 - **Slack bot only works in DMs**: Must subscribe to `message.channels` event. Without it, the bot ignores public channels.

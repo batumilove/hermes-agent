@@ -12,7 +12,9 @@ whole-file overwrite of content this task never saw or that changed since.
 
 import fnmatch
 import os
+import time
 import unicodedata
+from datetime import UTC, datetime
 from pathlib import Path
 
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
@@ -278,9 +280,22 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     allowlists): this gate is one-operation approval EVERY time, no persisted
     scope, fail-closed without a human channel.
     """
-    targets = ", ".join(dict.fromkeys(reasons))
+    unique_targets = list(dict.fromkeys(reasons))
+    targets = ", ".join(unique_targets)
+    timeout_s: int | None = None
+    deadline_utc = ""
+    deadline_note = ""
+    try:
+        from approval.context import _get_approval_timeout, format_approval_window  # health: allow PLC0415 -- optional approval subsystem
+
+        timeout_s = int(_get_approval_timeout())
+        deadline_utc = datetime.fromtimestamp(time.time() + timeout_s, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        deadline_note = f" Deadline: {deadline_utc} (within {format_approval_window(timeout_s)})."
+    except (ImportError, TypeError, ValueError, OSError):
+        deadline_note = ""
     description = (
-        f"Write to protected agent-instruction file(s): {targets}. "
+        f"Action: Write to protected agent-instruction file(s). "
+        f"Target: {targets}.{deadline_note} "
         "These files steer future agent behavior; approval is always "
         "required (not bypassed by auto-approve).")
     display = f"<write to {targets}>"
@@ -309,11 +324,17 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     if notify_cb is not None:
         approval_data = {
             "command": display,
+            "action": "write_protected_file",
+            "targets": unique_targets,
             "pattern_key": "protected_instruction_file",
             "pattern_keys": ["protected_instruction_file"],
             "description": description,
             "allow_permanent": False,
             "allow_session": False}
+        if timeout_s is not None:
+            approval_data["timeout_s"] = timeout_s
+        if deadline_utc:
+            approval_data["deadline_utc"] = deadline_utc
         decision = _await_gateway_decision(session_key, notify_cb, approval_data, surface="gateway")
         if decision.get("notify_failed"):
             return blocked.format(why="requires approval but the approval request could not be delivered.")
@@ -360,8 +381,18 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
     enabled, extra = _protected_instruction_config()
     if not enabled:
         return None
-    reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra)
-                           for p in paths) if r]
+    reasons: list[str] = []
+    for path in paths:
+        reason = _protected_instruction_reason(path, task_id, enabled=enabled, extra_patterns=extra)
+        if not reason:
+            continue
+        display = os.path.normpath(path).replace("\\", "/")
+        # Preserve directory identity (e.g. gateway/AGENTS.md vs tests/AGENTS.md) rather than
+        # collapsing distinct protected files into a single bare basename.
+        if os.path.basename(display) != reason and reason not in display:
+            reasons.append(f"{display} ({reason})")
+        else:
+            reasons.append(display)
     if not reasons:
         return None
     return _request_protected_instruction_approval(reasons, task_id)

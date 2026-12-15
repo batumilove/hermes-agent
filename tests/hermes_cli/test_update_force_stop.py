@@ -65,12 +65,25 @@ def test_force_stop_names_what_it_interrupted(monkeypatch, tmp_path, capsys, no_
             proc.kill()
 
 
+@pytest.mark.parametrize(("kind", "expected"), [("systemd", 90), ("launchd", 12), (None, 12)])
+def test_force_stop_allows_systemd_time_for_sigterm_teardown(monkeypatch, tmp_path, no_record, kind, expected):
+    waits = []
+    entry = {"pid": 2 ** 22 + 7, "home": str(tmp_path), "kind": kind, "ct": None}
+    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
+    monkeypatch.setattr(force_stop, "_ask_force_stop", lambda entry: True)
+    monkeypatch.setattr(posix_pause, "_stop_at_once", lambda entry: None)
+    monkeypatch.setattr(posix_pause, "_wait_gone", lambda pids, timeout, born: waits.append(timeout))
+    monkeypatch.setattr(force_stop, "_kill", lambda entry: pytest.fail("normal teardown was interrupted"))
+    force_stop.force_stop_gateways({}, [entry])
+    assert waits == [expected]
+
+
 def test_force_kills_the_unit_when_its_stop_job_outlives_the_gateway(monkeypatch, tmp_path, no_record):
     """The gateway exits but its unit's stop job hangs on another process: the force deadline
     still kills the unit and waits for the job, instead of reporting failure (and rolling back)."""
     import threading
     released, kills = threading.Event(), []
-    monkeypatch.setattr(force_stop, "FORCE_KILL_AFTER_S", 0.5)
+    monkeypatch.setattr(force_stop, "_SYSTEMD_KILL_AFTER_S", 0.5)
     monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
     monkeypatch.setattr(posix_pause, "_stop_at_once", lambda entry: released.wait(10))
     monkeypatch.setattr(force_stop, "_kill", lambda entry: (kills.append(entry["unit"]), released.set()))
@@ -136,7 +149,7 @@ def test_an_unsettled_force_stop_aborts_before_the_checkout_moves(monkeypatch, t
                         lambda token: pytest.fail("a start was queued behind a stop still running"))
     monkeypatch.setattr(force_stop, "_kill", lambda entry: None)
     monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
-    monkeypatch.setattr(force_stop, "FORCE_KILL_AFTER_S", 0.2)
+    monkeypatch.setattr(force_stop, "_SYSTEMD_KILL_AFTER_S", 0.2)
     monkeypatch.setattr(force_stop, "_STOP_JOB_SETTLE_S", 0.2)
     token = {**posix_pause._empty_token(), "force": True}
     monkeypatch.setattr(posix_pause, "_RUN", token)
@@ -218,3 +231,19 @@ def test_recovery_never_starts_a_unit_whose_force_stop_is_still_running(monkeypa
     [claim] = pause_record._claims(pause_record.record_path())
     owed = pause_record.read(claim)["token"]
     assert [u["unit"] for u in owed["posix_units"]] == ["hermes-gateway.service"], "the unit's restart was dropped"
+
+
+def test_systemd_force_stop_allows_gateway_teardown(monkeypatch, tmp_path, no_record):
+    """An 82-second shutdown fits the service's 90-second stop window."""
+    unit = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway.service",
+            "pid": 2 ** 22 + 13, "home": str(tmp_path), "ct": None}
+    monkeypatch.setattr(posix_pause, "_stop_at_once", lambda entry: None)
+    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
+    monkeypatch.setattr(force_stop, "_kill", lambda entry: pytest.fail("premature kill"))
+
+    def wait(pids, timeout, born):
+        assert timeout == 90.0
+        return pids if timeout < 82 else []
+
+    monkeypatch.setattr(posix_pause, "_wait_gone", wait)
+    force_stop.force_stop_gateways({"force": True}, [unit])

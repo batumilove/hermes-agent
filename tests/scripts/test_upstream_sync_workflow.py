@@ -193,35 +193,106 @@ def test_next_batch_accepts_linear_landing_and_later_fork_commit(world, mode):
     _git(world.origin, "merge-base", "--is-ancestor", target, proof["source_head"])
 
 
-@pytest.mark.parametrize("forgery", ["source-tree", "import-tree", "extra-field"])
-def test_forged_projected_tree_proof_cannot_authorize_a_batch(world, forgery):
+def _forge_source_tree(world: World, proof: dict, previous_base: str) -> dict:
+    payload = world.fork / "unreviewed.txt"
+    payload.write_text("unreviewed source bytes\n", encoding="utf-8")
+    _git(world.fork, "add", ".")
+    wrong_tree = _git(world.fork, "write-tree")
+    proof["source_head"] = _git(world.fork, "commit-tree", wrong_tree,
+                                "-p", proof["source_head"], "-m", "wrong source tree")
+    _git(world.fork, "read-tree", "HEAD")
+    payload.unlink()
+    return proof
+
+
+def _forge_import_tree(world: World, proof: dict, previous_base: str) -> dict:
+    proof["import_tree"] = _git(world.fork, "rev-parse", "HEAD^{tree}")
+    return proof
+
+
+def _forge_extra_field(world: World, proof: dict, previous_base: str) -> dict:
+    proof["ignored_paths"] = ["fork.txt"]
+    return proof
+
+
+def _forge_base_mismatch(world: World, proof: dict, previous_base: str) -> dict:
+    proof["upstream_base"] = previous_base
+    return proof
+
+
+def _forge_fetch_depth(world: World, proof: dict, previous_base: str) -> dict:
+    proof["fetch_depth"] = 0
+    return proof
+
+
+def _forge_source_without_ancestry(world: World, proof: dict, previous_base: str) -> dict:
+    proof["source_head"] = _git(world.fork, "commit-tree", proof["import_tree"], "-m", "orphan source")
+    return proof
+
+
+FORGERY_GATES = {
+    "source-tree": ("Recorded source tree differs from import_tree", _forge_source_tree),
+    "import-tree": ("Recorded source tree differs from import_tree", _forge_import_tree),
+    "extra-field": ("Invalid v2 upstream import provenance", _forge_extra_field),
+    "base-mismatch": ("Invalid v2 upstream import provenance", _forge_base_mismatch),
+    "fetch-depth": ("Invalid v2 upstream import provenance", _forge_fetch_depth),
+    "source-without-ancestry": ("Recorded source omits the accepted upstream base",
+                                _forge_source_without_ancestry),
+}
+
+
+def _land_then_forge(world: World) -> tuple[str, dict]:
+    previous_base = (world.fork / BASE).read_text(encoding="utf-8-sig").strip()
     world.advance_upstream("v2\n")
     assert world.run().returncode == 0
     _land_review(world, "squash")
-    proof_path = world.fork / PROOF
-    proof = json.loads(proof_path.read_bytes())
-    if forgery == "source-tree":
-        payload = world.fork / "unreviewed.txt"
-        payload.write_text("unreviewed source bytes\n", encoding="utf-8")
-        _git(world.fork, "add", ".")
-        wrong_tree = _git(world.fork, "write-tree")
-        proof["source_head"] = _git(world.fork, "commit-tree", wrong_tree,
-                                    "-p", proof["source_head"], "-m", "wrong source tree")
-        _git(world.fork, "read-tree", "HEAD")
-        payload.unlink()
-    elif forgery == "import-tree":
-        proof["import_tree"] = _git(world.fork, "rev-parse", "HEAD^{tree}")
-    elif forgery == "extra-field":
-        proof["ignored_paths"] = ["fork.txt"]
-    proof_path.write_text(json.dumps(proof), encoding="utf-8")
+    return previous_base, json.loads((world.fork / PROOF).read_bytes())
+
+
+def _publish_forgery_and_advance(world: World) -> subprocess.CompletedProcess[str]:
     _commit(world.fork, "forged proof")
     _git(world.fork, "push", "-q", "origin", "main")
     _git(world.fork, "remote", "remove", "upstream")
     world.advance_upstream("v3\n")
     refs = _git(world.origin, "for-each-ref", "--format=%(refname)")
     result = world.run()
-    assert result.returncode != 0
     assert _git(world.origin, "for-each-ref", "--format=%(refname)") == refs
+    return result
+
+
+@pytest.mark.parametrize("forgery", sorted(FORGERY_GATES))
+def test_forged_projected_tree_proof_cannot_authorize_a_batch(world, forgery):
+    gate, forge = FORGERY_GATES[forgery]
+    previous_base, proof = _land_then_forge(world)
+    (world.fork / PROOF).write_text(json.dumps(forge(world, proof, previous_base)), encoding="utf-8")
+    result = _publish_forgery_and_advance(world)
+    assert result.returncode != 0 and gate in result.stderr
+
+
+def test_missing_receipt_stops_before_any_publication(world):
+    _land_then_forge(world)
+    (world.fork / PROOF).unlink()
+    result = _publish_forgery_and_advance(world)
+    assert result.returncode != 0 and "Missing upstream import provenance" in result.stderr
+
+
+def test_upstream_history_rewrite_stops_before_any_publication(world):
+    _git(world.upstream, "checkout", "-q", "--orphan", "rewritten")
+    _commit(world.upstream, "rewritten official history")
+    _git(world.upstream, "branch", "-M", "rewritten", "main")
+    refs = _git(world.origin, "show-ref")
+    result = world.run()
+    assert result.returncode != 0 and "no longer descends" in result.stderr
+    assert _git(world.origin, "show-ref") == refs
+
+
+@pytest.mark.parametrize("recorded", ["", "HEAD", "0" * 39])
+def test_malformed_accepted_base_stops_before_any_publication(world, recorded):
+    (world.fork / BASE).write_text(recorded + "\n", encoding="utf-8")
+    _commit(world.fork, "malformed accepted base")
+    result = world.run()
+    assert result.returncode != 0 and "Invalid live or upstream base SHA" in result.stderr
+    assert _git(world.origin, "for-each-ref", "--format=%(refname)", "refs/heads/sync/") == ""
 
 
 def test_no_path_other_than_provenance_is_excluded_from_landing_proof(world):

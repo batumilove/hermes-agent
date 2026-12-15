@@ -70,7 +70,8 @@ from ._schema import _fts_table_probe, _init_schema, _is_fts_write_corruption_er
 
 # The fork's SessionDB extensions, composed into the holder below as they were composed into the old
 # SessionDB: write admission and phase attribution, the off-lock periodic checkpoint, the durable
-# post-response barrier and the retained routing projection.
+# post-response barrier (hosted by the coordination repository as well) and the retained routing
+# projection.
 from persistence.sqlite._state.admission import (
     _SESSION_DB_INSTANCE_IDS, _SessionDBAttributedLock, _session_db_register_live, _session_db_unregister_live,
 )
@@ -864,6 +865,16 @@ class StoreHolder(SessionWriteMixin, SessionCheckpointMixin, SessionPostResponse
             finally:
                 with suppress(sqlite3.Error):
                     conn.execute(f"PRAGMA busy_timeout={int(previous_ms)}")
+
+    def _post_response_write(self, fn, *, operation=None, items=None):
+        """The post-response verbs' write transaction: the holder's own, as ``_execute_write`` runs it."""
+        return self._execute_write(fn, operation=operation, items=items)
+
+    @contextmanager
+    def _post_response_read(self) -> Generator[sqlite3.Connection, None, None]:
+        """The post-response verbs' read connection: the holder's own, with its own lock wait."""
+        with self._read_ctx() as conn:
+            yield conn
 
     # ── One read generation ──
 

@@ -5,6 +5,84 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: startup-resume-and-systemd-teardown
+  kind: operations
+  rationale: Record a short session digest when a startup resume task is dispatched and give
+    systemd time to finish SIGTERM teardown before a forced update escalates.
+  paths:
+  - gateway/run_startup.py
+  - hermes_cli/update_cmd_force_stop.py
+  - tests/gateway/test_turn_origin.py
+  - tests/hermes_cli/test_update_force_stop.py
+  - apps/docs/content/en/getting-started/updating.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_turn_origin.py tests/hermes_cli/test_update_force_stop.py
+  retirement: Remove once upstream provides equivalent resume attribution and supervisor deadlines.
+- id: completion-retry-test-clock
+  kind: compatibility
+  rationale: Advance simulated retry time only after the retained delivery task settles.
+    Exercise a watcher tick that ends before delivery finishes, independently of orphan sweeps.
+  paths:
+  - tests/gateway/test_completion_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_completion_delivery.py
+  retirement: Remove when upstream synchronizes the retry tests with batch completion.
+- id: telegram-private-topic-approvals
+  kind: operations
+  rationale: Verify that Telegram approval cards reach the intended private topic,
+    retire expired cards, and allow an authorized owner to test placement with an inert card.
+  paths:
+  - apps/docs/content/en/reference/slash-commands.md
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/user-guide/security.md
+  - skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
+  - gateway/run_turn_runner.py
+  - gateway/run_turn_runner_approval_settle.py
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - locales/af.yaml
+  - locales/ar.yaml
+  - locales/de.yaml
+  - locales/en.yaml
+  - locales/es.yaml
+  - locales/fr.yaml
+  - locales/ga.yaml
+  - locales/hu.yaml
+  - locales/it.yaml
+  - locales/ja.yaml
+  - locales/ko.yaml
+  - locales/pt.yaml
+  - locales/ru.yaml
+  - locales/tr.yaml
+  - locales/uk.yaml
+  - locales/zh.yaml
+  - locales/zh-hant.yaml
+  - plugins/platforms/telegram/adapter.py
+  - plugins/platforms/telegram/adapter_thread_retry.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_i18n.py
+  - scripts/run_tests.sh tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py tests/gateway/test_telegram_approval_placement.py
+  retirement: Remove when upstream verifies private-topic delivery, retires expired approval cards
+    and provides an equivalent owner-only placement diagnostic.
+- id: goal-finalization-retry
+  kind: operations
+  rationale: Preserve synthetic goal continuations through transient delivery barriers without merging human messages into them.
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/platforms/base.py
+  - gateway/platforms/event.py
+  - tests/gateway/test_goal_continuation_drain.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
 - id: ci-runner-starvation-retry
   kind: operations
   rationale: Re-run a CI run whose only failures are infrastructure cancellations, either macOS-only jobs
@@ -111,17 +189,13 @@ patches:
     tests/hermes_cli/test_whatsapp_dashboard_repair.py tests/hermes_cli/test_whatsapp_setup_ordering.py
   retirement: Remove when upstream rejects unusable WhatsApp credential files with
     equivalent coverage of gateway startup, dashboard pairing, and CLI setup.
-- id: insights-private-stage-metadata
+- id: state-db-plugin-actions
   kind: extension
-  rationale: Preserve bounded read-only Insights metadata extraction and new-only private
-    summary staging without copying message or tool-call payloads or publishing live state.
-    Offline tests require the repository PM-managed test environment and disposable SQLite
-    fixtures; private-stage execution requires native POSIX effective IDs, no-follow and
-    descriptor-relative filesystem support. Native Windows coverage is separately marked.
+  rationale: Let enabled in-process plugins register state-db actions without replacing
+    core query. The pinned batumi-insights plugin owns metadata reads, private staging,
+    schema and resource-budget tests. Test the registration boundary in core and the
+    producer against the locked component with disposable homes.
   paths:
-  - hermes_cli/insights_metadata_read.py
-  - hermes_cli/insights_refresh_stage.py
-  - hermes_cli/insights_summary_schema.sql
   - hermes_cli/data/plugin_api.json
   - apps/docs/content/en/developer-guide/plugins/public-api.md
   - hermes_cli/main.py
@@ -129,20 +203,13 @@ patches:
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
   - tests/hermes_cli/test_state_db_cmd.py
-  - tests/hermes_cli/fixtures/insights/consumer.py.txt
-  - tests/hermes_cli/test_insights_metadata_read.py
-  - tests/hermes_cli/test_insights_refresh_stage.py
-  - tests/hermes_cli/test_insights_stage_platform.py
-  - tests/hermes_cli/test_insights_refresh_capacity.py
-  - tests/hermes_cli/test_insights_refresh_bytes.py
+  - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
-  - scripts/run_tests.sh tests/hermes_cli/test_insights_refresh_capacity.py tests/hermes_cli/test_insights_refresh_bytes.py -j 2
-  - scripts/run_tests.sh tests/hermes_cli/test_insights_metadata_read.py tests/hermes_cli/test_insights_refresh_stage.py tests/hermes_cli/test_insights_stage_platform.py -j 2
-  - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py -j 2
-  retirement: Remove when upstream provides equivalent bounded metadata-only reads,
-    consumer-compatible summary schema and private-stage filesystem refusal contracts
-    with equivalent behavioral and native-platform regression coverage.
+  - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
+  - python scripts/run_batumi_contracts.py --locked-components
+  retirement: Remove when upstream supports equivalent plugin registration under
+    existing CLI commands without overriding built-ins or bypassing plugin isolation.
 - id: cron-strict-topic-recovery
   kind: core
   rationale: Preserve explicitly scheduled Telegram destinations through durable reconnect
@@ -1427,7 +1494,7 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_update_takeover_recovery.py tests/e2e/core/upgrade/git/test_hostile_commit.py
   - scripts/run_tests.sh tests/hermes_cli/test_venv_sync_lifecycle.py tests/hermes_cli/test_update_launch_completion.py tests/hermes_cli/test_borrowed_home_launch.py tests/pm/test_source_update_launch.py tests/pm/test_takeover_preparation.py
   - scripts/run_tests.sh tests/gateway/test_lifecycle_lease.py tests/gateway/test_lifecycle_lease_operator.py
-    tests/hermes_cli/test_bounded_restart_controller.py tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
+    tests/hermes_cli/test_cmd_update.py tests/hermes_cli/test_gateway_restart_lifecycle_lease.py
     tests/hermes_cli/test_lifecycle_controller_crash.py tests/hermes_cli/test_lifecycle_coordination.py
     tests/hermes_cli/test_lifecycle_lease_cli.py tests/hermes_cli/test_update_lifecycle_lease.py tests/tools/test_terminal_self_repo_guard.py
   - python -m py_compile gateway/lifecycle_lease.py hermes_cli/lifecycle_coordination.py hermes_cli/lifecycle_lease_cmd.py
@@ -1723,6 +1790,42 @@ patches:
   - scripts/run_tests.sh tests/plugins/image_gen/test_xai_provider.py
   retirement: Remove when upstream provides an equivalent pre-import DNS guard with explicit per-test
     opt-out coverage.
+- id: kanban-single-spawn
+  kind: compatibility
+  rationale: Apply the single-attempt fix from upstream 7d0f2705b5 while retaining two-argument
+    spawn callbacks. Exceptions from the worker must never trigger a second call without the board.
+  paths:
+  - hermes_cli/kanban_db_dispatch.py
+  - tests/hermes_cli/test_kanban_spawn_fn_once.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_kanban_spawn_fn_once.py tests/hermes_cli/test_kanban_dispatch_races.py
+  retirement: Retire when the accepted upstream base includes the fix and all callers accept board.
+- id: tui-test-profile-resolution
+  kind: compatibility
+  rationale: Keep the real profile resolvers during cold server imports so cache paths and
+    the launch database resolve inside each test's isolated home regardless of worker order.
+  paths:
+  - tests/tui_gateway/conftest.py
+  - tests/tui_gateway/test_compaction_status.py
+  - tests/tui_gateway/test_inline_rpc_gil_starvation.py
+  - tests/tui_gateway/test_kanban_resume_guard.py
+  - tests/tui_gateway/test_moa_reference_emit.py
+  - tests/tui_gateway/test_review_summary_callback.py
+  - tests/tui_gateway/test_session_interrupt_cancels_background_review.py
+  - tests/tui_gateway/test_subagent_child_mirror.py
+  tests:
+  - scripts/run_tests.sh tests/tui_gateway/test_compaction_status.py tests/tui_gateway/test_inline_rpc_gil_starvation.py tests/tui_gateway/test_kanban_resume_guard.py tests/tui_gateway/test_moa_reference_emit.py tests/tui_gateway/test_review_summary_callback.py tests/tui_gateway/test_session_interrupt_cancels_background_review.py tests/tui_gateway/test_subagent_child_mirror.py
+  retirement: Remove when upstream fixtures use real isolated profile paths on cold imports.
+- id: approval-test-path-isolation
+  kind: compatibility
+  rationale: Keep approval prompts and store path comparisons independent of the test interpreter
+    location and macOS protected temporary directories.
+  paths:
+  - tests/approval/test_command_guards.py
+  - tests/approval/test_approval_hermes_home_floor.py
+  tests:
+  - scripts/run_tests.sh tests/approval/test_command_guards.py tests/approval/test_approval_hermes_home_floor.py
+  retirement: Remove when upstream fixtures avoid protected host paths and interpreter ancestors.
 - id: test-hermes-home-import-isolation
   kind: compatibility
   rationale: Replace inherited operator HERMES_HOME values before pytest collection so import-time persistence
@@ -2109,15 +2212,24 @@ patches:
     headings unchanged. The delivery-only check follows every optional output transform; the first-wins
     transform hook cannot replace this mandatory final guard without weakening its behavior.
   paths:
+  - agent/outcome_reporting.py
   - agent/tool_executor_display.py
   - agent/side_effect_evidence.py
   - agent/tool_executor.py
   - agent/turn_finalizer.py
+  - docs/side-effect-evidence-regulator.md
+  - gateway/platforms/_shared.py
+  - gateway/run_turn_runner_approval_settle.py
   - gateway/session.py
   - hermes_state.py
+  - plugins/platforms/telegram/adapter.py
   - run_agent.py
+  - tests/agent/test_side_effect_evidence_attribution.py
   - tests/agent/test_side_effect_evidence_reconciliation.py
   - tests/agent/test_side_effect_evidence_pipeline.py
+  - tests/gateway/test_telegram_protected_approval_and_rendering.py
+  - tools/builtin/files/guards.py
+  - tools/code_execution_rpc.py
   - agent/session_persistence.py
   - gateway/session_transcript.py
   - persistence/sqlite/conversation/_store/identity.py
@@ -2356,10 +2468,8 @@ patches:
     drain marker refresh and cleanup to a unique owner, keep intake fail-closed if an owned marker is
     removed or replaced before replacement proof, accept an already-absent marker only during post-commit
     recovery, release drain ownership before startup acceptance, suppress scheduled and catch-up dispatch
-    for the full owned transaction, and run a sealed one-restart bounded-handoff transaction whose occupancy
-    and post-replacement acceptance are proven through PID-bound live status.
-    Keep native SystemdOperations tests in the Linux lane while pure controller
-    tests continue running on every host.
+    for the full owned transaction, and expose PID-bound live status for the sealed controller
+    and Linux acceptance suite maintained in the pinned hermes-ops component.
   paths:
   - tests/e2e/core/delivery/_cron_clock.py
   - tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
@@ -2367,14 +2477,12 @@ patches:
   - cron/scheduler_provider.py
   - gateway/drain_control.py
   - gateway/status.py
-  - hermes_cli/bounded_restart.py
   - tests/cron/scheduler/__init__.py
   - tests/cron/scheduler/test_maintenance_admission.py
   - tests/cron/test_scheduler_provider.py
   - tests/gateway/test_restart_interrupt_notice.py
   - tests/gateway/test_external_drain_control.py
   - tests/gateway/test_status.py
-  - tests/hermes_cli/test_bounded_restart_controller.py
   - tests/hermes_cli/test_web_server.py
   - hermes_cli/web_routers/actions.py
   - tests/hermes_cli/test_web_gateway_drain_ownership.py
@@ -2382,11 +2490,11 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/delivery/test_cron_virtual_clock_soak.py
   - scripts/run_tests.sh tests/gateway/test_external_drain_control.py tests/gateway/test_restart_drain.py
     tests/gateway/test_gateway_shutdown.py tests/gateway/test_status.py
-  - scripts/run_tests.sh tests/hermes_cli/test_bounded_restart_controller.py
+  - python scripts/run_batumi_contracts.py --locked-components
   - scripts/run_tests.sh tests/cron/test_scheduler.py tests/cron/scheduler/test_maintenance_admission.py tests/cron/test_scheduler_provider.py tests/hermes_cli/test_web_server.py
   retirement: Remove when upstream provides equivalent canonical cross-process ownership, compare-and-delete
-    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and a sealed bounded-handoff
-    restart with PID-bound live occupancy and post-replacement acceptance.
+    marker lifecycle, fail-closed intake, scheduled/catch-up dispatch suppression, and PID-bound live
+    occupancy and post-replacement acceptance.
 - id: buzz-allowlisted-dm-metadata-fallback
   kind: compatibility
   rationale: Let explicitly allow-listed Buzz senders use relay-materialized DM conversations when kind-9
@@ -2661,6 +2769,28 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_profiles_sidebar_scope.py
   retirement: Remove when upstream carries equivalent endpoint-level coverage that rejects heavyweight
     profile inventory while preserving default and named-profile results.
+- id: gateway-shutdown-durable-lookup-backport
+  kind: compatibility
+  rationale: Preserve queued text on a failed durable session lookup so a fallback key cannot
+    append it to a different conversation.
+  paths:
+  - gateway/session_recovery.py
+  - tests/gateway/test_shutdown_flush_store_key.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_shutdown_flush_store_key.py
+  retirement: Remove when the accepted upstream baseline includes c492a88c4d.
+- id: gateway-followup-stream-backport
+  kind: compatibility
+  rationale: Close the first streamed reply before an in-band follow-up shares its admission,
+    keeping the editor's message segments separate.
+  paths:
+  - gateway/run_turn.py
+  - gateway/run_turn_runner.py
+  - gateway/turn_context.py
+  - tests/acp_adapter/test_gateway_delivery_shapes.py
+  tests:
+  - scripts/run_tests.sh tests/acp_adapter/test_gateway_delivery_shapes.py
+  retirement: Remove when the accepted upstream baseline includes 781706891e.
 - id: nous-oauth-refresh-stampede-backport
   kind: compatibility
   rationale: Prevent concurrent Hermes processes from repeatedly rotating the same single-use Nous OAuth
@@ -2755,6 +2885,9 @@ patches:
   - tests/gateway/test_signal.py
   - persistence/sqlite/authority/post_response.py
   - tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
+  - tests/persistence_sqlite/authority/test_post_response_scan.py
+  - tests/persistence_sqlite/authority/test_post_response_schema_heal.py
+  - tests/persistence_sqlite/authority/test_post_response_surfaces.py
   - tests/gateway/test_delivery_dead_owner.py
   - tests/hermes_cli/test_gateway_snapshot_restore_live.py
   - gateway/post_response_delivery.py
@@ -2816,6 +2949,9 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_recovery_topic_notice.py tests/gateway/test_telegram_send_path_recovery_sweep.py
   - scripts/run_tests.sh tests/gateway/test_post_response_actions.py tests/gateway/test_post_response_delivery.py
     tests/persistence_sqlite/authority/test_post_response_owner_liveness.py
+    tests/persistence_sqlite/authority/test_post_response_scan.py
+    tests/persistence_sqlite/authority/test_post_response_schema_heal.py
+    tests/persistence_sqlite/authority/test_post_response_surfaces.py
   - scripts/run_tests.sh tests/gateway/test_duplicate_user_message.py tests/gateway/test_first_turn_session_meta_rebaseline.py
     tests/gateway/test_internal_notification_marker.py tests/gateway/test_multiplex_session_db_profile_scope.py
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py tests/gateway/test_delivery_ledger_producer.py tests/gateway/test_gateway_shutdown.py tests/gateway/test_routing_save_fast_path.py tests/persistence_sqlite/core/test_session_db_write_admission.py tests/persistence_sqlite/conversation/test_session_git_metadata_generation.py
@@ -3054,21 +3190,25 @@ patches:
   kind: core
   rationale: Retain live VM pause ownership and fail-closed source exclusion, while letting existing
     incompatible plugins sit out shared environment admission without disabling their configuration.
+    Allow systemd its shutdown window during forced updates.
   paths:
   - gateway/run_bootstrap.py
   - gateway/run_shutdown.py
   - gateway/run_fork_contracts.py
+  - hermes_cli/update_cmd_force_stop.py
   - hermes_cli/update_cmd_posix_pause.py
   - pm/plugin_declarations.py
   - pm/publication.py
   - tests/gateway/test_update_pause_ownership.py
   - tests/hermes_cli/test_update_pause_ownership.py
   - tests/hermes_cli/test_update_pause_systemd_ownership.py
+  - tests/hermes_cli/test_update_force_stop.py
   - tests/hermes_cli/test_update_posix_pause.py
   - tests/hermes_cli/test_update_target_identity.py
   - tests/hermes_cli/test_update_existing_branch_baseline.py
   - tests/pm/test_admission_sitout_contract.py
   tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_update_force_stop.py
   - scripts/run_tests.sh tests/gateway/test_update_pause_ownership.py tests/hermes_cli/test_update_pause_ownership.py tests/hermes_cli/test_update_pause_systemd_ownership.py tests/hermes_cli/test_update_posix_pause.py tests/pm/test_admission_sitout_contract.py
   retirement: Remove when upstream provides equivalent fail-closed pause ownership and existing-member admission contracts.
 
@@ -3690,3 +3830,57 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
   retirement: Remove when upstream scans unmatched fence openers without repeated
     suffix searches and retains the existing rich newline behavior.
+- id: goal-unattended-finalization-and-durable-continuation
+  kind: core
+  rationale: Reuse one persistence handle per DB in PostResponseWorker and avoid writer
+    locks on idle claims (P0); add conservative twice-sampled stalled-goal audit and
+    guarded bounded recovery (P1); persist durable deterministic goal continuations
+    through authoritative admission with backoff, restart recovery, and unknown-outcome
+    fail-closed pauses (P2); tighten judge acceptance criteria and transport-error
+    accounting (P3).
+  paths:
+  - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/user-guide/features/goals.md
+  - gateway/post_response.py
+  - gateway/run_goal_continuation.py
+  - gateway/run_goals.py
+  - gateway/run_idle_gates.py
+  - hermes_cli/goals/__init__.py
+  - hermes_cli/goals/continuation.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/goals/stall_recovery.py
+  - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - tests/gateway/test_goal_durable_continuation.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  - tests/hermes_cli/test_goal_stall_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  retirement: Remove when upstream provides equivalent post-response store reuse,
+    conservative stalled-goal audit/recovery, durable authoritative goal continuation,
+    and judge rigor guarantees.
+- id: telegram-private-topic-approval-placement
+  kind: core
+  rationale: Keep the Telegram private reply anchor on explicit thread rejection, bind
+    approval callbacks to the returned card, handle uncertain delivery without duplicating
+    prompts, provide an inert private-topic approval diagnostic, and retire expired
+    approval cards cleanly (deploy-branch commits 41b51e3601, 0f51010a50, a751cb2a1c).
+  paths:
+  - apps/docs/content/en/reference/slash-commands.md
+  - apps/docs/content/en/user-guide/security.md
+  - gateway/run_turn_runner_approval_settle.py
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_approval_placement.py tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py
+  retirement: Remove when upstream provides equivalent Telegram private-topic approval
+    placement verification, diagnostics, and expired card retirement.

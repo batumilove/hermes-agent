@@ -1647,11 +1647,9 @@ class EphemeralReply(str):
 
 def merge_pending_message_event(pending_messages: dict[str, MessageEvent], session_key: str,
                                 event: MessageEvent, *, merge_text: bool = False) -> None:
-    """Store or merge a pending event: photo bursts/albums merge into the queued event so the next
-    turn sees the whole burst; with ``merge_text`` rapid TEXT follow-ups append instead of
-    replace."""
+    """Merge albums and optionally rapid text. Human input replaces a disposable goal retry."""
     existing = pending_messages.get(session_key)
-    if existing:
+    if existing and (not isinstance(getattr(existing, "_goal_origin", None), tuple) or event.internal):
         existing_type = getattr(existing, "message_type", None)
         existing_is_photo = existing_type == MessageType.PHOTO
         incoming_is_photo = event.message_type == MessageType.PHOTO

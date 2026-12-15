@@ -141,6 +141,28 @@ clients discover the multiplexer through the default home's descriptor
 (`served_profiles`) and attach to its control socket with their own `profile_id`
 ([Local control socket](#local-control-socket-public-client-contract)).
 
+### Durable `/goal` continuation, post-response store reuse, and stalled-goal audit
+
+- **Durable goal continuation (`gateway/run_goal_continuation.py`, `hermes_cli/goals/continuation.py`)**:
+  `GoalManager.evaluate_after_turn` persists `PendingGoalContinuation` atomically inside `GoalState`
+  with deterministic identity `goal-cont:<session_id>:<created_at>:<turns_used>`. `dispatch_goal_continuation`
+  commits through `admit_route_wake(..., request_id=pending.identity)` when an authority serves the scope
+  (falling back to the adapter FIFO with `_goal_origin` otherwise). `_loop_wakeup_watcher` runs
+  `recover_pending_goal_continuations` gated off-loop by `profile_has_pending_goal_continuation`, yielding
+  to buffered human input, respecting post-response barriers, and failing closed (auto-pausing with an
+  actionable notice) on `unknown` admissions, non-completed terminal outcomes, stranded Telegram delivery
+  obligations, or exhausted bounded retries.
+- **Post-response worker hot path (`gateway/post_response.py`, `persistence/sqlite/authority/post_response.py`)**:
+  `PostResponseWorker` retains one `Persistence` handle per registered DB path (deferring eviction closes
+  to the worker thread and closing all handles in `finally`), and `claim_ready_post_response_actions` peeks
+  via `list_ready_post_response_actions(limit=1)` on the read connection before taking `BEGIN IMMEDIATE`,
+  eliminating idle per-second reopen/checkpoint churn across multiplexed profile databases.
+- **Conservative stalled-goal audit (`hermes_cli/goals/stall_recovery.py`)**:
+  `classify_stalled_goal` / `audit_stalled_goals` / `probe_live_session_via_viewer` provide a read-only,
+  twice-sampled fail-closed classifier (checking barriers, delivery obligations, leases, handoffs, active/unknown
+  admissions, transcript side-effect dispositions, epoch/generation stability, and adapter FIFOs) and
+  CAS-guarded bounded recovery (`recover_stalled_goal`).
+
 ## Shared authority local slash commands
 
 Authenticated local sessions accept `slash.exec({session_id, command})` and

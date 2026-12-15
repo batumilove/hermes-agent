@@ -4,6 +4,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -179,6 +180,29 @@ def test_classify_paths_reports_every_matching_owner() -> None:
     assert report["unexplained"] == ["other.txt"]
 
 
+def test_ownership_patterns_are_case_sensitive_and_include_the_directory_itself() -> None:
+    owner = MODULE.PatchOwner("owner", "core", (".github/**", "src/*.py", "exact.txt"))
+    report = MODULE.classify_paths(
+        [
+            ".github",
+            ".github/deep/nested.md",
+            ".github-other",
+            "src/deep/module.py",
+            "Src/shadow.py",
+            "exact.txt",
+            "exact.txt.bak",
+        ],
+        [owner],
+    )
+    assert report["owner"] == [
+        ".github",
+        ".github/deep/nested.md",
+        "src/deep/module.py",
+        "exact.txt",
+    ]
+    assert report["unexplained"] == [".github-other", "Src/shadow.py", "exact.txt.bak"]
+
+
 def test_check_delta_reports_owned_and_unexplained_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -196,6 +220,110 @@ def test_check_delta_passes_when_all_paths_are_owned(
     monkeypatch.setattr(MODULE, "ROOT", repo)
     report = MODULE.check_delta(manifest, cwd=repo)
     assert report["unexplained"] == []
+
+
+def test_check_delta_counts_a_deleted_upstream_path_as_an_unowned_delta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["src/**", ".github/**"])
+    _git(repo, "rm", "-q", "base.txt")
+    _git(repo, "commit", "-qm", "remove an upstream file")
+    monkeypatch.setattr(MODULE, "ROOT", repo)
+    report = MODULE.check_delta(manifest, cwd=repo)
+    assert report["unexplained"] == ["base.txt", "outside.txt"]
+
+
+def test_missing_test_target_is_checked_in_selected_commit(tmp_path: Path) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["**"])
+    data = yaml.safe_load(manifest.read_text())
+    data["patches"][0]["tests"] = ["scripts/run_tests.sh tests/test_old.py::test_contract"]
+    manifest.write_text(yaml.safe_dump(data))
+    (repo / "tests").mkdir()
+    (repo / "tests/test_old.py").touch()
+    with pytest.raises(MODULE.DeltaError, match="owned.*tests/test_old.py"):
+        MODULE.check_delta(manifest, cwd=repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "track the test")
+    (repo / "tests/test_old.py").unlink()
+    assert not MODULE.check_delta(manifest, cwd=repo)["unexplained"]
+
+
+def test_upstream_review_separates_matching_and_divergent_changes(tmp_path: Path) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["**"])
+    fork = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "official", "HEAD^")
+    (repo / "src").mkdir()
+    (repo / "src/owned.py").write_text("owned = True\n")
+    (repo / "outside.txt").write_text("different\n")
+    (repo / "only-official.txt").touch()
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "upstream changes")
+    _git(repo, "checkout", "-q", fork)
+    report = MODULE.check_delta(manifest, cwd=repo, official_tip="official")
+    assert report["upstream_review"]["matching"] == ["src/owned.py"]
+    assert report["upstream_review"]["divergent"] == ["outside.txt"]
+
+
+def _bind_cli_repository(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
+    monkeypatch.setattr(MODULE, "check_delta", partial(MODULE.check_delta, cwd=repo))
+    monkeypatch.setattr(
+        MODULE, "resolve_contributor_base", partial(MODULE.resolve_contributor_base, cwd=repo)
+    )
+
+
+def test_cli_exit_codes_report_unexplained_paths_and_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["src/**", ".github/**"])
+    _bind_cli_repository(monkeypatch, repo)
+
+    assert MODULE.main(["--manifest", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "Unexplained paths:" in captured.err and "  outside.txt" in captured.err
+
+    assert MODULE.main(["--manifest", str(manifest), "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["unexplained"] == ["outside.txt"]
+    assert report["patches"] == {
+        "owned": [".github/batumi-patches.yaml", ".github/upstream-base", "src/owned.py"]
+    }
+
+    (tmp_path / "clean").mkdir()
+    clean, clean_manifest = _fixture_repo(tmp_path / "clean", ["**"])
+    _bind_cli_repository(monkeypatch, clean)
+    assert MODULE.main(["--manifest", str(clean_manifest)]) == 0
+    assert "Unexplained paths" not in capsys.readouterr().err
+
+    assert MODULE.main(["--manifest", str(tmp_path / "missing.yaml")]) == 2
+    assert "fork delta check failed" in capsys.readouterr().err
+
+
+def test_cli_contributor_base_requires_the_recorded_base_in_official_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, manifest = _fixture_repo(tmp_path, ["**"])
+    _bind_cli_repository(monkeypatch, repo)
+    base = _git(repo, "rev-parse", "HEAD~1")
+
+    assert MODULE.main(["--manifest", str(manifest), "--contributor-base", "--official-tip", "HEAD"]) == 0
+    assert capsys.readouterr().out.split() == [base]
+
+    empty_tree = subprocess.run(
+        ["git", "mktree"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+    ).stdout.strip()
+    unrelated = _git(repo, "commit-tree", empty_tree, "-m", "unrelated history")
+    assert (
+        MODULE.main(
+            ["--manifest", str(manifest), "--contributor-base", "--official-tip", unrelated]
+        )
+        == 2
+    )
+    assert "fork delta check failed" in capsys.readouterr().err
 
 
 def test_check_delta_handles_symlinked_repository_root(
@@ -435,6 +563,36 @@ def test_manifest_rejects_duplicate_patch_ids(tmp_path: Path) -> None:
     path = tmp_path / "manifest.yaml"
     path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
     with pytest.raises(MODULE.DeltaError, match="duplicate patch id"):
+        MODULE.load_manifest(path)
+
+
+def _assign(target: dict, keys: tuple[str | int, ...], value: object) -> None:
+    for key in keys[:-1]:
+        target = target[key]
+    target[keys[-1]] = value
+
+
+@pytest.mark.parametrize(
+    ("keys", "value", "message"),
+    [
+        (("version",), 2, "version must be 1"),
+        (("patches",), [], "patches must be a non-empty list"),
+        (("patches", 0, "kind"), "unclassified", "kind must be one of"),
+        (("patches", 0, "tests"), [], "tests must be a non-empty string list"),
+        (("patches", 0, "tests"), ["pytest", " "], "tests must be a non-empty string list"),
+        (("patches", 0, "paths"), [], "paths must be a non-empty string list"),
+        (("upstream", "base_file"), "../upstream-base", "base_file must stay inside the repository"),
+    ],
+    ids=["version", "no-patches", "kind", "empty-tests", "blank-tests", "empty-paths", "escaping-base"],
+)
+def test_manifest_rejects_incomplete_or_escaping_records(
+    tmp_path: Path, keys: tuple[str | int, ...], value: object, message: str
+) -> None:
+    raw = yaml.safe_load((ROOT / ".github" / "batumi-patches.yaml").read_text(encoding="utf-8-sig"))
+    _assign(raw, keys, value)
+    path = tmp_path / "manifest.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(MODULE.DeltaError, match=message):
         MODULE.load_manifest(path)
 
 
