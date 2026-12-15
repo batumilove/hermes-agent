@@ -1777,6 +1777,16 @@ patches:
   - scripts/run_tests.sh tests/plugins/image_gen/test_xai_provider.py
   retirement: Remove when upstream provides an equivalent pre-import DNS guard with explicit per-test
     opt-out coverage.
+- id: approval-test-path-isolation
+  kind: compatibility
+  rationale: Keep approval prompts and store path comparisons independent of the test interpreter
+    location and macOS protected temporary directories.
+  paths:
+  - tests/approval/test_command_guards.py
+  - tests/approval/test_approval_hermes_home_floor.py
+  tests:
+  - scripts/run_tests.sh tests/approval/test_command_guards.py tests/approval/test_approval_hermes_home_floor.py
+  retirement: Remove when upstream fixtures avoid protected host paths and interpreter ancestors.
 - id: test-hermes-home-import-isolation
   kind: compatibility
   rationale: Replace inherited operator HERMES_HOME values before pytest collection so import-time persistence
@@ -2720,6 +2730,28 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_profiles_sidebar_scope.py
   retirement: Remove when upstream carries equivalent endpoint-level coverage that rejects heavyweight
     profile inventory while preserving default and named-profile results.
+- id: gateway-shutdown-durable-lookup-backport
+  kind: compatibility
+  rationale: Preserve queued text on a failed durable session lookup so a fallback key cannot
+    append it to a different conversation.
+  paths:
+  - gateway/session_recovery.py
+  - tests/gateway/test_shutdown_flush_store_key.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_shutdown_flush_store_key.py
+  retirement: Remove when the accepted upstream baseline includes c492a88c4d.
+- id: gateway-followup-stream-backport
+  kind: compatibility
+  rationale: Close the first streamed reply before an in-band follow-up shares its admission,
+    keeping the editor's message segments separate.
+  paths:
+  - gateway/run_turn.py
+  - gateway/run_turn_runner.py
+  - gateway/turn_context.py
+  - tests/acp_adapter/test_gateway_delivery_shapes.py
+  tests:
+  - scripts/run_tests.sh tests/acp_adapter/test_gateway_delivery_shapes.py
+  retirement: Remove when the accepted upstream baseline includes 781706891e.
 - id: nous-oauth-refresh-stampede-backport
   kind: compatibility
   rationale: Prevent concurrent Hermes processes from repeatedly rotating the same single-use Nous OAuth
