@@ -1462,20 +1462,17 @@ def _record_task_failure(
 
 
 def _set_worker_pid(
-    conn: sqlite3.Connection, task_id: str, pid: int, *, expected_run_id: int | None = None, claim_lock: str | None = None, run_id: int | None = None,
+    conn: sqlite3.Connection, task_id: str, pid: int, *, run_id: int | None = None, claim_lock: str | None = None,
 ) -> int | None:
     """Persist the PID/fingerprint only for this still-running dispatch attempt.
 
     A completion or replacement between spawn and persistence loses the CAS without
     erasing a replacement PID or announcing a worker that never acquired ownership.
     """
-    if run_id is not None:
-        if expected_run_id is not None and expected_run_id != run_id:
-            return None
-        expected_run_id = run_id
     started_at = _process_fingerprint(int(pid)) or UNVERIFIED_WORKER_FINGERPRINT
     with _kb.write_txn(conn):
-        run_id = int(expected_run_id) if expected_run_id is not None else _kb._current_run_id(conn, task_id)
+        if run_id is None:
+            run_id = _kb._current_run_id(conn, task_id)
         cur = conn.execute(
             "UPDATE tasks SET worker_pid = ?, worker_started_at = ? WHERE id = ? AND status = 'running' "
             "AND current_run_id IS ? AND worker_pid IS NULL "
@@ -1986,11 +1983,12 @@ def _dispatch_lane_task(
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
     try:
         pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
-        persisted_run_id = claimed.current_run_id
         if pid:
             persisted_run_id = _set_worker_pid(
-                conn, claimed.id, int(pid), expected_run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
+                conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
             )
+        else:
+            persisted_run_id = claimed.current_run_id
         if not pid or persisted_run_id is not None:
             _kb._fire_worker_spawned_hook(
                 conn, claimed, str(workspace), pid, board=board,

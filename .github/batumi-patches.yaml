@@ -1725,6 +1725,16 @@ patches:
   - scripts/run_tests.sh tests/plugins/image_gen/test_xai_provider.py
   retirement: Remove when upstream provides an equivalent pre-import DNS guard with explicit per-test
     opt-out coverage.
+- id: approval-test-path-isolation
+  kind: compatibility
+  rationale: Keep approval prompts and store path comparisons independent of the test interpreter
+    location and macOS protected temporary directories.
+  paths:
+  - tests/approval/test_command_guards.py
+  - tests/approval/test_approval_hermes_home_floor.py
+  tests:
+  - scripts/run_tests.sh tests/approval/test_command_guards.py tests/approval/test_approval_hermes_home_floor.py
+  retirement: Remove when upstream fixtures avoid protected host paths and interpreter ancestors.
 - id: test-hermes-home-import-isolation
   kind: compatibility
   rationale: Replace inherited operator HERMES_HOME values before pytest collection so import-time persistence
