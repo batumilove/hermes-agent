@@ -420,7 +420,8 @@ def _append_file_mutation_footer(agent, final_response, logger):
             _failed = agent._file_mutations_still_failed(_failed)
             footer = agent._format_file_mutation_failure_footer(_failed)
             if footer:
-                final_response = final_response.rstrip() + "\n\n" + footer
+                from agent.side_effect_evidence import append_warning_once
+                final_response = append_warning_once(final_response, footer)
     except Exception as _ver_err:
         logger.debug("file-mutation verifier footer failed: %s", _ver_err)
     return final_response
@@ -494,10 +495,10 @@ def _apply_output_hooks(
     # Delivery-only evidence follows transforms, so plugins cannot erase the
     # warning or introduce an unchecked claim into the delivered response.
     try:
-        from agent.side_effect_evidence import build_side_effect_evidence_footer
-        footer = build_side_effect_evidence_footer(messages, final_response)
-        if footer and not final_response.rstrip().endswith("\n\n" + footer):
-            final_response = final_response.rstrip() + "\n\n" + footer
+        from agent.side_effect_evidence import append_warning_once, build_side_effect_evidence_footer
+        footer = build_side_effect_evidence_footer(messages, final_response, turn_id=turn_id)
+        if footer:
+            final_response = append_warning_once(final_response, footer)
     except Exception as exc:
         logger.debug("side-effect evidence verifier footer failed: %s", exc, exc_info=True)
     # Detached forks are internal work and must not publish turns under the parent's session ID.

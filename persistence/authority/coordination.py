@@ -653,6 +653,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         actions: list[dict[str, Any]],
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
+        routing_metadata: Optional[dict[str, Any]] = None,
     ) -> FinalDeliveryBarrier:
         ...
 

@@ -238,6 +238,7 @@ class TestCaptureResidualChildren:
         assert captured2 is not None
         data2 = json.loads(artifact2.read_text(encoding="utf-8"))
         assert len(data2["children"]) == 1
+        assert data2["omissions"] == []
         rec = data2["children"][0]
         assert rec["pid"] == parent_pid
         # bounded record: only allowlisted keys
@@ -277,9 +278,24 @@ class TestCaptureResidualChildren:
         assert captured is not None
         assert len(captured["children"]) == 64
         assert all(child["registered"] for child in captured["children"])
+        assert captured["omissions"] == ["residual_truncated"]
         assert not (default_home / "logs" / "gateway-shutdown-children.json").exists()
         artifact = profile_home / "logs" / "gateway-shutdown-children.json"
         assert json.loads(artifact.read_text()) == captured
+
+    def test_cut_discovery_is_recorded_as_an_omission(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(residual, "_default_gateway_remaining_pids", lambda: ([os.getppid()], True))
+        artifact = tmp_path / "gateway-shutdown-children.json"
+
+        captured = residual.capture_residual_children(
+            phase="pre_lock_release",
+            deadline_remaining=0.5,
+            registered_pids_fn=list,
+            artifact_path=artifact,
+        )
+
+        assert captured["omissions"] == ["cgroup_procs_read_truncated"]
+        assert len(captured["children"]) == 1
 
     def test_registered_flag_marks_registry_pids(self, tmp_path):
         parent_pid = os.getppid()
@@ -414,10 +430,27 @@ class TestDefaultGatewayRemainingPidsBoundedCgroup:
             cgroup_self_lines="0::/hermes-gateway.service\n",
             procs_content=f"{os.getpid()}\n4242\n4243\n",
         )
-        pids = residual._default_gateway_remaining_pids()
+        pids, read_cut = residual._default_gateway_remaining_pids()
         assert reads["cgroup_self"] == 1
         assert reads["cgroup_procs"] == 1
         assert sorted(pids) == sorted([os.getpid(), 4242, 4243])
+        assert read_cut is False
+
+    def test_full_read_reports_the_members_it_did_not_see(self, monkeypatch, tmp_path):
+        body = "".join(f"{100000 + index}\n" for index in range(1000))
+        self._install(
+            monkeypatch,
+            tmp_path,
+            cgroup_self_lines="0::/hermes-gateway.service\n",
+            procs_content=body,
+        )
+        bound = residual._CGROUP_PROCS_READ_CHARS
+
+        pids, read_cut = residual._default_gateway_remaining_pids()
+
+        assert read_cut is True
+        assert len(pids) == bound // len("100000\n")
+        assert pids[-1] == 100000 + len(pids) - 1
 
     def test_ignores_non_v2_cgroup_lines(self, monkeypatch, tmp_path):
         # Only the 0:: entry may be used; v1 lines must not seed a path.
@@ -431,7 +464,7 @@ class TestDefaultGatewayRemainingPidsBoundedCgroup:
             ),
             procs_content="4242\n",
         )
-        assert residual._default_gateway_remaining_pids() == [4242]
+        assert residual._default_gateway_remaining_pids() == ([4242], False)
         assert reads["cgroup_procs"] == 1
 
     def test_no_v2_entry_returns_empty(self, monkeypatch, tmp_path):
@@ -441,7 +474,7 @@ class TestDefaultGatewayRemainingPidsBoundedCgroup:
             cgroup_self_lines="10:devices:/user.slice\n",
             procs_content="4242\n",
         )
-        assert residual._default_gateway_remaining_pids() == []
+        assert residual._default_gateway_remaining_pids() == ([], False)
         assert reads["cgroup_procs"] == 0
 
     def test_unreadable_cgroup_procs_returns_empty_without_raising(
@@ -459,7 +492,7 @@ class TestDefaultGatewayRemainingPidsBoundedCgroup:
             raise AssertionError(f"unexpected read: {path}")
 
         monkeypatch.setattr(builtins, "open", fake_open)
-        assert residual._default_gateway_remaining_pids() == []
+        assert residual._default_gateway_remaining_pids() == ([], False)
 
     def test_unreadable_proc_self_cgroup_returns_empty(self, monkeypatch):
 
@@ -469,7 +502,7 @@ class TestDefaultGatewayRemainingPidsBoundedCgroup:
             raise AssertionError(f"unexpected read: {path}")
 
         monkeypatch.setattr(builtins, "open", fake_open)
-        assert residual._default_gateway_remaining_pids() == []
+        assert residual._default_gateway_remaining_pids() == ([], False)
 
 
 class TestRedactedCommandPrivacy:

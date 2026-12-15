@@ -120,6 +120,26 @@ def _expected_profile(profile: Optional[str]) -> str:
     return "default" if not profile or profile == "default" else str(profile)
 
 
+# Starting a fresh send spends an attempt. Settling or restoring its state does not.
+_START_ATTEMPT = ("UPDATE delivery_obligations SET state='attempting', attempts=attempts+1, "
+                  "updated_at=?, last_error=NULL WHERE obligation_id=? AND state=?")
+
+
+def _set_obligation_state(conn: sqlite3.Connection, obligation_id: str, state: str, last_error: Optional[str], *,
+                          owner: Optional[OwnerStamp] = None,
+                          expected_attempts: Optional[int] = None) -> bool:
+    sql = "UPDATE delivery_obligations SET state=?, updated_at=?, last_error=? WHERE obligation_id=?"
+    params = [state, time.time(), last_error, obligation_id]
+    if owner is not None:
+        sql += " AND state IN ('pending', 'attempting', 'failed')" if state == "attempting" else " AND state='attempting'"
+        sql += " AND owner_pid IS ? AND owner_started_at IS ?"
+        params += [owner.pid, owner.started_at]
+    if expected_attempts is not None:
+        sql += " AND attempts=?"
+        params.append(expected_attempts)
+    return conn.execute(sql, params).rowcount == 1
+
+
 class DeliveryObligationVerbs:
     """The obligation verbs; the host class provides ``_ledger_write``, ``_ledger_read``, ``_ledger_probe_read`` and ``_ledger_setup``."""
 
@@ -193,14 +213,7 @@ class DeliveryObligationVerbs:
 
     # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
-        def _do(conn):
-            conn.execute(
-                """UPDATE delivery_obligations
-                   SET state=?, updated_at=?, last_error=?
-                   WHERE obligation_id=?""",
-                (state, time.time(), error[:500] if error else None, obligation_id))
-        with translated():
-            self._obligation_write(_do)
+        self.transition_delivery_obligation(obligation_id=obligation_id, state=state, error=error)
 
     def transition_delivery_obligation(self, *, obligation_id: str, state: str, error: str = "",
                                       owner: Optional[OwnerStamp] = None, expected_attempts: Optional[int] = None,
@@ -211,14 +224,9 @@ class DeliveryObligationVerbs:
         if expected_attempts is not None and owner is None:
             raise ValueError("expected_attempts requires an owner stamp")
         def _do(conn):
-            guard = ""
-            params = (state, time.time(), error[:500] if error else None, obligation_id)
-            if expected_attempts is not None and owner is not None:
-                states = "state IN ('pending', 'attempting', 'failed')" if state == "attempting" else "state='attempting'"
-                guard = " AND " + states + " AND owner_pid IS ? AND owner_started_at IS ? AND attempts=?"
-                params += (owner.pid, owner.started_at, expected_attempts)
-            return conn.execute("UPDATE delivery_obligations SET state=?, updated_at=?, last_error=? "
-                                "WHERE obligation_id=?" + guard, params).rowcount == 1
+            return _set_obligation_state(
+                conn, obligation_id, state, error[:500] if error else None,
+                owner=owner if expected_attempts is not None else None, expected_attempts=expected_attempts)
         with translated():
             return self._obligation_write(_do, patience_s=patience_s)
 
@@ -403,10 +411,8 @@ class DeliveryObligationVerbs:
                     continue  # the platform's wait or the backoff has not passed
                 # The claim clears the stale error: this is a fresh attempt.
                 cursor = conn.execute(
-                    """UPDATE delivery_obligations
-                       SET state='attempting', attempts=attempts+1, updated_at=?, last_error=NULL
-                       WHERE obligation_id=? AND state='failed'
-                         AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
+                    _START_ATTEMPT + " AND owner_pid IS ? AND owner_started_at IS ?",
+                    (now, oid, "failed", owner_pid, owner_started_at))
                 if cursor.rowcount:
                     claimed.append(_recovery_claim(_claimed_row(oid, session_key, row_platform, chat_id, thread_id, content,
                                                 attempts, adapter_profile, needs_marker=True, runtime=True,

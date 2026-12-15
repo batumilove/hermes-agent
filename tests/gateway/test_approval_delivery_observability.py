@@ -89,14 +89,11 @@ def test_acknowledged_card_leaves_a_delivery_record(tmp_path, monkeypatch, caplo
     with caplog.at_level(logging.INFO, logger="gateway.run"):
         runner._approval_notify_sync(data)
 
-    delivered = [r.message for r in caplog.records if r.message.startswith("Exec approval card delivered")]
-    assert len(delivered) == 1
-    assert "message_id=card-1" in delivered[0] and "request_id=req-1" in delivered[0]
-    assert f"session={SESSION}" in delivered[0]
-    # Labelled as the REQUESTED lane: a stale-thread fallback can deliver elsewhere, so "thread=" would lie.
-    assert "requested_chat=C1" in delivered[0] and "requested_thread=77" in delivered[0]
-    assert " chat=" not in delivered[0] and " thread=" not in delivered[0]
-    assert "rm -rf" not in delivered[0]
+    ack = [r.message for r in caplog.records if r.message.startswith("Exec approval card acknowledged")]
+    assert len(ack) == 1
+    assert "message_id=card-1" in ack[0] and "request_id=req-1" in ack[0]
+    assert "placement=unknown" in ack[0]
+    assert SESSION not in ack[0] and "C1" not in ack[0] and APPROVAL["command"] not in ack[0]
 
 
 def test_handoff_failure_still_logs_the_wait_side_boundary(monkeypatch, caplog):

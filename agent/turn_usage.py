@@ -154,7 +154,7 @@ def record_response_usage(
         )
 
 
-def _record_usage_less_response(agent, compressor, api_duration, compression_attempts):
+def _note_missing_usage(compressor) -> None:
     if getattr(compressor, "awaiting_real_usage_after_compression", False):
         # No usage -> cannot adjudicate the prior compaction; consume the
         # pending verdict so later readings aren't charged to it and
@@ -163,11 +163,6 @@ def _record_usage_less_response(agent, compressor, api_duration, compression_att
     _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
-    logger.info(
-        "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
-        agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
-    )
-    return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=False)
 
 
 def _queue_response_token_counts(agent, canonical_usage, _cost_delta, cost_result, total_tokens, cache_event):
@@ -221,7 +216,12 @@ def _record_response_usage(
     # must remain observable.
     agent.session_api_calls += 1
     if not (hasattr(response, 'usage') and response.usage):
-        return _record_usage_less_response(agent, compressor, api_duration, compression_attempts)
+        _note_missing_usage(compressor)
+        logger.info(
+            "API call #%d: model=%s provider=%s in=? out=? total=? latency=%.1fs usage=unavailable",
+            agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
+        )
+        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
         normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)

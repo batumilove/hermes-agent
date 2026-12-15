@@ -114,9 +114,11 @@ class GatewayLifecycleCounters:
         self._tasks_background: int = 0
         self._tasks_cleanup: int = 0
         self._agents_running: int = 0
-        # Optional and explicitly controlled; never enabled by an environment
-        # variable or merely by enabling the lifecycle counters.
         self._gc_enabled = self._enabled and bool(gc_enabled)
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
 
     @classmethod
     def from_config(cls) -> GatewayLifecycleCounters:
@@ -328,16 +330,6 @@ class GatewayLifecycleCounters:
     # ------------------------------------------------------------------
     # Snapshot
     # ------------------------------------------------------------------
-    def _executor_snapshot(self) -> dict[str, Any]:
-        """Return the aggregate executor mirror — never an object reference."""
-        with self._lock:
-            return {
-                "present": self._executor_present,
-                "shutdown": self._executor_shutdown,
-                "threads": self._executor_threads,
-                "queued": self._executor_queued,
-            }
-
     def _gc_snapshot(self) -> dict[str, Any]:
         """Optional gc stats — evaluated lazily on snapshot, never raises."""
         if not self._gc_enabled:
@@ -360,19 +352,6 @@ class GatewayLifecycleCounters:
         except Exception:
             logger.debug("_threads_snapshot boundary operation failed", exc_info=True)
             return {"active": 0}
-
-    def _tasks_snapshot(self) -> dict[str, Any]:
-        """Background/cleanup task counts.
-
-        These are populated by the gateway via ``set_task_counts`` if available;
-        otherwise they default to 0.  We do NOT inspect asyncio loops here
-        (that would require the loop and could race).
-        """
-        with self._lock:
-            return {
-                "background_active": self._tasks_background,
-                "cleanup_active": self._tasks_cleanup,
-            }
 
     def set_task_counts(
         self, background_active: int = 0, cleanup_active: int = 0

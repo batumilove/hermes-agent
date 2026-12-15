@@ -2,7 +2,8 @@
 
 Only process identity and executable basename are persisted. This collector
 never terminates a process or changes runtime state; its caller bounds the
-wall-clock budget off the event loop.
+wall-clock budget off the event loop. ``hermes-ops/scripts/gateway-diagnostics``
+reads the artifact back; nothing in the gateway does.
 """
 from __future__ import annotations
 
@@ -14,24 +15,29 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.shutdown_forensics import _read_proc_field
+from hermes_cli._subprocess_compat import process_start_time_stdlib
 
 logger = logging.getLogger(__name__)
 
+_MAX_RESIDUAL_MEMBERS = 64
+_CGROUP_PROCS_READ_CHARS = 4096
 
-def _default_gateway_remaining_pids() -> list[int]:
+
+def _default_gateway_remaining_pids() -> tuple[list[int], bool]:
     """Discover remaining processes in our own cgroup (Linux only).
 
     Bounded discovery: derives the unified (cgroup-v2) path from the
     ``0::/path`` entry of ``/proc/self/cgroup`` and performs ONE direct
     read of ``/sys/fs/cgroup/<path>/cgroup.procs``.  No global /proc
     enumeration, no subprocesses.  Pure stdlib, best-effort, never
-    raises.  Returns ``[]`` on non-v2 systems or any read failure.
+    raises.  Returns ``([], False)`` on non-v2 systems or any read
+    failure. The flag reports data beyond the bounded read.
     """
     try:
         with open("/proc/self/cgroup", encoding="utf-8") as fh:
             lines = fh.read(4096).splitlines()
     except (OSError, ValueError):
-        return []
+        return [], False
     v2_path = ""
     for line in lines:
         parts = line.split(":", 2)
@@ -40,21 +46,22 @@ def _default_gateway_remaining_pids() -> list[int]:
             break
     if not v2_path:
         # No unified (v2) membership → bounded discovery unavailable.
-        return []
+        return [], False
     try:
         with open(
             f"/sys/fs/cgroup{v2_path}/cgroup.procs", encoding="utf-8"
         ) as fh:
-            procs_text = fh.read(4096)
+            procs_text = fh.read(_CGROUP_PROCS_READ_CHARS + 1)
     except (OSError, ValueError):
-        return []
-    if len(procs_text) == 4096 and not procs_text.endswith("\n"):
-        procs_text = procs_text.rsplit("\n", 1)[0]
+        return [], False
+    read_cut = len(procs_text) > _CGROUP_PROCS_READ_CHARS
+    if read_cut:
+        procs_text = procs_text[:_CGROUP_PROCS_READ_CHARS].rpartition("\n")[0]
     pids: list[int] = []
     for token in procs_text.split():
         if token.isdigit():
             pids.append(int(token))
-    return pids
+    return pids, read_cut
 
 
 def _registry_registered_pids() -> Optional[set]:
@@ -116,16 +123,6 @@ def _redacted_command_description(pid: int) -> Optional[str]:
     return "[redacted]"
 
 
-def _process_start_ticks(pid: int) -> int | None:
-    """Bounded Linux stat read; field22 follows the parenthesized command."""
-    try:
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
-            fields = handle.read(4096).rsplit(")", 1)[1].split()
-        return int(fields[19])
-    except (OSError, ValueError, IndexError):
-        return None
-
-
 def _residual_process_record(pid: int, registered: set | None) -> dict[str, Any]:
     record: dict[str, Any] = {"pid": pid}
     ppid = _read_proc_field(pid, "PPid")
@@ -138,7 +135,7 @@ def _residual_process_record(pid: int, registered: set | None) -> dict[str, Any]
         value = _read_proc_field(pid, key.title())
         if value is not None:
             record[key] = value[:limit]
-    start = _process_start_ticks(pid)
+    start = process_start_time_stdlib(pid)
     if start is not None:
         record["start_ticks"] = start
     command = _redacted_command_description(pid)
@@ -169,23 +166,35 @@ def capture_residual_children(
 
     Discovery reads the current cgroup-v2 membership file once and excludes
     the gateway itself. Registry failure is unknown membership, not absence.
-    Any discovery/persistence error returns None so shutdown can continue.
-    The caller enforces its remaining aggregate deadline off the event loop.
+    ``omissions`` records when either the read or the process census was
+    truncated. Any discovery/persistence
+    error returns None so shutdown can continue. The caller enforces its
+    remaining aggregate deadline off the event loop.
     """
     try:
         self_pid = os.getpid()
-        discover = remaining_pids_fn or _default_gateway_remaining_pids
-        residual = [pid for pid in islice(discover() or [], 65) if isinstance(pid, int) and pid != self_pid]
+        if remaining_pids_fn is None:
+            discovered, discovery_cut = _default_gateway_remaining_pids()
+        else:
+            discovered, discovery_cut = remaining_pids_fn() or [], False
+        members = islice(discovered, _MAX_RESIDUAL_MEMBERS + 2)
+        residual = [pid for pid in members if isinstance(pid, int) and pid != self_pid]
         if not residual:
             return None
         registered = _registered_pids(registered_pids_fn or _registry_registered_pids)
-        children = [_residual_process_record(pid, registered) for pid in residual[:64]]
+        children = [_residual_process_record(pid, registered) for pid in residual[:_MAX_RESIDUAL_MEMBERS]]
+        omissions: list[str] = []
+        if len(residual) > len(children):
+            omissions.append("residual_truncated")
+        if discovery_cut:
+            omissions.append("cgroup_procs_read_truncated")
         if artifact_path is None:
             from hermes_constants import get_hermes_home
             artifact_path = get_hermes_home() / "logs" / "gateway-shutdown-children.json"
         snapshot = {
             "ts": time.time(), "phase": str(phase)[:64],
             "deadline_remaining_s": deadline_remaining, "self_pid": self_pid, "children": children,
+            "omissions": omissions,
         }
         from utils import atomic_json_write
         atomic_json_write(artifact_path, snapshot, default=str)
