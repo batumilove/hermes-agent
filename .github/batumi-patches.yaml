@@ -1429,6 +1429,15 @@ patches:
   retirement: Remove when upstream serializes every equivalent lifecycle mutation caller with a durable
     profile-wide lease, exact provenance binding, crash-orphan exclusion, tamper-resistant release, explicit
     reconciliation, and matching cross-controller tests.
+- id: mcp-loopback-tls-server
+  kind: compatibility
+  rationale: Keep the loopback MCP server on a native TLS server context after client truststore injection.
+    Exercise both client certificate rejection and successful authenticated requests on macOS.
+  paths:
+  - tests/tools/mcp/fixtures/fake_mcp_server.py
+  tests:
+  - scripts/run_tests.sh tests/tools/mcp/test_mcp_http_lifecycle.py
+  retirement: Remove when upstream isolates the TLS server from the client trust provider.
 - id: upstream-sync-review-remediation
   kind: core
   rationale: 'Correct defects found during exact-head review of the imported upstream reconciliation:
@@ -2696,16 +2705,6 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_profiles_sidebar_scope.py
   retirement: Remove when upstream carries equivalent endpoint-level coverage that rejects heavyweight
     profile inventory while preserving default and named-profile results.
-- id: gateway-shutdown-durable-lookup-backport
-  kind: compatibility
-  rationale: Preserve queued text on a failed durable session lookup so a fallback key cannot
-    append it to a different conversation.
-  paths:
-  - gateway/session_recovery.py
-  - tests/gateway/test_shutdown_flush_store_key.py
-  tests:
-  - scripts/run_tests.sh tests/gateway/test_shutdown_flush_store_key.py
-  retirement: Remove when the accepted upstream baseline includes c492a88c4d.
 - id: nous-oauth-refresh-stampede-backport
   kind: compatibility
   rationale: Prevent concurrent Hermes processes from repeatedly rotating the same single-use Nous OAuth
