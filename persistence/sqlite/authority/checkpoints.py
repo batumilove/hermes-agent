@@ -1,0 +1,426 @@
+"""``CheckpointRepository`` on SQLite: the bound profile's continuity checkpoints in ``checkpoint_plans`` and
+``checkpoint_steps``. Every write verb reads first (an exact retry or a spent plan answers without a write) and then
+runs the same checks again inside its one transaction, where the admission row it names is the fence; the delegation
+ledger a ``child`` step verifies against is read on the same connection."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Mapping
+from typing import Any
+
+from persistence.authority.checkpoints import (
+    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
+    StepRecord, plan_provenance, validate_steps, value_digest)
+from persistence.core.canonical import canonical_dumps
+from persistence.core.errors import AuthorityRefusal
+
+from .._backend import SQLiteStore, register_repository
+from ._runtime import _admission, _epoch, refused
+
+__all__ = ["SQLiteCheckpointRepository"]
+
+_PLAN_KEY = "admission_id=? AND owner_epoch=? AND generation=?"
+_STEP_KEY = f"{_PLAN_KEY} AND step=?"
+_RECOVER_SQL = (
+    "INSERT INTO checkpoint_steps(admission_id,owner_epoch,generation,step,state,value,digest,attempts,updated_at) "
+    "VALUES(?,?,?,?,'recovered',?,?,0,?) ON CONFLICT(admission_id,owner_epoch,generation,step) DO UPDATE SET "
+    "state='recovered',value=excluded.value,digest=excluded.digest,updated_at=excluded.updated_at "
+    "WHERE checkpoint_steps.state!='recovered'")
+_ATTEMPT_SQL = (
+    "INSERT INTO checkpoint_steps(admission_id,owner_epoch,generation,step,state,attempts,updated_at) "
+    "VALUES(?,?,?,?,'open',1,?) ON CONFLICT(admission_id,owner_epoch,generation,step) DO UPDATE SET "
+    "attempts=checkpoint_steps.attempts+1,updated_at=excluded.updated_at WHERE checkpoint_steps.state='open'")
+
+
+def _now(now) -> float:
+    if now is None:
+        return time.time()
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or now <= 0:
+        raise AuthorityRefusal("invalid_params", field="now")
+    return float(now)
+
+
+def _claim(conn, epoch: int, admission_id: str, generation: int):
+    """The admission row at the caller's epoch and generation: the fence order of ``register``."""
+    _epoch(conn, epoch)
+    row = _admission(conn, admission_id)
+    if type(generation) is not int or row["generation"] != generation:
+        raise AuthorityRefusal("stale_generation")
+    return row
+
+
+def _live_claim(conn, epoch: int, admission_id: str, generation: int):
+    """The admission row ``started`` under ``(epoch, generation)``: the only claim that registers or checkpoints."""
+    row = _claim(conn, epoch, admission_id, generation)
+    if row["status"] != "started" or row["owner_epoch"] != epoch:
+        raise AuthorityRefusal("stale_generation")
+    return row
+
+
+def _plan(conn, admission_id: str, owner_epoch: int, generation: int):
+    return conn.execute(f"SELECT * FROM checkpoint_plans WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation)).fetchone()
+
+
+def _step(conn, admission_id: str, owner_epoch: int, generation: int, step: int):
+    return conn.execute(f"SELECT * FROM checkpoint_steps WHERE {_STEP_KEY}", (admission_id, owner_epoch, generation, step)).fetchone()
+
+
+def _steps(conn, admission_id: str, owner_epoch: int, generation: int) -> dict[int, Any]:
+    return {row["step"]: row for row in conn.execute(
+        f"SELECT * FROM checkpoint_steps WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))}
+
+
+def _planned(plan) -> list[CheckpointStep]:
+    return [CheckpointStep(kind, name, digest) for kind, name, digest in json.loads(plan["steps_json"])]
+
+
+def _record(plan) -> CheckpointRecord:
+    return CheckpointRecord(admission_id=plan["admission_id"], owner_epoch=plan["owner_epoch"], generation=plan["generation"],
+                            scope=plan["scope"], steps=tuple(_planned(plan)), max_attempts=plan["max_attempts"],
+                            expires_at=plan["expires_at"], active=bool(plan["active"]), exhausted=bool(plan["exhausted"]),
+                            producer=plan["producer"], provenance=plan["provenance"], registered_at=plan["registered_at"])
+
+
+def _step_record(plan, index: int, state) -> StepRecord:
+    step = _planned(plan)[index]
+    return StepRecord(step=index, kind=step.kind, name=step.name, state=state["state"], digest=state["digest"],
+                      attempts=state["attempts"], updated_at=state["updated_at"])
+
+
+def _provenance(plan) -> str:
+    """The provenance digest recomputed over the stored row; equal to ``provenance`` while the row is as registered."""
+    record = _record(plan)
+    return plan_provenance(admission_id=record.admission_id, owner_epoch=record.owner_epoch, generation=record.generation,
+                           scope=record.scope, steps=record.steps, max_attempts=record.max_attempts,
+                           expires_at=record.expires_at, producer=record.producer, registered_at=record.registered_at)
+
+
+def _verified(state, step: CheckpointStep) -> bool:
+    """A recorded or recovered step still carries the bytes it was verified by, and the plan's pin when it has one."""
+    value = state["value"]
+    return (isinstance(value, bytes) and state["digest"] == value_digest(value)
+            and (step.digest is None or state["digest"] == step.digest))
+
+
+def _conflict(field: str, detail: str | None = None) -> AuthorityRefusal:
+    return AuthorityRefusal("admission_conflict", field=field, detail=detail)
+
+
+def _ledger_value(conn, delegation_id: str) -> bytes:
+    """The completed child's result as the ledger stored it; anything else is not a result yet."""
+    row = conn.execute("SELECT state, result_json FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
+    if row is None or row["state"] != "completed":
+        raise _conflict("ledger", None if row is None else f"delegation {delegation_id} is {row['state']}")
+    return (row["result_json"] or "").encode("utf-8")
+
+
+def _recorded_before(conn, admission_id: str, owner_epoch: int, generation: int, step: int) -> int:
+    """How many of the steps before ``step`` are recorded or recovered (a step never touched has no row)."""
+    return conn.execute(f"SELECT COUNT(*) FROM checkpoint_steps WHERE {_PLAN_KEY} AND step<? AND state!='open'",
+                        (admission_id, owner_epoch, generation, step)).fetchone()[0]
+
+
+def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None, now: float):
+    """Where the plan stands and the one write, if any, that moves it: ``(outcome, action)``, ``action`` ``None``
+    (nothing to write), ``("recover", step, owner_epoch, value, digest)`` or ``("attempt", step, owner_epoch)``. Every
+    check runs on ``conn``, so the read-first call and the write's re-run see the same rows."""
+    row = _claim(conn, epoch, admission_id, generation)
+    if row["status"] == "terminal":
+        return ResumeOutcome("hold", None, "published"), None
+    if row["status"] == "queued":
+        raise AuthorityRefusal("stale_generation")
+    if row["status"] == "started" and row["owner_epoch"] != epoch:
+        return ResumeOutcome("hold", None, "live_owner"), None
+    plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+    if plan is None:
+        return ResumeOutcome("hold", None, "no_plan"), None
+    if _provenance(plan) != plan["provenance"]:
+        return ResumeOutcome("hold", None, "provenance"), None
+    if not plan["active"]:
+        return ResumeOutcome("hold", None, "inactive"), None
+    owner_epoch = plan["owner_epoch"]
+    steps = _planned(plan)
+    states = _steps(conn, admission_id, owner_epoch, generation)
+    if plan["exhausted"]:
+        first_open = next((i for i in range(len(steps)) if i not in states or states[i]["state"] != "recovered"), None)
+        return ResumeOutcome("exhausted", first_open, "attempts"), None
+    if plan["expires_at"] <= now:
+        return ResumeOutcome("hold", None, "expired"), None
+    for index, step in enumerate(steps):
+        state = states.get(index)
+        if state is not None and state["state"] == "recovered":
+            changed = readbacks is not None and index in readbacks and readbacks[index] != state["value"]
+            if changed or not _verified(state, step):
+                return ResumeOutcome("hold", index, "unverified"), None
+            continue
+        if state is not None and state["state"] == "recorded":
+            if not _verified(state, step):
+                return ResumeOutcome("hold", index, "unverified"), None
+            return ResumeOutcome("progress", index, None), ("recover", index, owner_epoch, state["value"], state["digest"])
+        if step.kind == "read":
+            return ResumeOutcome("hold", index, "unrecorded"), None
+        if step.kind == "child":
+            ledger = conn.execute("SELECT state FROM async_delegations WHERE delegation_id=?", (step.name,)).fetchone()
+            if ledger is None or ledger["state"] == "running":
+                return ResumeOutcome("hold", index, "uncertain"), None
+            if ledger["state"] != "completed":
+                return ResumeOutcome("hold", index, "failed"), ("attempt", index, owner_epoch)
+            value = _ledger_value(conn, step.name)
+            return ResumeOutcome("progress", index, None), ("recover", index, owner_epoch, value, value_digest(value))
+        readback = None if readbacks is None else readbacks.get(index)
+        if readback is None:
+            return ResumeOutcome("hold", index, "awaiting_readback"), None
+        if value_digest(readback) != step.digest:
+            return ResumeOutcome("hold", index, "failed"), ("attempt", index, owner_epoch)
+        return ResumeOutcome("progress", index, None), ("recover", index, owner_epoch, readback, step.digest)
+    return ResumeOutcome("ready", None, None), None
+
+
+class SQLiteCheckpointRepository:
+    """The continuity checkpoints of the bound profile's ``state.db``."""
+
+    def __init__(self, store: SQLiteStore) -> None:
+        self._store = store
+
+    # Writes
+
+    def register(self, *, epoch: int, admission_id: str, generation: int, steps, expires_at: float,
+                 max_attempts: int = CHECKPOINT_MAX_ATTEMPTS, now: float | None = None) -> tuple[CheckpointRecord, bool]:
+        planned = validate_steps(steps)
+        if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or expires_at <= 0:
+            raise AuthorityRefusal("invalid_params", field="expires_at")
+        if type(max_attempts) is not int or not 1 <= max_attempts <= CHECKPOINT_MAX_ATTEMPTS:
+            raise AuthorityRefusal("invalid_params", field="max_attempts")
+        now = _now(now)
+        if expires_at <= now:
+            raise AuthorityRefusal("invalid_params", field="expires_at")
+        steps_text = canonical_dumps([[step.kind, step.name, step.digest] for step in planned])
+        holder = self._store.holder()
+
+        def replay(plan) -> CheckpointRecord | None:
+            """The exact retry's record, a conflict naming the first difference, or ``None`` when no plan is stored."""
+            if plan is None:
+                return None
+            for field, stored, given in (("steps", plan["steps_json"], steps_text), ("expires_at", plan["expires_at"], expires_at),
+                                         ("max_attempts", plan["max_attempts"], max_attempts)):
+                if stored != given:
+                    raise _conflict(field)
+            return _record(plan)
+
+        def write(conn):
+            row = _live_claim(conn, epoch, admission_id, generation)
+            found = replay(_plan(conn, admission_id, epoch, generation))
+            if found is not None:
+                return found, False
+            producer = conn.execute("SELECT instance_id FROM runtime_epoch WHERE singleton=1").fetchone()[0]
+            provenance = plan_provenance(admission_id=admission_id, owner_epoch=epoch, generation=generation,
+                                         scope=row["target_session_id"], steps=planned, max_attempts=max_attempts,
+                                         expires_at=float(expires_at), producer=producer, registered_at=now)
+            conn.execute("INSERT INTO checkpoint_plans(admission_id,owner_epoch,generation,scope,steps_json,max_attempts,"
+                         "expires_at,active,exhausted,producer,provenance,registered_at) VALUES(?,?,?,?,?,?,?,1,0,?,?,?)",
+                         (admission_id, epoch, generation, row["target_session_id"], steps_text, max_attempts,
+                          float(expires_at), producer, provenance, now))
+            return _record(_plan(conn, admission_id, epoch, generation)), True
+
+        with refused():
+            with holder._read_ctx() as conn:
+                found = replay(_plan(conn, admission_id, epoch, generation))
+            if found is not None:
+                return found, False
+            return holder._execute_write(write)
+
+    def record(self, *, epoch: int, admission_id: str, generation: int, step: int, value: bytes | None = None,
+               now: float | None = None) -> StepRecord:
+        if type(step) is not int or step < 0:
+            raise AuthorityRefusal("invalid_params", field="step")
+        if value is not None and (not isinstance(value, bytes) or len(value) > CHECKPOINT_VALUE_MAX_BYTES):
+            raise AuthorityRefusal("invalid_params", field="value")
+        now = _now(now)
+        holder = self._store.holder()
+
+        def standing(conn):
+            """``(plan, state, kind)`` under the live claim: ``state`` the step's row, ``kind`` ``None`` when the step
+            is already recorded or recovered and the given value is the stored one (a child's: the ledger still answers it)."""
+            row = _live_claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            if not plan["active"]:
+                raise _conflict("plan")
+            planned = _planned(plan)
+            if step >= len(planned):
+                raise AuthorityRefusal("invalid_params", field="step")
+            kind = planned[step].kind
+            if (kind == "child") != (value is None):
+                raise AuthorityRefusal("invalid_params", field="value")
+            state = _step(conn, admission_id, plan["owner_epoch"], generation, step)
+            if state is not None and state["state"] != "open":
+                stored = _ledger_value(conn, planned[step].name) if kind == "child" else value
+                if stored != state["value"]:
+                    raise _conflict("value")
+                return plan, state, None
+            if _recorded_before(conn, admission_id, plan["owner_epoch"], generation, step) != step:
+                raise _conflict("step")
+            return plan, state, kind
+
+        def verified_value(conn, kind, planned) -> tuple[bytes, str]:
+            """The step's bytes and their digest, under the plan's pin; a child's bytes are the ledger's completion."""
+            if kind == "child":
+                bytes_ = _ledger_value(conn, planned[step].name)
+            else:
+                bytes_ = value
+            digest = value_digest(bytes_)
+            if planned[step].digest is not None and digest != planned[step].digest:
+                raise _conflict("digest")
+            return bytes_, digest
+
+        def write(conn):
+            plan, state, kind = standing(conn)
+            if kind is None:
+                return _step_record(plan, step, state)
+            bytes_, digest = verified_value(conn, kind, _planned(plan))
+            conn.execute(
+                "INSERT INTO checkpoint_steps(admission_id,owner_epoch,generation,step,state,value,digest,attempts,updated_at) "
+                "VALUES(?,?,?,?,'recorded',?,?,0,?) ON CONFLICT(admission_id,owner_epoch,generation,step) DO UPDATE SET "
+                "state='recorded',value=excluded.value,digest=excluded.digest,updated_at=excluded.updated_at "
+                "WHERE checkpoint_steps.state='open'",
+                (admission_id, plan["owner_epoch"], generation, step, bytes_, digest, now))
+            return _step_record(plan, step, _step(conn, admission_id, plan["owner_epoch"], generation, step))
+
+        with refused():
+            with holder._read_ctx() as conn:
+                plan, state, kind = standing(conn)
+                if kind is None:
+                    return _step_record(plan, step, state)
+            return holder._execute_write(write)
+
+    def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
+        if type(step) is not int or step < 0:
+            raise AuthorityRefusal("invalid_params", field="step")
+        now = _now(now)
+        holder = self._store.holder()
+
+        def open_step(conn):
+            """``(plan, state)`` of the plan's open ``step`` under the live claim: ``state`` its row, ``None`` when
+            no attempt touched it yet or the plan's attempts are already spent (``plan`` says which)."""
+            row = _live_claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            if not plan["active"]:
+                raise _conflict("plan")
+            if plan["exhausted"]:
+                return plan, None
+            if step >= len(_planned(plan)):
+                raise AuthorityRefusal("invalid_params", field="step")
+            state = _step(conn, admission_id, plan["owner_epoch"], generation, step)
+            if state is not None and state["state"] != "open":
+                raise _conflict("step")
+            return plan, state
+
+        def write(conn):
+            plan, _state = open_step(conn)
+            if plan["exhausted"]:
+                return _record(plan)
+            conn.execute(_ATTEMPT_SQL, (admission_id, plan["owner_epoch"], generation, step, now))
+            attempts = _step(conn, admission_id, plan["owner_epoch"], generation, step)["attempts"]
+            if attempts >= plan["max_attempts"]:
+                conn.execute(f"UPDATE checkpoint_plans SET exhausted=1 WHERE {_PLAN_KEY}", (admission_id, plan["owner_epoch"], generation))
+            return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
+
+        with refused():
+            with holder._read_ctx() as conn:
+                plan, _state = open_step(conn)
+                if plan["exhausted"]:
+                    return _record(plan)
+            return holder._execute_write(write)
+
+    def revoke(self, *, epoch: int, admission_id: str, generation: int, now: float | None = None) -> CheckpointRecord:
+        _now(now)
+        holder = self._store.holder()
+
+        def standing(conn):
+            """The plan at the claim the caller's fences name; its record alone once it is already inactive."""
+            row = _claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            return plan
+
+        def write(conn):
+            plan = standing(conn)
+            if not plan["active"]:
+                return _record(plan)
+            conn.execute(f"UPDATE checkpoint_plans SET active=0 WHERE {_PLAN_KEY} AND active=1",
+                         (admission_id, plan["owner_epoch"], generation))
+            return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
+
+        with refused():
+            with holder._read_ctx() as conn:
+                plan = standing(conn)
+                if not plan["active"]:
+                    return _record(plan)
+            return holder._execute_write(write)
+
+    def resume(self, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None = None,
+               now: float | None = None) -> ResumeOutcome:
+        if readbacks is not None:
+            for index, readback in readbacks.items():
+                if type(index) is not int or not isinstance(readback, bytes) or len(readback) > CHECKPOINT_VALUE_MAX_BYTES:
+                    raise AuthorityRefusal("invalid_params", field="readbacks")
+        now = _now(now)
+        holder = self._store.holder()
+
+        def write(conn):
+            outcome, action = _advance(conn, epoch=epoch, admission_id=admission_id, generation=generation,
+                                       readbacks=readbacks, now=now)
+            if action is None:
+                return outcome
+            if action[0] == "recover":
+                _, index, owner_epoch, value, digest = action
+                conn.execute(_RECOVER_SQL, (admission_id, owner_epoch, generation, index, value, digest, now))
+                return outcome
+            _, index, owner_epoch = action
+            conn.execute(_ATTEMPT_SQL, (admission_id, owner_epoch, generation, index, now))
+            attempts = _step(conn, admission_id, owner_epoch, generation, index)["attempts"]
+            bound = _plan(conn, admission_id, owner_epoch, generation)["max_attempts"]
+            if attempts < bound:
+                return ResumeOutcome("hold", index, "failed")
+            conn.execute(f"UPDATE checkpoint_plans SET exhausted=1 WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))
+            return ResumeOutcome("exhausted", index, "attempts")
+
+        with refused():
+            with holder._read_ctx() as conn:
+                outcome, action = _advance(conn, epoch=epoch, admission_id=admission_id, generation=generation,
+                                           readbacks=readbacks, now=now)
+            if action is None:
+                return outcome
+            return holder._execute_write(write)
+
+    # Reads
+
+    def plan(self, *, admission_id: str, generation: int) -> CheckpointRecord | None:
+        with refused():
+            with self._store.holder()._read_ctx() as conn:
+                row = conn.execute("SELECT * FROM checkpoint_plans WHERE admission_id=? AND generation=?",
+                                   (admission_id, generation)).fetchone()
+        return None if row is None else _record(row)
+
+    def artifacts(self, *, admission_id: str, generation: int) -> tuple[Artifact, ...]:
+        with refused():
+            with self._store.holder()._read_ctx() as conn:
+                rows = conn.execute(
+                    "SELECT s.step, p.steps_json, s.value FROM checkpoint_steps s JOIN checkpoint_plans p "
+                    "ON p.admission_id=s.admission_id AND p.owner_epoch=s.owner_epoch AND p.generation=s.generation "
+                    "WHERE s.admission_id=? AND s.generation=? AND s.state='recovered' ORDER BY s.step",
+                    (admission_id, generation)).fetchall()
+        artifacts = []
+        for row in rows:
+            kind, name, _digest = json.loads(row["steps_json"])[row["step"]]
+            artifacts.append(Artifact(step=row["step"], kind=kind, name=name, value=row["value"]))
+        return tuple(artifacts)
+
+
+register_repository("checkpoints", SQLiteCheckpointRepository, {"durable_admissions": True})
