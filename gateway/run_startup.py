@@ -11,6 +11,7 @@ import asyncio
 from agent.async_utils import run_sync_in_detached_daemon_thread
 import dataclasses
 import faulthandler
+import hashlib
 import logging
 import os
 import signal
@@ -157,6 +158,8 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
             session_tasks = getattr(adapter, "_session_tasks", {})
             task = session_tasks.get(session_key) if isinstance(session_tasks, dict) else None
             if task is not None:
+                logger.info("Restart auto-resume dispatched session_key_sha256=%s",
+                            hashlib.sha256(session_key.encode()).hexdigest()[:16])
                 await asyncio.shield(task)
         finally:
             # Release the pre-claimed slot if handle_message raised before _handle_message took ownership.

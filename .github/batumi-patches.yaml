@@ -5,6 +5,19 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: startup-resume-and-systemd-teardown
+  kind: operations
+  rationale: Record a short session digest when a startup resume task is dispatched and give
+    systemd time to finish SIGTERM teardown before a forced update escalates.
+  paths:
+  - gateway/run_startup.py
+  - hermes_cli/update_cmd_force_stop.py
+  - tests/gateway/test_turn_origin.py
+  - tests/hermes_cli/test_update_force_stop.py
+  - apps/docs/content/en/getting-started/updating.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_turn_origin.py tests/hermes_cli/test_update_force_stop.py
+  retirement: Remove once upstream provides equivalent resume attribution and supervisor deadlines.
 - id: completion-retry-test-clock
   kind: compatibility
   rationale: Advance simulated retry time only after the retained delivery task settles.

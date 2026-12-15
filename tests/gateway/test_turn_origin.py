@@ -5,6 +5,8 @@ person's interrupted turn and a late /steer drained after a wake all run ``inter
 wake's event, and read ``None``. A process notification names itself at its producer, and the name
 is read back from the committed admission's identity at restore; any other row restores as ``None``.
 """
+import hashlib
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -214,7 +216,7 @@ async def test_interrupt_text_run_as_the_next_turn_after_a_wake_is_not_the_wake(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", [None, "process_notification"])
-async def test_a_restart_resume_of_an_interrupted_turn_reads_no_origin(named):
+async def test_a_restart_resume_of_an_interrupted_turn_reads_no_origin(named, caplog):
     """The restart resume (``_schedule_startup_auto_resume``) re-runs a person's interrupted turn as an
     empty ``internal`` event through ``_run_startup_resume_event``: no producer named it, so the turn
     the adapter hands on reads ``None``. The ``named`` case shows the same path keeps an origin a
@@ -224,9 +226,11 @@ async def test_a_restart_resume_of_an_interrupted_turn_reads_no_origin(named):
     adapter = HookRecordingAdapter()
     runner = _make_runner(adapter)
     seen = []
+    event = MessageEvent(text="", message_type=MessageType.TEXT, source=_source(), internal=True)
+    session_key = adapter._event_session_key(event)
 
     async def handler(event):
-        tokens = set_session_vars(platform="telegram", chat_id="-100", session_key=KEY, session_id="s1",
+        tokens = set_session_vars(platform="telegram", chat_id="-100", session_key=session_key, session_id="s1",
                                   turn_event=event)
         try:
             seen.append((event.internal, turn_origin()))
@@ -234,9 +238,12 @@ async def test_a_restart_resume_of_an_interrupted_turn_reads_no_origin(named):
             clear_session_vars(tokens)
 
     adapter.set_message_handler(handler)
-    event = MessageEvent(text="", message_type=MessageType.TEXT, source=_source(), internal=True)
     event.set_turn_origin(named)
-    await runner._run_startup_resume_event(adapter, event, KEY)
+    with caplog.at_level(logging.INFO, logger="gateway.run"):
+        await runner._run_startup_resume_event(adapter, event, session_key)
+    dispatches = [message for message in caplog.messages if message.startswith("Restart auto-resume dispatched")]
+    digest = hashlib.sha256(session_key.encode()).hexdigest()[:16]
+    assert dispatches == [f"Restart auto-resume dispatched session_key_sha256={digest}"]
     await async_wait_until(lambda: seen, timeout=10, what="the resumed turn")
     assert seen == [(True, named)]
 
