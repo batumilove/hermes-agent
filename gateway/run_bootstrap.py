@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import logging
 import os
+import secrets
 import sys
 import threading
 import time
@@ -359,6 +360,7 @@ async def _start_gateway_start_control_socket(runner):
         # manager) relaunches after the code swap.
         _main_loop = asyncio.get_running_loop()
         _pause_for_update_previous: Optional[bool] = None
+        _release_owner = None
 
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
@@ -369,11 +371,12 @@ async def _start_gateway_start_control_socket(runner):
                 _drain = 0.0 if force else float(_get_restart_drain_timeout())
             except Exception:
                 _drain = 30.0
+            release_id = secrets.token_hex(16)
             accepted_box: list = []
             _done = threading.Event()
 
             def _request() -> None:
-                nonlocal _pause_for_update_previous
+                nonlocal _pause_for_update_previous, _release_owner
                 try:
                     if only_if_draining and not getattr(runner, "_restart_requested", False):
                         accepted_box.append("not_draining")
@@ -385,6 +388,7 @@ async def _start_gateway_start_control_socket(runner):
                         if _pause_for_update_previous is None:
                             _pause_for_update_previous = bool(getattr(runner, "_pause_for_update", False))
                         runner._pause_for_update = True
+                        _release_owner = (release_id, runner._restart_task) if not force else None
                     accepted_box.append(accepted)
                     accepted_box.append(runner._describe_active_work())
                     accepted_box.append(bool(accepted and not force and was_waiting))
@@ -402,23 +406,32 @@ async def _start_gateway_start_control_socket(runner):
             adopted = bool(len(accepted_box) > 2 and accepted_box[2])
             return {
                 "pausing": accepted, "already_stopping": not accepted,
-                "adopted_existing": adopted,
+                "adopted_existing": adopted, "release_id": release_id if accepted and not force else None,
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
 
-        def _cancel_update_pause_handler() -> dict:
+        def _release_update_pause_handler(params: dict) -> dict:
+            # A distinct verb keeps old gateways from silently ignoring the ownership check.
+            return _cancel_update_pause_handler(params.get("release_id") or "")
+
+        def _cancel_update_pause_handler(release_id=None) -> dict:
             """Cancel a pending restart-when-idle wait (or restore an adopted restart) before teardown."""
             outcome_box: list[dict[str, bool]] = []
             _done = threading.Event()
 
             def _cancel() -> None:
-                nonlocal _pause_for_update_previous
+                nonlocal _pause_for_update_previous, _release_owner
                 try:
+                    # Compare on the loop, immediately before cancellation. Even the same
+                    # gateway can have adopted another update or started a different wait.
+                    if release_id is not None and _release_owner != (release_id, runner._restart_task):
+                        return
                     from gateway.restart_when_idle import cancel_update_pause
                     outcome = cancel_update_pause(runner)
                     if outcome.get("cancelled") or outcome.get("plan_restored"):
                         runner._pause_for_update = bool(_pause_for_update_previous) if outcome.get("plan_restored") else False
                         _pause_for_update_previous = None
+                        _release_owner = None
                     outcome_box.append(outcome)
                 finally:
                     _done.set()
@@ -461,6 +474,7 @@ async def _start_gateway_start_control_socket(runner):
         _control_server = GatewayControlServer(
             verb_handlers={"status": _live_status_handler, "pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
+                           "release-update-pause": _release_update_pause_handler,
                            "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
