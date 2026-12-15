@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import socket
+import ssl
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -543,15 +544,23 @@ class RunningFakeHttpMcpServer:
                 host="127.0.0.1",
             )
         wrapped = _FaultASGIWrapper(starlette_app, self.faults)
-        cfg_kwargs: dict[str, Any] = {"host": "127.0.0.1", "port": self.port, "log_level": "critical"}
+        config = uvicorn.Config(wrapped, host="127.0.0.1", port=self.port, log_level="critical",
+                                ssl_certfile=self.ssl_certfile, ssl_keyfile=self.ssl_keyfile)
         if self.ssl_certfile:
-            cfg_kwargs["ssl_certfile"] = self.ssl_certfile
-            cfg_kwargs["ssl_keyfile"] = self.ssl_keyfile
+            # Client setup may have injected truststore into ssl. Its client-only
+            # wrapper cannot serve the next loopback TLS connection on macOS.
+            from agent.ssl_verify import _stdlib_ssl_context_class
+
+            config.load()
+            server_context = _stdlib_ssl_context_class()
+            context = server_context(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(self.ssl_certfile, self.ssl_keyfile)
             if self.ssl_ca_certs:
-                cfg_kwargs["ssl_ca_certs"] = self.ssl_ca_certs
+                context.load_verify_locations(self.ssl_ca_certs)
             if self.ssl_cert_reqs is not None:
-                cfg_kwargs["ssl_cert_reqs"] = self.ssl_cert_reqs
-        config = uvicorn.Config(wrapped, **cfg_kwargs)
+                # The stdlib setter looks up the injected ssl.SSLContext and recurses.
+                super(server_context, server_context).verify_mode.__set__(context, self.ssl_cert_reqs)
+            config.ssl = context
         self._server = uvicorn.Server(config)
 
         def _serve() -> None:
