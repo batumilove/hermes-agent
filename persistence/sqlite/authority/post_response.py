@@ -198,7 +198,7 @@ class SessionPostResponseMixin:
             # identity hit. Returning success for a changed final response
             # would falsely tell the caller that its barrier is durable.
             existing = conn.execute(
-                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile, routing_metadata
+                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile, turn_token, routing_metadata
                    FROM delivery_obligations WHERE obligation_id=?""",
                 (obligation_id,),
             ).fetchone()
@@ -209,6 +209,7 @@ class SessionPostResponseMixin:
                 str(thread_id) if thread_id is not None else None,
                 str(content),
                 adapter_profile,
+                str(turn_token) if turn_token else None,
             )
             if existing is not None:
                 if tuple(existing)[:-1] != expected_obligation or json.loads(existing[-1] or "{}") != (routing_metadata or {}):
