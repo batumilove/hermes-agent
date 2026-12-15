@@ -225,7 +225,7 @@ def test_a_shifting_readback_mapping_cannot_slip_past_the_limit(seeded, backend,
         def items(self):
             return [(0, b"ok")]
 
-    path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
+    _path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
     store.checkpoints.register(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
                                steps=[effect_step("PR-407", b"merged")], expires_at=EXPIRES, now=NOW)
     with counted_transactions(store.holder()) as counts:
