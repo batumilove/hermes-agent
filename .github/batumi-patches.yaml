@@ -2400,6 +2400,7 @@ patches:
   - plugins/platforms/telegram/adapter.py
   - tests/gateway/test_delivery_ledger.py
   - tests/gateway/test_delivery_ledger_producer.py
+  - tests/gateway/test_crash_left_reply_dedupe.py
   - tests/gateway/test_api_server_active_work_drain.py
   - tests/gateway/test_gateway_shutdown.py
   - tests/gateway/test_restart_drain.py

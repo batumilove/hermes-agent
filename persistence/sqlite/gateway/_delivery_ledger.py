@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional, TypeVar
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER, OBLIGATION_MAX_ATTEMPTS, OBLIGATION_MAX_ROWS, OBLIGATION_RECONNECTED_MARKER,
     OBLIGATION_RETENTION_SECONDS, OBLIGATION_STALE_AFTER_SECONDS, ClaimedObligation, FailedObligationRow, OwnerStamp,
-    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_flood_error,
+    RecordedOwner, RetryCandidate, RetryDue, flood_not_before, is_crash_left_duplicate, is_flood_error,
 )
 from sqlite_support import add_column_if_missing
 
@@ -55,6 +55,9 @@ def _ensure_obligations_table(conn) -> None:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}
     if "adapter_profile" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
+    if "turn_token" not in columns:
+        # The active-turn token of the turn whose final reply this row owes; NULL for any other row.
+        add_column_if_missing(conn, "delivery_obligations", "turn_token", "turn_token TEXT")
     if "routing_metadata" not in columns:
         add_column_if_missing(conn, "delivery_obligations", "routing_metadata", "routing_metadata TEXT")
 
@@ -192,22 +195,25 @@ class DeliveryObligationVerbs:
 
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                 thread_id: Optional[str], content: str, since: float,
-                                adapter_profile: Optional[str] = None) -> None:
+                                adapter_profile: Optional[str] = None, turn_token: Optional[str] = None) -> None:
         """Adopt a reply a killed process persisted but never ledgered: unowned and ``attempting``, a no-op when the
-        same reply was ledgered since ``since``."""
+        same reply was ledgered since ``since``: by turn token, or by content with or without the runtime footer. The
+        look-up and the insert share one writer transaction, so two boots cannot both adopt it."""
         now = time.time()
         def _do(conn):
+            ledgered = conn.execute(
+                "SELECT content, turn_token FROM delivery_obligations WHERE session_key = ? AND created_at >= ?",
+                (session_key, since)).fetchall()
+            if any(is_crash_left_duplicate(row_content, row_token, content, turn_token) for row_content, row_token in ledgered):
+                return
             conn.execute(
                 """INSERT OR IGNORE INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
                     owner_pid, owner_started_at, adapter_profile)
-                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?
-                   WHERE NOT EXISTS (SELECT 1 FROM delivery_obligations
-                                     WHERE session_key = ? AND content = ? AND created_at >= ?)""",
+                   SELECT ?, ?, ?, ?, ?, ?, 'attempting', 0, ?, ?, NULL, NULL, ?""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
-                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default",
-                 session_key, content, since))
+                 content, now, now, str(adapter_profile).strip() if adapter_profile else "default"))
         with translated():
             self._obligation_write(_do)
 

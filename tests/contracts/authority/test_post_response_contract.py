@@ -16,14 +16,15 @@ def delivery(**overrides):
 
 def test_receipt_retry_validates_the_whole_immutable_barrier(backend, scope_a, scope_b):
     coord = backend.open(scope_a).coordination
-    spec = delivery()
+    spec = delivery(turn_token="turn-1")
     receipt = coord.create_final_delivery_and_barrier(**spec)
     assert coord.mark_final_delivery_attempting(receipt.obligation_id)
     first = coord.claim_ready_post_response_actions()[0]
     assert coord.create_final_delivery_and_barrier(**spec) == receipt
     assert coord.list_delivery_obligations()[0]["attempts"] == 1
     assert coord.get_post_response_barrier_diagnostics("receipt")[0]["state"] == "running"
-    for replacement in ({"content": "different"}, {"session_lineage": "other"}, {"actions": []},
+    for replacement in ({"turn_token": "turn-2"}, {"turn_token": None},
+                        {"content": "different"}, {"session_lineage": "other"}, {"actions": []},
                         {"actions": [{"kind": "after_response", "payload": {"step": [2]}}]}):
         with pytest.raises(ValueError, match="does not match retry"):
             coord.create_final_delivery_and_barrier(**{**spec, **replacement})
