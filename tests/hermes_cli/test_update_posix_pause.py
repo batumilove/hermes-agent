@@ -199,6 +199,80 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+async def test_a_refused_update_releases_the_restart_its_pause_asked_for(tmp_path, monkeypatch, capsys):
+    """A refused update releases its own wait and restores a user's earlier restart plan."""
+    import asyncio
+
+    import gateway.control_socket
+    from gateway.restart_when_idle import cancel_update_pause, request_restart, request_service_restart
+    from hermes_cli import update_cmd_posix_pause as m
+    from tests.gateway.test_cancel_pending_restart import _DummyRunner
+
+    owned, adopted, stopping = (_DummyRunner(active=1) for _ in range(3))
+    runners = {"owned": owned, "adopted": adopted, "stopping": stopping}
+    entries = [{"pid": pid, "ct": 123, "home": str(tmp_path / name), "kind": "systemd",
+                "unit": f"hermes-gateway-{name}.service"} for pid, name in enumerate(runners, 100)]
+    peers = {name: {"pid": entry["pid"], "start_time": entry["ct"]} for name, entry in zip(runners, entries)}
+    asked = []
+
+    def cancel(home, verb, *, params, timeout):
+        assert verb == "release-update-pause" and params == {"release_id": home.name}
+        asked.append(home.name)
+        return {**cancel_update_pause(runners[home.name]), "pid": peers[home.name]["pid"]}
+
+    monkeypatch.setattr(gateway.control_socket, "identify_gateway", lambda home, **kw: peers[home.name])
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control", cancel)
+    monkeypatch.setattr(m, "_LEFT_PENDING", {})
+    def pause(home):
+        return {"pausing": home.name != "stopping", "already_stopping": home.name == "stopping",
+                "adopted_existing": home.name == "adopted", "pid": peers[home.name]["pid"], "release_id": home.name}
+
+    monkeypatch.setattr(gateway.control_socket, "pause_gateway_for_update", pause)
+    assert all(m._ask_to_drain(entry) for entry in entries)
+    token = m._empty_token()
+    token["posix_units"] = entries.copy()
+    try:
+        assert request_service_restart(owned)
+        assert request_restart(adopted, detached=True, via_service=False)
+        assert request_service_restart(adopted)
+        assert (adopted._restart_detached, adopted._restart_via_service) == (False, True)
+        assert request_service_restart(stopping)
+        stopping._draining = True
+        await asyncio.sleep(0)
+        m._leave_running(token, entries)
+    finally:
+        for runner in runners.values():
+            if runner._restart_task is not None:
+                runner._restart_task.cancel()
+        await asyncio.sleep(0)
+    assert asked == ["owned", "adopted"], "a stop already under way was asked to release its restart"
+    assert owned._restart_requested is False and owned._restart_task_started is False, "the update's own pause is still pending"
+    assert adopted._restart_requested is True
+    assert (adopted._restart_detached, adopted._restart_via_service) == (True, False), "the user's /restart plan was not restored"
+    assert stopping._restart_requested is True and stopping._draining is True
+    assert {pid for pid, _ct in token["left_pending"]} == {101, 102}
+    assert token["posix_units"] == [] and token["unmapped"] == []
+    assert capsys.readouterr().out.count("hermes update --force") == 1
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("peer", [None, {"pid": 101, "start_time": 123}, {"pid": 100, "start_time": 456}])
+def test_refusal_does_not_cancel_a_replacement_gateways_restart(tmp_path, monkeypatch, peer):
+    import gateway.control_socket
+    from hermes_cli import update_cmd_posix_pause as m
+
+    monkeypatch.setattr(gateway.control_socket, "identify_gateway", lambda *a, **kw: peer)
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control",
+                        lambda *a, **kw: pytest.fail("sent cancellation without matching gateway identity"))
+    monkeypatch.setattr(m, "_LEFT_PENDING", {})
+    entry = {"pid": 100, "ct": 123, "home": str(tmp_path), "_release_id": "owned"}
+    token = m._empty_token()
+    m._leave_running(token, [entry])
+    assert token["left_pending"] == [[100, 123]]
+
+
+@pytest.mark.platforms("posix")
 def test_a_replayed_gateway_keeps_its_own_exported_token_and_no_one_elses(tmp_path):
     """A named profile's hand-started gateway, replayed by an update launched under that profile,
     starts as the restart watcher started it: with the launcher's environment (an exported bot

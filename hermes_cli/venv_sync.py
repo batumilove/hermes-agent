@@ -569,6 +569,10 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
             # fenced the gateway. Completing that same tail first can take minutes and
             # leaves the user without the fence diagnosis or a usable restart remedy.
             or _is_read_only_gateway_status(command)
+            # Stop hooks must not finish a source update inside the systemd stop budget.
+            # Match only raw launcher arguments; leave recovery and activation intact.
+            or argv == ["--run-module", "gateway.systemd_stop_mark"]
+            or argv == ["--run-module", "gateway.cgroup_cleanup"]
             or os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes")
             or not (root / ".git").exists()
             or not (root / "pyproject.toml").is_file()):
