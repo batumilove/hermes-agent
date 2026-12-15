@@ -1735,6 +1735,22 @@ patches:
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_kanban_spawn_fn_once.py tests/hermes_cli/test_kanban_dispatch_races.py
   retirement: Retire when the accepted upstream base includes the fix and all callers accept board.
+- id: tui-test-profile-resolution
+  kind: compatibility
+  rationale: Keep the real profile resolvers during cold server imports so cache paths and
+    the launch database resolve inside each test's isolated home regardless of worker order.
+  paths:
+  - tests/tui_gateway/conftest.py
+  - tests/tui_gateway/test_compaction_status.py
+  - tests/tui_gateway/test_inline_rpc_gil_starvation.py
+  - tests/tui_gateway/test_kanban_resume_guard.py
+  - tests/tui_gateway/test_moa_reference_emit.py
+  - tests/tui_gateway/test_review_summary_callback.py
+  - tests/tui_gateway/test_session_interrupt_cancels_background_review.py
+  - tests/tui_gateway/test_subagent_child_mirror.py
+  tests:
+  - scripts/run_tests.sh tests/tui_gateway/test_compaction_status.py tests/tui_gateway/test_inline_rpc_gil_starvation.py tests/tui_gateway/test_kanban_resume_guard.py tests/tui_gateway/test_moa_reference_emit.py tests/tui_gateway/test_review_summary_callback.py tests/tui_gateway/test_session_interrupt_cancels_background_review.py tests/tui_gateway/test_subagent_child_mirror.py
+  retirement: Remove when upstream fixtures use real isolated profile paths on cold imports.
 - id: approval-test-path-isolation
   kind: compatibility
   rationale: Keep approval prompts and store path comparisons independent of the test interpreter
