@@ -152,6 +152,7 @@ class SessionPostResponseMixin:
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
         routing_metadata: Optional[dict[str, Any]] = None,
+        turn_token: Optional[str] = None,
     ) -> FinalDeliveryBarrier:
         """Atomically persist a final-delivery receipt and ordered actions.
 
@@ -261,7 +262,7 @@ class SessionPostResponseMixin:
                 """INSERT INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile, routing_metadata)
+                    owner_pid, owner_started_at, adapter_profile, routing_metadata, turn_token)
                    VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)""",
                 (
                     obligation_id,
@@ -276,6 +277,7 @@ class SessionPostResponseMixin:
                     owner_started_at,
                     adapter_profile,
                     json.dumps(routing_metadata, sort_keys=True) if routing_metadata else None,
+                    str(turn_token) if turn_token else None,
                 ),
             )
             for ordinal, action_key, action_kind, payload_json in action_rows:
