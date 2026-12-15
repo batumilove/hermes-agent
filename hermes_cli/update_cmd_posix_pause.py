@@ -22,7 +22,8 @@ when this process dies.
 * systemd ``hermes-gateway*`` units and launchd ``ai.hermes.gateway*`` jobs are then stopped and
   later started through their supervisor, so it cannot respawn them on old code mid-update; one
   that does not take the drain gets its supervisor's stop at once. One still doing live work when
-  the wait runs out is never stopped: it keeps its pending restart and the update runs unpaused.
+  the wait runs out is never stopped: the source update is refused (a tree must not move under a
+  live reader), and the restart this pause asked it for is released, since no new tree arrives.
 * bare ``gateway run`` processes that do not answer get marker + SIGTERM, and are replayed from
   their recorded argv + home.
 * the updater never kills itself: a unit whose cgroup holds this process (``/update`` from
@@ -488,6 +489,7 @@ def _ask_to_drain(entry: dict) -> bool:
     if ack.get("pausing"):
         # An adopted pre-existing `/restart` belongs to that restart, not this update's controls.
         adopted = bool(ack.get("adopted_existing"))
+        entry["_release_id"] = ack.get("release_id") if ack.get("pid") == entry["pid"] else None
         entry["_pause_owned"] = not adopted
         entry["_pause_adopted"] = adopted
         return True
@@ -557,7 +559,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     within one drain budget. A supervised gateway that exited through the drain is stopped through
     its supervisor at once: its exit 75 asks for a restart, which systemd honours after
     ``RestartSec=5`` and launchd immediately, still on the old tree. Past the budget a survivor still
-    doing live work is left running with its restart pending (``_leave_running``) and the pause rolls
+    doing live work is left running, its update pause is released when verified, and the pause rolls
     back: the budget bounds this wait, never the gateway's work."""
     from hermes_cli import update_pause_record as pause_record
     from hermes_cli.update_cmd_drain_report import drain_progress_reporter
@@ -617,12 +619,28 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         raise PauseRefused(f"{_names(live)} still running live work past the {budget:.0f}s wait")
 
 
+def _release_update_pause(entry: dict) -> dict:
+    """Only release a pause acknowledged by the same gateway that still serves this home."""
+    from gateway.control_socket import identify_gateway, query_gateway_control
+    if not entry.get("_release_id"):
+        return {}
+    if not entry.get("home") or entry.get("ct") is None:
+        return {}
+    home = Path(entry["home"])
+    try:
+        peer = identify_gateway(home, timeout=2.0)
+        if not peer or peer.get("pid") != entry["pid"] or peer.get("start_time") != entry["ct"]:
+            return {}
+        ack = query_gateway_control(home, "release-update-pause",
+                                    params={"release_id": entry["_release_id"]}, timeout=2.0)
+        return ack if ack and ack.get("pid") == entry["pid"] else {}
+    except Exception:  # health: allow BLE001 -- a lost control reply leaves the restart pending
+        return {}
+
+
 def _leave_running(token: dict, entries: list[dict]) -> None:
-    """The wait ran out on gateways still doing live work. Nothing stops them: each holds the restart
-    the drain asked for and takes it at its first idle moment, and its supervisor relaunches it on the
-    new tree (a live process is not live work only when its loop is provably wedged: that one gets the
-    bounded escalation). They leave the token, so the rollback neither restarts nor replays a second
-    copy beside them; the pause then rolls back and the update continues unpaused."""
+    """Refuse a tree swap while a gateway is busy. Release the update wait or restore the
+    adopted restart plan. Rollback must never start another copy beside a serving gateway."""
     from hermes_cli.gateway import GATEWAY_LOOP_WEDGED, _escalate_wedged_gateway, probe_gateway_loop_liveness
     from hermes_cli.update_cmd_drain_report import report_restart_left_pending
     for entry in entries:
@@ -631,14 +649,21 @@ def _leave_running(token: dict, entries: list[dict]) -> None:
             print(f"  ⚠ {_names([entry])}: event loop is unresponsive — forcing a bounded stop")
             _escalate_wedged_gateway(entry["pid"])
             continue  # stopped: the rollback restarts it like any other paused entry
-        report_restart_left_pending(_names([entry]), home, supervised=bool(entry.get("kind")))
-        if entry.get("ct") is not None:
-            _LEFT_PENDING[int(entry["pid"])] = entry["ct"]
-            token["left_pending"] = [[pid, ct] for pid, ct in _LEFT_PENDING.items()]
-        pids = {str(entry["pid"])}
-        token["posix_units"] = [u for u in token.get("posix_units") or [] if str(u.get("pid")) not in pids]
-        token["unmapped"] = [u for u in token.get("unmapped") or [] if str(u.get("pid")) not in pids]
-        token["unmapped_pids"] = [p for p in token.get("unmapped_pids") or [] if str(p) not in pids]
+        ack = _release_update_pause(entry)
+        name = _names([entry])
+        if ack.get("cancelled") is True:
+            print(f"  ↻ {name}: still running live work — left running; the source update is refused, "
+                  "so its update restart is cancelled and it keeps serving")
+        else:
+            if ack.get("plan_restored") is True:
+                print(f"  ↻ {name}: still running live work — left running; the restart it had before "
+                      "this update stays pending")
+            else:
+                report_restart_left_pending(name, home, supervised=bool(entry.get("kind")))
+            if entry.get("ct") is not None:
+                _LEFT_PENDING[int(entry["pid"])] = entry["ct"]
+                token["left_pending"] = [[pid, ct] for pid, ct in _LEFT_PENDING.items()]
+        _drop_pids_from_token(token, {str(entry["pid"])})
 
 
 def _disarm(entry: dict) -> None:

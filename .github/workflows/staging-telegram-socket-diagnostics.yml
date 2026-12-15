@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   observe:
-    uses: batumilove/hermes-ops/.github/workflows/staging-telegram-socket-diagnostics.yml@6ab5870b38e27dffcef338d264ee8c8bcb55a7e1
+    uses: batumilove/hermes-ops/.github/workflows/staging-telegram-socket-diagnostics.yml@07d375a808048431449b044717cbea96e6adc013
     with:
       expected_source_sha: ${{ inputs.expected_source_sha }}
       observation_seconds: ${{ inputs.observation_seconds }}
