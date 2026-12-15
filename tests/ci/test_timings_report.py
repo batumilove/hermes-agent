@@ -211,3 +211,45 @@ def test_step_details_summary_dash_when_duration_missing():
         assert '<td class="num">5.0s</td>' in html, label
         assert '<td class="num">4.0s</td>' in html, label
         assert "+1.0s (+25.0%)" in html, label
+
+
+def test_unmeasured_duration_counts_as_no_baseline():
+    """Missing/None duration_s on either side is no_baseline, not a speed change."""
+    cur = _timings([
+        _job("measured", 60.0),    # measured on both sides -> unchanged
+        _job("cur-null", 90.0),    # current None -> no_baseline (was "faster")
+        _job("bl-null", 60.0),     # baseline None -> no_baseline (was "slower")
+        _job("cur-absent", 90.0),  # current key absent -> no_baseline (was "faster")
+        _job("bl-absent", 60.0),   # baseline key absent -> no_baseline (was "slower")
+        _job("both-null", 90.0),   # both None -> no_baseline (was "unchanged")
+        _job("cur-zero", 0.0),     # measured 0.0 vs 30 -> faster (zero is comparable)
+        _job("bl-zero", 30.0),     # 30 vs measured 0.0 -> slower
+        _job("zero-both", 0.0),    # measured 0.0 vs 0.0 -> unchanged
+    ])
+    cur["jobs"][1]["duration_s"] = None
+    cur["jobs"][3].pop("duration_s")
+    cur["jobs"][5]["duration_s"] = None
+
+    bl = _timings([
+        _job("measured", 60.0),
+        _job("cur-null", 60.0),
+        _job("bl-null", 90.0),
+        _job("cur-absent", 60.0),
+        _job("bl-absent", 90.0),
+        _job("both-null", 90.0),
+        _job("cur-zero", 30.0),
+        _job("bl-zero", 0.0),
+        _job("zero-both", 0.0),
+    ])
+    bl["jobs"][2]["duration_s"] = None
+    bl["jobs"][4].pop("duration_s")
+    bl["jobs"][5]["duration_s"] = None
+
+    stats = _mod.compute_stats(cur, bl)
+    assert stats["no_baseline"] == 5
+    assert stats["unchanged"] == 2
+    assert stats["faster"] == 1
+    assert stats["slower"] == 1
+    # Total compute still treats an unmeasured job as 0 seconds.
+    assert stats["compute"] == 210.0
+    assert stats["bl_compute"] == 210.0

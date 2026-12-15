@@ -579,8 +579,13 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
         if not bl:
             no_baseline += 1
             continue
-        cur_d = j.get("duration_s") or 0
-        bl_d = bl.get("duration_s") or 0
+        cur_d = j.get("duration_s")
+        bl_d = bl.get("duration_s")
+        if cur_d is None or bl_d is None:
+            # Unmeasured on either side (missing or null): not a speed
+            # comparison. A measured zero stays comparable.
+            no_baseline += 1
+            continue
         if abs(cur_d - bl_d) < 1.0:
             unchanged += 1
         elif cur_d > bl_d:
