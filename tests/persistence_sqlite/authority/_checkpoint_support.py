@@ -4,6 +4,8 @@ child step verifies against, and the dumps that prove a verb wrote nothing."""
 from __future__ import annotations
 
 import hashlib
+import time
+from pathlib import Path
 from typing import Any, Optional
 
 from persistence.authority.checkpoints import CheckpointStep
@@ -18,6 +20,8 @@ NOW = 1_800_000_000.0
 EXPIRES = NOW + 3600.0
 #: The checkpoint tables, for the dumps that prove a verb wrote nothing.
 CHECKPOINT_TABLES = ("checkpoint_plans", "checkpoint_steps")
+#: The delegation ledger, which a child step reads and no checkpoint verb may write.
+LEDGER_TABLES = ("async_delegations",)
 
 #: The result a completed child answers, as the ledger stores it (``json.dumps`` of the redacted result).
 CHILD_RESULT = {"answer": "verified", "task_index": 0}
@@ -51,11 +55,11 @@ def claimed_with_follower(db, epoch: int, *, follower: bool = True) -> dict[str,
 
 
 def dispatch(store, delegation_id: str, *, state: Optional[str] = None, result: Optional[dict] = None,
-             origin_session: str = SESSION) -> None:
-    """Record a child's dispatch on the delegation ledger and, with ``state``, its completion."""
+             session: str = SESSION) -> None:
+    """Record a child's dispatch on the delegation ledger, from ``session``, and, with ``state``, its completion."""
     store.coordination.record_delegation_dispatch(
-        delegation_id=delegation_id, origin_session=origin_session, origin_ui_session_id="", parent_session_id=None,
-        dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"})
+        delegation_id=delegation_id, origin_session=f"agent:main:{session}", origin_ui_session_id="", parent_session_id=None,
+        dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"}, origin_session_id=session)
     if state is not None:
         store.coordination.record_delegation_completion(
             delegation_id=delegation_id, state=state, completed_at=NOW, event={}, result=result or {})
@@ -67,9 +71,18 @@ def register_plan(db, claimed: dict[str, Any], steps, *, epoch: int = EPOCH, exp
                                          steps=steps, expires_at=expires, now=now, **kwargs)
 
 
-def resume(store, claimed: dict[str, Any], *, epoch: int = EPOCH, readbacks=None):
+def resume(store, claimed: dict[str, Any], *, epoch: int = EPOCH, readbacks=None, now=NOW):
     return store.checkpoints.resume(epoch=epoch, admission_id=claimed["admission_id"], generation=claimed["generation"],
-                                    readbacks=readbacks, now=NOW)
+                                    readbacks=readbacks, now=now)
+
+
+def plan_of(store, claimed: dict[str, Any]):
+    """The plan produced under the seed's claim (its owner epoch is the seed's)."""
+    return store.checkpoints.plan(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])
+
+
+def artifacts_of(store, claimed: dict[str, Any]):
+    return store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])
 
 
 def restart(store, backend, scope_a) -> int:
@@ -85,3 +98,20 @@ def rows(path, sql: str, params=()):
 
     with sqlite3.connect(path) as conn:
         return conn.execute(sql, params).fetchall()
+
+
+def first_write_barrier(holder, markers) -> None:
+    """Before every write the holder runs, ``markers()`` names this caller's marker file and the other resumer's; the
+    write waits until the other resumer reached a write of its own, so both passed their read-first precheck first."""
+    write = holder._execute_write
+
+    def wrapped(fn, *args, **kwargs):
+        mine, theirs = markers()
+        Path(mine).write_text("ready")
+        deadline = time.monotonic() + 90
+        while not Path(theirs).exists():
+            assert time.monotonic() < deadline, "the other resumer never reached its write"
+            time.sleep(0.01)
+        return write(fn, *args, **kwargs)
+
+    holder._execute_write = wrapped

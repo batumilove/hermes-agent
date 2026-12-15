@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 
 import pytest
 
@@ -13,13 +14,13 @@ from persistence import AuthorityRefusal, FenceStale
 from persistence.authority.checkpoints import (
     CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, CheckpointStep, plan_provenance)
 from persistence.core.errors import StaleFenceKind
-from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, assert_rolls_back, failing_write
+from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
-    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, NOW, SESSION, child_step, claimed_with_follower, dispatch, effect_step, read_step,
-    register_plan, restart)
+    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, child_step, claimed_with_follower, dispatch,
+    effect_step, read_step, register_plan, restart)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
-EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES
+EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
 CHILD_BYTES = json.dumps(CHILD_RESULT).encode()
 
 
@@ -41,6 +42,11 @@ def _register(store, claimed, **changes):
     return store.checkpoints.register(**call)
 
 
+def _plan(store, claimed, **changes):
+    return store.checkpoints.plan(**(dict(admission_id=claimed["admission_id"], owner_epoch=EPOCH,
+                                          generation=claimed["generation"]) | changes))
+
+
 # ── register ──────────────────────────────────────────────────────────────────
 
 
@@ -60,7 +66,7 @@ def test_register_binds_the_plan_to_the_live_claim(seeded):
         return claimed
 
     _path, store, claimed = seeded(seed)
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]).provenance
+    assert _plan(store, claimed).provenance
     # The plan is a row of its own beside the admission it was produced under; the admission did not move.
     assert store.admissions.get(admission_id=claimed["admission_id"]).status == "started"
     with store.holder()._read_ctx() as conn:
@@ -77,7 +83,7 @@ def test_register_is_one_write_and_rolls_back(seeded):
     with counted_transactions(store.holder()) as counts:
         _register(store, claimed)
     assert counts == {"write": 1, "read": 1}
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]) is not None
+    assert _plan(store, claimed) is not None
 
 
 def test_register_replays_exactly_and_conflicts_otherwise(seeded):
@@ -94,6 +100,16 @@ def test_register_replays_exactly_and_conflicts_otherwise(seeded):
         assert (exc.value.reason, exc.value.field) == ("admission_conflict", next(iter(change)))
 
 
+def test_register_replay_requires_the_live_claim(seeded):
+    _path, store, claimed = seeded(_one_claim)
+    _register(store, claimed)
+    # The owner's own settlement failed: the row is unknown under the same epoch, so even its exact retry is refused.
+    assert store.admissions.mark_unknown(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"]) == "unknown"
+    with pytest.raises(FenceStale) as exc:
+        _register(store, claimed)
+    assert exc.value.kind is StaleFenceKind.STALE_GENERATION
+
+
 @pytest.mark.parametrize("change, field", [
     ({"steps": []}, "steps"),
     ({"steps": [read_step(f"s{i}") for i in range(CHECKPOINT_PLAN_MAX_STEPS + 1)]}, "steps"),
@@ -105,15 +121,18 @@ def test_register_replays_exactly_and_conflicts_otherwise(seeded):
     ({"steps": [CheckpointStep("child", "d-1", "0" * 64)]}, "digest"),
     ({"steps": [CheckpointStep("effect", "PR-407", None)]}, "digest"),
     ({"expires_at": NOW}, "expires_at"),
+    ({"expires_at": float("nan")}, "expires_at"),
     ({"max_attempts": 0}, "max_attempts"),
     ({"max_attempts": CHECKPOINT_MAX_ATTEMPTS + 1}, "max_attempts"),
+    ({"admission_id": ""}, "admission_id"),
+    ({"admission_id": 42}, "admission_id"),
 ])
 def test_register_refuses_malformed_plans(seeded, change, field):
     _path, store, claimed = seeded(_one_claim)
     with pytest.raises(AuthorityRefusal) as exc:
         _register(store, claimed, **change)
     assert (exc.value.reason, exc.value.field) == ("invalid_params", field)
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]) is None
+    assert _plan(store, claimed) is None
 
 
 def test_register_requires_the_live_claim(seeded, backend, scope_a):
@@ -135,13 +154,27 @@ def test_register_requires_the_live_claim(seeded, backend, scope_a):
     with pytest.raises(AuthorityRefusal) as missing:
         _register(store, {"admission_id": "no-such-admission", "generation": 1})
     assert missing.value.reason == "not_found"
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]) is None
+    assert _plan(store, claimed) is None
     # After the restart the lost claim is nobody's to register under.
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
     with pytest.raises(FenceStale) as lost:
         _register(store, claimed, epoch=epoch)
     assert lost.value.kind is StaleFenceKind.STALE_GENERATION
+
+
+def test_register_reads_the_clock_inside_each_transaction(seeded, monkeypatch):
+    _path, store, claimed = seeded(_one_claim)
+    ticks = iter((NOW, NOW + 7200.0))  # the plan expires between the read and the write
+
+    def clock():
+        return next(ticks)
+
+    monkeypatch.setattr(time, "time", clock)
+    with pytest.raises(AuthorityRefusal) as exc:
+        _register(store, claimed, expires_at=NOW + 3600.0, now=None)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "expires_at")
+    assert _plan(store, claimed) is None
 
 
 # ── record ────────────────────────────────────────────────────────────────────
@@ -178,8 +211,17 @@ def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded
     with pytest.raises(AuthorityRefusal) as exc:
         record(0, b"another")
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "value")
-    # A child records only what the delegation ledger completed; a running child is not a result.
-    dispatch(store, "d-1")
+    # A child records only what the delegation ledger completed from the plan's own session.
+    dispatch(store, "d-1", session="other-session", state="completed", result=CHILD_RESULT)
+    with pytest.raises(AuthorityRefusal) as exc:
+        record(1)
+    assert (exc.value.reason, exc.value.field, exc.value.detail) == (
+        "admission_conflict", "ledger", "delegation d-1 is not bound to the plan's session")
+    dispatch(store, "d-1", state="completed", result={"answer": "x" * CHECKPOINT_VALUE_MAX_BYTES})
+    with pytest.raises(AuthorityRefusal) as exc:
+        record(1)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
+    dispatch(store, "d-1")  # replaced by a fresh dispatch: running again
     with pytest.raises(AuthorityRefusal) as exc:
         record(1)
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
@@ -204,8 +246,29 @@ def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded
 def test_record_rolls_back_with_the_ledger_read(seeded):
     path, store, claimed = seeded(_one_claim_with_plan([child_step("d-1")]))
     dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
-    assert_rolls_back(path, store.holder(), lambda: store.checkpoints.record(
-        epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"], step=0, now=NOW))
+    before = dump(path, EVERY_TABLE)
+    with failing_write(store.holder()):
+        with pytest.raises(InjectedFailure):
+            store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                                     step=0, now=NOW)
+    assert dump(path, EVERY_TABLE) == before
+
+
+def test_record_and_fail_refuse_an_expired_plan(seeded):
+    def seed(db, epoch):
+        claimed = _one_claim(db, epoch)
+        register_plan(db, claimed, [read_step("inventory")], expires=NOW + 10, now=NOW)
+        return claimed
+    _path, store, claimed = seeded(seed)
+    admission_id, generation = claimed["admission_id"], claimed["generation"]
+    for call in (lambda: store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=0,
+                                                  value=b"items", now=NOW + 11),
+                 lambda: store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=0,
+                                                now=NOW + 11)):
+        with pytest.raises(AuthorityRefusal) as exc:
+            call()
+        assert (exc.value.reason, exc.value.field, exc.value.detail) == ("admission_conflict", "plan", "expired")
+    assert store.holder()._read_one("SELECT COUNT(*) FROM checkpoint_steps")[0] == 0
 
 
 # ── fail ──────────────────────────────────────────────────────────────────────
@@ -242,9 +305,20 @@ def test_fail_counts_attempts_per_step_and_exhausts_at_the_bound(seeded):
     with counted_transactions(store.holder()) as counts:
         assert fail(2).exhausted is True
     assert counts == {"write": 0, "read": 1}
-    # The bound stops automatic work, not evidence: the owner that later verifies the step may still record it.
-    assert store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=2, value=b"three",
-                                    now=NOW).state == "recorded"
+    # The bound closes the plan to the owner too: no further checkpoint lands on an exhausted plan.
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=2, value=b"three", now=NOW)
+    assert (exc.value.reason, exc.value.field, exc.value.detail) == ("admission_conflict", "plan", "exhausted")
+
+
+def test_fail_takes_only_the_next_open_step(seeded):
+    _path, store, claimed = seeded(_one_claim_with_plan([read_step("a"), read_step("b")]))
+    admission_id, generation = claimed["admission_id"], claimed["generation"]
+    # Step one with step zero untouched is not the next open step.
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "step")
+    assert store.holder()._read_one("SELECT COUNT(*) FROM checkpoint_steps")[0] == 0
 
 
 # ── revoke ────────────────────────────────────────────────────────────────────
@@ -268,7 +342,7 @@ def test_revoke_is_one_write_and_replays(seeded):
 # ── reads ─────────────────────────────────────────────────────────────────────
 
 
-def test_plan_and_artifact_reads_are_scoped_to_the_claim(seeded):
+def test_plan_and_artifact_reads_are_scoped_to_the_full_claim(seeded):
     def seed(db, epoch):
         claimed = claimed_with_follower(db, epoch)
         register_plan(db, claimed, [read_step("inventory")])
@@ -276,14 +350,28 @@ def test_plan_and_artifact_reads_are_scoped_to_the_claim(seeded):
     _path, store, claimed = seeded(seed)
     admission_id, generation = claimed["admission_id"], claimed["generation"]
     follower = store.admissions.find(principal_id="p", session_id=SESSION, request_id="req-2")
-    assert store.checkpoints.plan(admission_id=follower.admission_id, generation=follower.generation) is None
-    assert store.checkpoints.plan(admission_id=admission_id, generation=generation + 1) is None
-    assert store.checkpoints.artifacts(admission_id=admission_id, generation=generation) == ()
+    # The same admission and generation under another owner epoch is another claim's plan, never this one's.
+    assert store.checkpoints.plan(admission_id=follower.admission_id, owner_epoch=EPOCH, generation=follower.generation) is None
+    assert store.checkpoints.plan(admission_id=admission_id, owner_epoch=EPOCH + 1, generation=generation) is None
+    assert store.checkpoints.plan(admission_id=admission_id, owner_epoch=EPOCH, generation=generation + 1) is None
+    assert store.checkpoints.artifacts(admission_id=admission_id, owner_epoch=EPOCH, generation=generation) == ()
     store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=0, value=b"items", now=NOW)
     # A recorded step is the owner's claim, not yet a recovered artifact; one resume verifies it, the next finds it ready.
-    assert store.checkpoints.artifacts(admission_id=admission_id, generation=generation) == ()
+    assert store.checkpoints.artifacts(admission_id=admission_id, owner_epoch=EPOCH, generation=generation) == ()
     call = dict(epoch=EPOCH, admission_id=admission_id, generation=generation, now=NOW)
     assert store.checkpoints.resume(**call).status == "progress"
     assert store.checkpoints.resume(**call).status == "ready"
-    artifacts = store.checkpoints.artifacts(admission_id=admission_id, generation=generation)
+    artifacts = store.checkpoints.artifacts(admission_id=admission_id, owner_epoch=EPOCH, generation=generation)
     assert [(a.step, a.kind, a.name, a.value) for a in artifacts] == [(0, "read", "inventory", b"items")]
+    assert store.checkpoints.artifacts(admission_id=admission_id, owner_epoch=EPOCH + 1, generation=generation) == ()
+
+
+def test_a_plan_whose_stored_steps_no_longer_decode_reads_as_none(seeded):
+    import sqlite3
+
+    path, store, claimed = seeded(_one_claim)
+    _register(store, claimed)
+    for text in ("not json", json.dumps([["read", "a"], ["child", "d", "x" * 64]]), json.dumps({"steps": []}), json.dumps([])):
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE checkpoint_plans SET steps_json=?", (text,))
+        assert _plan(store, claimed) is None

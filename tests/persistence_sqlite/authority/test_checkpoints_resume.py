@@ -1,7 +1,7 @@
 """A plan registered under a claim that was lost resumes one verified step per call after the restart: a recorded read
-by its digest, a child by the delegation ledger's completion, an effect only against the authoritative readback. The
-admission stays ``unknown`` until a person resolves it, the FIFO behind it keeps its order, nothing is dispatched,
-settled or repeated, and two resumers advance each step once."""
+by its digest, a child by the delegation ledger's completion from the plan's own session, an effect only against the
+authoritative readback. The admission stays ``unknown`` until a person resolves it, the FIFO behind it keeps its order,
+nothing is dispatched, settled or repeated, and two resumers that both passed their precheck advance each step once."""
 
 from __future__ import annotations
 
@@ -11,20 +11,21 @@ import multiprocessing
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from persistence import AuthorityRefusal, FenceStale, UnknownExecution
-from persistence.authority.checkpoints import ResumeOutcome
+from persistence.authority.checkpoints import CHECKPOINT_VALUE_MAX_BYTES, ResumeOutcome
 from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
-    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, NOW, SESSION, child_step, claimed_with_follower, dispatch, effect_step,
-    read_step, register_plan, resume, restart, rows)
+    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, artifacts_of, child_step, claimed_with_follower,
+    dispatch, effect_step, first_write_barrier, plan_of, read_step, register_plan, resume, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
-EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES
+EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
 CHILD_BYTES = json.dumps(CHILD_RESULT).encode()
 
 
@@ -72,11 +73,12 @@ def test_restart_resumes_one_verified_step_per_call_and_keeps_the_barrier(seeded
     assert resume(store, claimed, epoch=epoch, readbacks={2: b"merged"}) == ResumeOutcome("ready", None, None)
     # The barrier, the FIFO and every approval are the ledger's: only the checkpoint tables moved.
     after = dump(path, EVERY_TABLE)
-    assert {table: after[table] for table in AUTHORITY_TABLES} == {table: before[table] for table in AUTHORITY_TABLES}
+    assert {table: after[table] for table in AUTHORITY_TABLES + LEDGER_TABLES} == {
+        table: before[table] for table in AUTHORITY_TABLES + LEDGER_TABLES}
     assert store.admissions.get(admission_id=admission_id).status == "unknown"
     with pytest.raises(UnknownExecution):
         store.admissions.claim(epoch=epoch, session_id=SESSION)
-    artifacts = store.checkpoints.artifacts(admission_id=admission_id, generation=generation)
+    artifacts = artifacts_of(store, claimed)
     assert [(a.step, a.kind, a.name, a.value) for a in artifacts] == [
         (0, "read", "inventory", b"items"), (1, "child", "d-1", CHILD_BYTES), (2, "effect", "PR-407", b"merged")]
     # A ready plan replays without a write, and the delegation ledger saw one dispatch only.
@@ -147,9 +149,8 @@ def test_reopen_keeps_one_ready_plan_and_its_artifacts(seeded, backend, scope_a)
     assert resume(store, claimed) == ResumeOutcome("ready", None, None)
     before = dump(path, EVERY_TABLE)
     backend.reopen()
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]).steps == (
-        read_step("inventory"),)
-    assert [a.value for a in store.checkpoints.artifacts(admission_id=claimed["admission_id"], generation=claimed["generation"])] == [b"items"]
+    assert plan_of(store, claimed).steps == (read_step("inventory"),)
+    assert [a.value for a in artifacts_of(store, claimed)] == [b"items"]
     assert resume(store, claimed) == ResumeOutcome("ready", None, None)
     assert dump(path, EVERY_TABLE) == before
 
@@ -181,6 +182,42 @@ def test_lost_child_response_records_the_ledger_result_without_a_second_dispatch
     assert store.admissions.get(admission_id=admission_id).status == "started"
 
 
+def test_a_child_dispatched_from_another_session_is_not_this_plans_result(seeded, backend, scope_a):
+    def seed(db, epoch):
+        claimed = claimed_with_follower(db, epoch, follower=False)
+        register_plan(db, claimed, [child_step("d-1")])
+        return claimed
+
+    path, store, claimed = seeded(seed)
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    # A completed delegation with the planned id, but from another session: not this plan's child, so uncertain.
+    dispatch(store, "d-1", session="other-session", state="completed", result=CHILD_RESULT)
+    before = dump(path, EVERY_TABLE)
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "uncertain")
+    assert dump(path, EVERY_TABLE) == before
+    # Once the plan's own session completed that delegation it is the result; the foreign row was replaced by the dispatch.
+    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
+    assert [a.value for a in artifacts_of(store, claimed)] == [CHILD_BYTES]
+
+
+def test_an_oversized_child_result_is_not_recovered(seeded, backend, scope_a):
+    def seed(db, epoch):
+        claimed = claimed_with_follower(db, epoch, follower=False)
+        register_plan(db, claimed, [child_step("d-1")])
+        return claimed
+
+    path, store, claimed = seeded(seed)
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    dispatch(store, "d-1", state="completed", result={"answer": "x" * CHECKPOINT_VALUE_MAX_BYTES})
+    with counted_transactions(store.holder()) as counts:
+        assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "unverified")
+    assert counts == {"write": 0, "read": 1}
+    assert _steps(path) == []
+
+
 def test_failed_review_remediation_is_bounded_and_never_redispatches(seeded, backend, scope_a):
     def seed(db, epoch):
         claimed = claimed_with_follower(db, epoch, follower=False)
@@ -193,17 +230,17 @@ def test_failed_review_remediation_is_bounded_and_never_redispatches(seeded, bac
     path, store, claimed = seeded(seed)
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    ledger = dump(path, ("async_delegations",))
+    ledger = dump(path, LEDGER_TABLES)
     assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
     assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 1, "failed")
     assert rows(path, "SELECT attempts FROM checkpoint_steps WHERE step=1") == [(1,)]
     assert resume(store, claimed, epoch=epoch) == ResumeOutcome("exhausted", 1, "attempts")
-    assert store.checkpoints.plan(admission_id=claimed["admission_id"], generation=claimed["generation"]).exhausted is True
+    assert plan_of(store, claimed).exhausted is True
     # Past the bound every resume answers the same step with no write, and the ledger saw one dispatch only.
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("exhausted", 1, "attempts")
     assert counts == {"write": 0, "read": 1}
-    assert dump(path, ("async_delegations",)) == ledger
+    assert dump(path, LEDGER_TABLES) == ledger
     # The barrier holds: the person's Discard still settles the lost turn.
     assert store.admissions.get(admission_id=claimed["admission_id"]).status == "unknown"
     store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed["admission_id"], generation=claimed["generation"])
@@ -248,15 +285,15 @@ def test_effect_readback_mismatch_counts_an_attempt_and_never_repeats(seeded, ba
     path, store, claimed = seeded(seed)
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    before = dump(path, AUTHORITY_TABLES)
+    before = dump(path, AUTHORITY_TABLES + LEDGER_TABLES)
     assert resume(store, claimed, epoch=epoch, readbacks={0: b"open"}) == ResumeOutcome("hold", 0, "failed")
     assert resume(store, claimed, epoch=epoch, readbacks={0: b"open"}) == ResumeOutcome("exhausted", 0, "attempts")
     # Even the right readback is not accepted past the bound, and nothing outside the checkpoint tables moved.
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch, readbacks={0: b"merged"}) == ResumeOutcome("exhausted", 0, "attempts")
     assert counts == {"write": 0, "read": 1}
-    assert dump(path, AUTHORITY_TABLES) == before
-    assert store.checkpoints.artifacts(admission_id=claimed["admission_id"], generation=claimed["generation"]) == ()
+    assert dump(path, AUTHORITY_TABLES + LEDGER_TABLES) == before
+    assert artifacts_of(store, claimed) == ()
 
 
 def test_duplicate_attempts_replay_and_a_changed_readback_holds(seeded, backend, scope_a):
@@ -277,6 +314,37 @@ def test_duplicate_attempts_replay_and_a_changed_readback_holds(seeded, backend,
     assert dump(path, EVERY_TABLE) == before
 
 
+def test_a_recorded_effect_the_authority_now_contradicts_does_not_advance(seeded):
+    def seed(db, epoch):
+        claimed = claimed_with_follower(db, epoch, follower=False)
+        register_plan(db, claimed, [effect_step("PR-407", b"merged")])
+        db.store.checkpoints.record(epoch=epoch, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                                    step=0, value=b"merged", now=NOW)
+        return claimed
+
+    path, store, claimed = seeded(seed)
+    before = dump(path, EVERY_TABLE)
+    assert resume(store, claimed, readbacks={0: b"pending"}) == ResumeOutcome("hold", 0, "unverified")
+    assert dump(path, EVERY_TABLE) == before
+    assert resume(store, claimed, readbacks={0: b"merged"}) == ResumeOutcome("progress", 0, None)
+
+
+def test_readbacks_are_validated_before_any_store_access(seeded):
+    _path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
+    with counted_transactions(store.holder()) as counts:
+        for bad in ({-1: b"x"}, {"0": b"x"}, {0: "text"}, {0: b"x" * (CHECKPOINT_VALUE_MAX_BYTES + 1)}, [(0, b"x")], 7):
+            with pytest.raises(AuthorityRefusal) as exc:
+                resume(store, claimed, readbacks=bad)
+            assert (exc.value.reason, exc.value.field) == ("invalid_params", "readbacks")
+        with pytest.raises(AuthorityRefusal) as exc:
+            store.checkpoints.resume(epoch=EPOCH, admission_id="", generation=claimed["generation"], now=NOW)
+        assert (exc.value.reason, exc.value.field) == ("invalid_params", "admission_id")
+        with pytest.raises(AuthorityRefusal) as exc:
+            resume(store, claimed, now=float("inf"))
+        assert (exc.value.reason, exc.value.field) == ("invalid_params", "now")
+    assert counts == {"write": 0, "read": 0}
+
+
 # ── authority ─────────────────────────────────────────────────────────────────
 
 
@@ -294,7 +362,7 @@ def test_revoked_plan_holds_and_refuses_further_checkpoints(seeded):
     assert resume(store, claimed) == ResumeOutcome("hold", None, "inactive")
     with pytest.raises(AuthorityRefusal) as exc:
         store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=0, value=b"items", now=NOW)
-    assert exc.value.reason == "admission_conflict"
+    assert (exc.value.reason, exc.value.field, exc.value.detail) == ("admission_conflict", "plan", "inactive")
     assert dump(path, EVERY_TABLE) == before
     # Only the current owner revokes, and only the plan's own claim.
     with pytest.raises(FenceStale) as stale:
@@ -321,17 +389,51 @@ def test_expired_plan_holds(seeded):
     assert dump(path, EVERY_TABLE) == before
 
 
-def test_historical_admission_without_a_plan_is_untouched(seeded, backend, scope_a):
+def test_a_plan_expiring_between_the_precheck_and_the_write_holds_there(seeded, monkeypatch):
+    path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
+    store.checkpoints.register(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                               steps=[read_step("inventory")], expires_at=NOW + 3600.0, now=NOW)
+    store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                             step=0, value=b"items", now=NOW)
+    ticks = iter((NOW, NOW + 7200.0))  # the precheck sees a live plan, the write sees it expired
+
+    def clock():
+        return next(ticks)
+
+    monkeypatch.setattr(time, "time", clock)
+    before = dump(path, EVERY_TABLE)
+    assert store.checkpoints.resume(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"]) == (
+        ResumeOutcome("hold", None, "expired"))
+    assert dump(path, EVERY_TABLE) == before
+
+
+def test_historical_admission_without_a_plan_is_untouched_and_never_read(seeded, backend, scope_a):
     path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch))
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
     before = dump(path, EVERY_TABLE)
     admission_id, generation = claimed["admission_id"], claimed["generation"]
-    with counted_transactions(store.holder()) as counts:
-        assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", None, "no_plan")
-        assert store.checkpoints.plan(admission_id=admission_id, generation=generation) is None
-        assert store.checkpoints.artifacts(admission_id=admission_id, generation=generation) == ()
-    assert counts == {"write": 0, "read": 3}
+    statements = []
+    holder = store.holder()
+    read = holder._read_ctx
+
+    @contextmanager
+    def traced_read(*args, **kwargs):
+        with read(*args, **kwargs) as conn:
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    holder._read_ctx = traced_read
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", None, "no_plan")
+    # The epoch fence and the plan's absence are all it learned: no admission row, no tombstone.
+    assert any("runtime_epoch" in sql for sql in statements)
+    assert any("checkpoint_plans" in sql for sql in statements)
+    assert not any("session_admissions" in sql or "state_meta" in sql for sql in statements), statements
+    assert store.checkpoints.plan(admission_id=admission_id, owner_epoch=EPOCH, generation=generation) is None
+    assert artifacts_of(store, claimed) == ()
     assert dump(path, EVERY_TABLE) == before
 
 
@@ -373,6 +475,13 @@ def test_tampered_plan_is_held(seeded):
         conn.execute("UPDATE checkpoint_plans SET steps_json=?, expires_at=expires_at-86400",
                      (json.dumps([["read", "inventory", None], ["child", "smuggled", None]]),))
     assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance")
+    for text in ("{not json", json.dumps([["read", "inventory"], ["child", "d", "0" * 64]]), json.dumps({"a": 1})):
+        with sqlite3.connect(path) as conn:
+            conn.execute("UPDATE checkpoint_plans SET steps_json=?", (text,))
+        with counted_transactions(store.holder()) as counts:
+            assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance")
+        assert counts == {"write": 0, "read": 1}
+        assert plan_of(store, claimed) is None
     assert _steps(path) == [(0, "recorded")]
 
 
@@ -403,15 +512,21 @@ def test_a_started_claim_of_another_owner_is_left_alone(seeded, backend, scope_a
     epoch = restart(store, backend, scope_a)  # the takeover, before boot recovery fenced the claim
     before = dump(path, EVERY_TABLE)
     assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", None, "live_owner")
+    # The live owner's plan is not the new owner's to revoke either.
+    with pytest.raises(FenceStale) as live:
+        store.checkpoints.revoke(epoch=epoch, admission_id=admission_id, generation=generation, now=NOW)
+    assert live.value.kind is StaleFenceKind.STALE_GENERATION
     assert dump(path, EVERY_TABLE) == before
-    # The lost owner's epoch is fenced, and the plan's claim is the only one resumed.
+    # The lost owner's epoch is fenced, and the plan's claim is the only one resumed: another generation is no plan
+    # of this admission's at all, so nothing of the admission is read for it either.
     with pytest.raises(FenceStale):
         resume(store, claimed, epoch=EPOCH)
     with pytest.raises(FenceStale):
         store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, value=b"x", now=NOW)
-    with pytest.raises(FenceStale) as moved:
-        store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation + 1, now=NOW)
-    assert moved.value.kind is StaleFenceKind.STALE_GENERATION
+    with counted_transactions(store.holder()) as counts:
+        assert store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation + 1, now=NOW) == (
+            ResumeOutcome("hold", None, "no_plan"))
+    assert counts == {"write": 0, "read": 1}
 
 
 def test_resume_is_one_write_and_rolls_back(seeded, backend, scope_a):
@@ -452,35 +567,49 @@ def _concurrent_seed(db, epoch):
     return claimed
 
 
-def test_concurrent_resumers_in_one_process_advance_each_step_once(seeded, backend, scope_a):
+def test_concurrent_resumers_in_one_process_advance_each_step_once(seeded, backend, scope_a, tmp_path):
     path, store, claimed = seeded(_concurrent_seed)
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
+    # Both resumers pass their precheck before either enters a write: each then finds the other's step in place.
+    markers = {}
+    first_write_barrier(store.holder(), lambda: markers[threading.get_ident()])
     start = threading.Barrier(3)
-    outcomes = []
+    outcomes, errors = [], []
 
-    def resumer():
-        start.wait()
-        outcomes.append(_resume_all(store, claimed, epoch=epoch))
+    def resumer(name):
+        markers[threading.get_ident()] = (str(tmp_path / f"{name}.ready"), str(tmp_path / f"{'b' if name == 'a' else 'a'}.ready"))
+        try:
+            start.wait()
+            outcomes.append(_resume_all(store, claimed, epoch=epoch))
+        except Exception as exc:  # health: allow BLE001 -- re-raised in the main thread
+            errors.append(exc)
 
-    threads = [threading.Thread(target=resumer, name=f"resumer-{i}") for i in range(2)]
+    threads = [threading.Thread(target=resumer, args=(name,), name=f"resumer-{name}") for name in ("a", "b")]
     for thread in threads:
         thread.start()
     start.wait()
     for thread in threads:
-        thread.join(timeout=60)
+        thread.join(timeout=120)
         assert not thread.is_alive()
+    assert not errors, errors
+    assert len(outcomes) == 2
     progressed = sorted(outcome.step for run in outcomes for outcome in run if outcome.status == "progress")
     assert progressed == [0, 1, 2]
     assert _steps(path) == [(0, "recovered"), (1, "recovered"), (2, "recovered")]
+    assert rows(path, "SELECT COUNT(*) FROM async_delegations") == [(1,)]
 
 
-def _resume_loop(path: str, profile_dir: str, name: str, admission_id: str, generation: int, epoch: int, out: str) -> None:
+def _resume_loop(path: str, profile_dir: str, name: str, admission_id: str, generation: int, epoch: int, out: str,
+                 mine: str, theirs: str) -> None:
     from persistence import ProfileScope
     from persistence.sqlite import SQLiteBackend
 
+    from tests.persistence_sqlite.authority._checkpoint_support import first_write_barrier
+
     scope = ProfileScope(profile_dir=Path(profile_dir), name=name)
     store = SQLiteBackend({scope.hermes_home_key: Path(path)}).open(scope)
+    first_write_barrier(store.holder(), lambda: (mine, theirs))
     outcomes = []
     for _ in range(8):
         outcome = store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation, now=NOW)
@@ -495,13 +624,16 @@ def test_concurrent_resumers_across_processes_advance_each_step_once(seeded, bac
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
     out = tmp_path / "other-owner-outcomes.json"
+    mine, theirs = str(tmp_path / "mine"), str(tmp_path / "theirs")
+    first_write_barrier(store.holder(), lambda: (mine, theirs))
     other = multiprocessing.get_context("spawn").Process(target=_resume_loop, args=(
-        str(path), str(scope_a.profile_dir), scope_a.name, claimed["admission_id"], claimed["generation"], epoch, str(out)))
+        str(path), str(scope_a.profile_dir), scope_a.name, claimed["admission_id"], claimed["generation"], epoch, str(out),
+        theirs, mine))
     other.start()
     try:
         mine = _resume_all(store, claimed, epoch=epoch)
     finally:
-        other.join(timeout=120)
+        other.join(timeout=180)
     assert other.exitcode == 0, out.read_text() if out.exists() else "the other resumer wrote nothing"
     theirs = [ResumeOutcome(status, step, reason) for status, step, reason in json.loads(out.read_text())]
     progressed = sorted(outcome.step for outcome in mine + theirs if outcome.status == "progress")
