@@ -70,6 +70,7 @@ Common gateway problems:
 
 | Evidence | What it establishes |
 | --- | --- |
+| Usage reply after `/approvals test` | The gateway parsed a mode command. Leave the mode unchanged. Confirm no card is pending before using `/approvals test-card`. The local CLI policy test sends no card. |
 | No diagnostic start found | Intake is unconfirmed. Check whether the owner sent the message and whether the running gateway supports the test. |
 | `Telegram approval acknowledged` | Compare `requested_thread` and `returned_thread` with the intended topic. Check `requested_anchor` against `returned_anchor` when replies are enabled. Inspect `placement` and `keyboard` separately. A missing field leaves that detail unknown. Even a match cannot establish that the owner saw the card. |
 | `Telegram approval send failed` | If `ambiguous=True`, the card may have arrived. Avoid duplicate sends. If placement failed, check for a notice in the intended topic. |
