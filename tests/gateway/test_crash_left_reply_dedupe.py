@@ -14,8 +14,7 @@ import pytest
 from gateway import delivery_ledger as dl
 from gateway.run import GatewayRunner
 from tests.fixtures.storage_holder import raw_holder
-from tests.gateway.test_delivery_ledger import _fresh_db as _fresh_db
-from tests.gateway.test_delivery_ledger import _holder, _row
+from tests.gateway.test_delivery_ledger import _fresh_db, _holder, _row
 from tests.gateway.test_post_response_delivery import (
     FinalResponseHandoff,
     _close_runner,
