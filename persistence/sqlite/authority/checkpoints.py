@@ -226,6 +226,7 @@ class SQLiteCheckpointRepository:
 
         with refused():
             with holder._read_ctx() as conn:
+                _epoch(conn, epoch)
                 found = replay(_plan(conn, admission_id, epoch, generation))
             if found is not None:
                 return found, False
