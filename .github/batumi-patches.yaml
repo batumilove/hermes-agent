@@ -5,6 +5,19 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: gateway-webhook-drain-acp-settlement
+  kind: core
+  rationale: Flush buffered webhooks before handler withdrawal and refuse new deliveries during
+    shutdown. Keep idle ACP bookkeeping off the event loop within a shared shutdown deadline.
+  paths:
+  - gateway/platforms/webhook.py
+  - gateway/run_runtime.py
+  - gateway/session_acp_lifecycle.py
+  - tests/gateway/test_webhook_coalescing.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_webhook_coalescing.py tests/gateway/test_shutdown_settle_leash.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream drains webhook buffers before admission closes and bounds idle ACP cleanup across profiles.
 - id: startup-resume-and-systemd-teardown
   kind: operations
   rationale: Record a short session digest when a startup resume task is dispatched and give
