@@ -24,7 +24,8 @@ __all__ = ["SQLiteCheckpointRepository"]
 
 _PLAN_KEY = "admission_id=? AND owner_epoch=? AND generation=?"
 _STEP_KEY = f"{_PLAN_KEY} AND step=?"
-_LEDGER_SQL = "SELECT state, result_json, origin_session_id, parent_session_id FROM async_delegations WHERE delegation_id=?"
+_LEDGER_SQL = ("SELECT state, result_json, origin_session, origin_session_id, parent_session_id "
+               "FROM async_delegations WHERE delegation_id=?")
 _RECOVER_SQL = (
     "INSERT INTO checkpoint_steps(admission_id,owner_epoch,generation,step,state,value,digest,attempts,updated_at) "
     "VALUES(?,?,?,?,'recovered',?,?,0,?) ON CONFLICT(admission_id,owner_epoch,generation,step) DO UPDATE SET "
@@ -57,15 +58,18 @@ def _admission_id(admission_id) -> str:
 
 
 def _readbacks(readbacks) -> dict[int, bytes] | None:
-    """The caller's readbacks as a snapshot: step indices (non-negative ints) to bytes within the limit."""
+    """The caller's readbacks as a snapshot, validated after the copy: step indices (non-negative ints) to bytes within
+    the limit. Only the snapshot reaches a transaction, so a mapping that changes between reads cannot slip a value
+    past the check."""
     if readbacks is None:
         return None
     if not isinstance(readbacks, Mapping):
         raise AuthorityRefusal("invalid_params", field="readbacks")
-    for index, readback in readbacks.items():
+    snapshot = dict(readbacks)
+    for index, readback in snapshot.items():
         if type(index) is not int or index < 0 or not isinstance(readback, bytes) or len(readback) > CHECKPOINT_VALUE_MAX_BYTES:
             raise AuthorityRefusal("invalid_params", field="readbacks")
-    return dict(readbacks)
+    return snapshot
 
 
 def _claim(conn, epoch: int, admission_id: str, generation: int):
@@ -151,8 +155,11 @@ def _conflict(field: str, detail: str | None = None) -> AuthorityRefusal:
 
 
 def _bound(row, scope: str) -> bool:
-    """The delegation belongs to the plan's session: its origin or parent session id is the plan's scope."""
-    return scope in (row["origin_session_id"], row["parent_session_id"])
+    """The delegation belongs to the plan's session: its origin session id, its parent session id, or the session its
+    routing key names (``agent:<namespace>:<session id>``, the one field every dispatch carries) is the plan's scope."""
+    origin = row["origin_session"] or ""
+    return (scope in (row["origin_session_id"], row["parent_session_id"])
+            or (origin.startswith("agent:") and origin.endswith(":" + scope)))
 
 
 def _ledger_bytes(row) -> bytes | None:

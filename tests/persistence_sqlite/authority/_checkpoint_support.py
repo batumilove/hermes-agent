@@ -55,11 +55,13 @@ def claimed_with_follower(db, epoch: int, *, follower: bool = True) -> dict[str,
 
 
 def dispatch(store, delegation_id: str, *, state: Optional[str] = None, result: Optional[dict] = None,
-             session: str = SESSION) -> None:
-    """Record a child's dispatch on the delegation ledger, from ``session``, and, with ``state``, its completion."""
+             session: str = SESSION, key_only: bool = False) -> None:
+    """Record a child's dispatch on the delegation ledger, from ``session``, and, with ``state``, its completion. With
+    ``key_only`` only the routing key names the session (``origin_session_id`` empty, as some dispatch paths leave it)."""
     store.coordination.record_delegation_dispatch(
-        delegation_id=delegation_id, origin_session=f"agent:main:{session}", origin_ui_session_id="", parent_session_id=None,
-        dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"}, origin_session_id=session)
+        delegation_id=delegation_id, origin_session=f"agent:main:{session}", origin_ui_session_id="",
+        parent_session_id=None, dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"},
+        origin_session_id="" if key_only else session)
     if state is not None:
         store.coordination.record_delegation_completion(
             delegation_id=delegation_id, state=state, completed_at=NOW, event={}, result=result or {})

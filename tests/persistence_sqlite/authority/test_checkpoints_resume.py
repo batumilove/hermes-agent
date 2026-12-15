@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -192,14 +193,46 @@ def test_a_child_dispatched_from_another_session_is_not_this_plans_result(seeded
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
     # A completed delegation with the planned id, but from another session: not this plan's child, so uncertain.
-    dispatch(store, "d-1", session="other-session", state="completed", result=CHILD_RESULT)
-    before = dump(path, EVERY_TABLE)
-    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "uncertain")
-    assert dump(path, EVERY_TABLE) == before
-    # Once the plan's own session completed that delegation it is the result; the foreign row was replaced by the dispatch.
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
-    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
-    assert [a.value for a in artifacts_of(store, claimed)] == [CHILD_BYTES]
+    for foreign in ({"session": "other-session"}, {"session": "other-session", "key_only": True},
+                    {"session": "s1-other", "key_only": True}):
+        dispatch(store, "d-1", state="completed", result=CHILD_RESULT, **foreign)
+        before = dump(path, EVERY_TABLE)
+        assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "uncertain"), foreign
+        assert dump(path, EVERY_TABLE) == before
+    # Once dispatched from the plan's own session it is the result, by its session id or by its routing key alone.
+    for own in ({"key_only": True}, {}):
+        dispatch(store, "d-1", state="completed", result=CHILD_RESULT, **own)
+        if own:
+            assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
+            assert [a.value for a in artifacts_of(store, claimed)] == [CHILD_BYTES]
+            break
+    assert rows(path, "SELECT COUNT(*) FROM async_delegations") == [(1,)]
+
+
+def test_a_shifting_readback_mapping_cannot_slip_past_the_limit(seeded, backend, scope_a):
+    class _Shifting(Mapping):
+        """A mapping whose ``items`` shows a small value while its items are oversized."""
+
+        def __getitem__(self, key):
+            return b"x" * (CHECKPOINT_VALUE_MAX_BYTES + 1)
+
+        def __iter__(self):
+            return iter((0,))
+
+        def __len__(self):
+            return 1
+
+        def items(self):
+            return [(0, b"ok")]
+
+    path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
+    store.checkpoints.register(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                               steps=[effect_step("PR-407", b"merged")], expires_at=EXPIRES, now=NOW)
+    with counted_transactions(store.holder()) as counts:
+        with pytest.raises(AuthorityRefusal) as exc:
+            resume(store, claimed, readbacks=_Shifting())
+        assert (exc.value.reason, exc.value.field) == ("invalid_params", "readbacks")
+    assert counts == {"write": 0, "read": 0}
 
 
 def test_an_oversized_child_result_is_not_recovered(seeded, backend, scope_a):
