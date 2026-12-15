@@ -231,3 +231,19 @@ def test_recovery_never_starts_a_unit_whose_force_stop_is_still_running(monkeypa
     [claim] = pause_record._claims(pause_record.record_path())
     owed = pause_record.read(claim)["token"]
     assert [u["unit"] for u in owed["posix_units"]] == ["hermes-gateway.service"], "the unit's restart was dropped"
+
+
+def test_systemd_force_stop_allows_gateway_teardown(monkeypatch, tmp_path, no_record):
+    """An 82-second shutdown fits the service's 90-second stop window."""
+    unit = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway.service",
+            "pid": 2 ** 22 + 13, "home": str(tmp_path), "ct": None}
+    monkeypatch.setattr(posix_pause, "_stop_at_once", lambda entry: None)
+    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
+    monkeypatch.setattr(force_stop, "_kill", lambda entry: pytest.fail("premature kill"))
+
+    def wait(pids, timeout, born):
+        assert timeout == 90.0
+        return pids if timeout < 82 else []
+
+    monkeypatch.setattr(posix_pause, "_wait_gone", wait)
+    force_stop.force_stop_gateways({"force": True}, [unit])
