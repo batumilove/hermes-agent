@@ -263,7 +263,7 @@ class SessionPostResponseMixin:
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
                     owner_pid, owner_started_at, adapter_profile, routing_metadata, turn_token)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     obligation_id,
                     session_identifier,
