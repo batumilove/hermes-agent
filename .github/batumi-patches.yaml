@@ -3428,19 +3428,22 @@ patches:
     backend, spot-editor writes use an exclusive random temp file, and a ``next=`` target is
     decoded repeatedly, stripped of backslashes and control characters, dot-segment-resolved and
     denied for the auth and ``/api`` routes.
+    Report exports use the same managed write resolution as the spot editor, including
+    literal filenames and session-owned sandbox paths.
     Re-pin fs_write_text only after reviewing its locked-root confinement and exclusive
     temporary-write implementation; keep the trusted-function integrity gate active.
   paths:
   - hermes_cli/dashboard_auth/request_utils.py
   - hermes_cli/dashboard_auth/routes.py
   - hermes_cli/web_routers/files.py
+  - hermes_cli/web_routers/report_export.py
   - hermes_cli/web_server_files.py
   - tests/hermes_cli/test_dashboard_auth_password_login.py
   - tests/hermes_cli/test_web_server_files.py
   - .github/codeql/trusted-functions.json
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_dashboard_auth_password_login.py
-    tests/hermes_cli/test_web_server_files.py
+    tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_report_export.py
   - python scripts/ci/check_codeql_trusted_functions.py
   retirement: Remove when upstream confines managed dashboard file access to a locked root with
     equivalent write, symlink and parent-segment refusal, bounded git-root discovery and decoded
