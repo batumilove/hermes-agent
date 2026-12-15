@@ -8,6 +8,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import re
 import signal
@@ -1462,20 +1463,17 @@ def _record_task_failure(
 
 
 def _set_worker_pid(
-    conn: sqlite3.Connection, task_id: str, pid: int, *, expected_run_id: int | None = None, claim_lock: str | None = None, run_id: int | None = None,
+    conn: sqlite3.Connection, task_id: str, pid: int, *, run_id: int | None = None, claim_lock: str | None = None,
 ) -> int | None:
     """Persist the PID/fingerprint only for this still-running dispatch attempt.
 
     A completion or replacement between spawn and persistence loses the CAS without
     erasing a replacement PID or announcing a worker that never acquired ownership.
     """
-    if run_id is not None:
-        if expected_run_id is not None and expected_run_id != run_id:
-            return None
-        expected_run_id = run_id
     started_at = _process_fingerprint(int(pid)) or UNVERIFIED_WORKER_FINGERPRINT
     with _kb.write_txn(conn):
-        run_id = int(expected_run_id) if expected_run_id is not None else _kb._current_run_id(conn, task_id)
+        if run_id is None:
+            run_id = _kb._current_run_id(conn, task_id)
         cur = conn.execute(
             "UPDATE tasks SET worker_pid = ?, worker_started_at = ? WHERE id = ? AND status = 'running' "
             "AND current_run_id IS ? AND worker_pid IS NULL "
@@ -1721,24 +1719,24 @@ def resolve_max_in_progress(configured: Optional[int]) -> Optional[int]:
     return derive_default_max_in_progress()
 
 
-def configured_max_in_progress() -> Optional[int]:
-    """Read ``kanban.max_in_progress`` from config, or None when unset/invalid.
-
-    Shared so every dispatch entry point agrees on "explicitly configured": a
-    positive integer wins, anything else falls through to the derived default.
-    """
+def _kanban_config() -> dict:
     try:
         from hermes_cli.config import load_config_readonly
-        raw = (load_config_readonly() or {}).get("kanban", {}).get("max_in_progress")
-    except Exception:
-        return None
-    if raw is None:
-        return None
-    try:
-        ival = int(raw)
-    except (TypeError, ValueError):
-        return None
-    return ival if ival >= 1 else None
+        section = (load_config_readonly() or {}).get("kanban")
+    except Exception:  # health: allow BLE001 -- an unreadable config must not stop a dispatch tick
+        return {}
+    return section if isinstance(section, dict) else {}
+
+
+def resolve_dispatch_caps(max_spawn: Optional[int] = None) -> dict:
+    """Configured ``dispatch_once`` caps (``None`` = uncapped) for every manual entry point (#143222)."""
+    cfg = _kanban_config()  # explicit max_spawn (--max / ?max=) replaces kanban.max_spawn only
+    if max_spawn is None and type(raw_spawn := cfg.get("max_spawn")) is int:
+        max_spawn = raw_spawn  # 0 pauses spawning, as the gateway reads it; a bool is a typo, not a cap
+    return {"max_spawn": max_spawn,
+            "max_in_progress": resolve_max_in_progress(_positive_int(cfg.get("max_in_progress"), 0) or None),
+            "max_in_progress_per_profile": _positive_int(cfg.get("max_in_progress_per_profile"), 0) or None,
+            "default_assignee": a.strip() or None if isinstance(a := cfg.get("default_assignee"), str) else None}
 
 
 def count_running_tasks(conn: sqlite3.Connection) -> int:
@@ -1876,14 +1874,14 @@ def dispatch_once(
 def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -> Optional[int]:
     """Back-compat: older spawn_fn signatures (and test stubs) accept only
     ``(task, workspace)``; pass ``board`` only when the callable supports it."""
-    import inspect
     try:
-        sig = inspect.signature(spawn_fn)
-        if "board" in sig.parameters:
-            return spawn_fn(task, workspace, board=board)
-        return spawn_fn(task, workspace)
+        parameter = inspect.signature(spawn_fn).parameters.get("board")
     except (TypeError, ValueError):
-        return spawn_fn(task, workspace)
+        parameter = None
+    # A callback can raise after starting a worker. Never retry the claim on another board.
+    if parameter and parameter.kind not in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.VAR_POSITIONAL):
+        return spawn_fn(task, workspace, board=board)
+    return spawn_fn(task, workspace)
 
 
 def _dispatch_lane_task(
@@ -1986,11 +1984,12 @@ def _dispatch_lane_task(
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
     try:
         pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
-        persisted_run_id = claimed.current_run_id
         if pid:
             persisted_run_id = _set_worker_pid(
-                conn, claimed.id, int(pid), expected_run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
+                conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
             )
+        else:
+            persisted_run_id = claimed.current_run_id
         if not pid or persisted_run_id is not None:
             _kb._fire_worker_spawned_hook(
                 conn, claimed, str(workspace), pid, board=board,
@@ -2656,7 +2655,7 @@ def run_daemon(
 
     Calls :func:`dispatch_once` every ``interval`` seconds; exits cleanly on
     SIGINT / SIGTERM so it is systemd-friendly. ``stop_event`` and ``on_tick``
-    are test hooks. Each tick resolves ``kanban.max_in_progress`` exactly like
+    are test hooks. Each tick resolves every ``kanban.*`` cap exactly like
     the gateway dispatcher and ``hermes kanban dispatch`` — the standalone
     daemon must not be the one uncapped entry point.
     """
@@ -2681,14 +2680,9 @@ def run_daemon(
         try:
             # Re-resolved every tick (config load is mtime-cached) so operator
             # edits apply without a restart.
-            max_in_progress = resolve_max_in_progress(configured_max_in_progress())
+            caps = resolve_dispatch_caps(max_spawn)
             with contextlib.closing(_kbc.connect()) as conn:
-                res = dispatch_once(
-                    conn,
-                    max_spawn=max_spawn,
-                    max_in_progress=max_in_progress,
-                    failure_limit=failure_limit,
-                )
+                res = dispatch_once(conn, failure_limit=failure_limit, **caps)
             if on_tick is not None:
                 with contextlib.suppress(Exception):
                     on_tick(res)

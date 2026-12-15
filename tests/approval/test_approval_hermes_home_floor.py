@@ -12,10 +12,11 @@ from approval.detection.patterns import detect_dangerous_command
 
 
 @pytest.fixture
-def home(monkeypatch, tmp_path):
-    path = tmp_path / "data"
-    monkeypatch.setenv("HERMES_HOME", str(path))
-    return str(path)
+def home(monkeypatch):
+    # These commands are only parsed. macOS tmp_path can match the independent /private/var/ guard.
+    path = "/tmp/hermes-approval-fixture/data"
+    monkeypatch.setenv("HERMES_HOME", path)
+    return path
 
 
 _DESTRUCTIVE = (
