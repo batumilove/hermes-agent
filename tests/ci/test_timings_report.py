@@ -136,3 +136,40 @@ def test_fmt_dur_rounds_and_carries_seconds_into_minutes():
     # None and sub-minute behavior is unchanged.
     assert _mod.fmt_dur(None) == "—"
     assert _mod.fmt_dur(59.9) == "59.9s"
+
+
+def test_regressions_table_skips_steps_with_missing_durations():
+    """An unmeasured step duration is unknown, not zero.
+
+    A missing current duration must not read as an improvement against a
+    measured baseline, nor a missing baseline duration as a regression.
+    A measured zero still compares, and the one-second noise threshold is
+    unchanged.
+    """
+    def job(steps: list[dict]) -> dict:
+        return {"name": "tests", "conclusion": "success", "duration_s": 100.0,
+                "started_at": _ts(0), "completed_at": _ts(100), "steps": steps}
+
+    current = _timings([job([
+        {"name": "cur-unmeasured"},                     # duration_s absent
+        {"name": "bl-unmeasured", "duration_s": 45.0},
+        {"name": "real-zero", "duration_s": 0.0},
+        {"name": "noise", "duration_s": 30.4},
+    ])])
+    baseline = _timings([job([
+        {"name": "cur-unmeasured", "duration_s": 30.0},
+        {"name": "bl-unmeasured", "duration_s": None},  # duration_s None
+        {"name": "real-zero", "duration_s": 8.0},
+        {"name": "noise", "duration_s": 30.0},
+    ])])
+    html = _mod._regressions(current, baseline)
+
+    # Unknown durations are excluded, not reported as a -30.0s improvement
+    # or a +45.0s regression.
+    assert "cur-unmeasured" not in html
+    assert "bl-unmeasured" not in html
+    # A measured zero is a real measurement and still compares.
+    assert "real-zero" in html
+    assert '<span class="tag fast">-8.0s</span>' in html
+    # The one-second threshold still filters sub-second noise.
+    assert "noise" not in html

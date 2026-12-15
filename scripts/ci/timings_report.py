@@ -975,8 +975,13 @@ def _regressions(timings: dict, baseline: dict | None) -> str:
             bl_s = bl_steps.get(s["name"])
             if not bl_s:
                 continue
-            cur = s.get("duration_s") or 0
-            bl_d = bl_s.get("duration_s") or 0
+            cur = s.get("duration_s")
+            bl_d = bl_s.get("duration_s")
+            if cur is None or bl_d is None:
+                # An unmeasured step is unknown, not zero — comparing it
+                # against a measured duration would show a false
+                # improvement (current missing) or regression (baseline missing).
+                continue
             diff = cur - bl_d
             if abs(diff) < 1.0:
                 continue
