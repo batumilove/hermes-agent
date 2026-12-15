@@ -78,6 +78,18 @@ def test_same_turn_token_suppresses_whatever_text_the_live_receipt_holds():
     assert _count() == 1
 
 
+def test_different_known_turns_do_not_coalesce_during_overlap():
+    _live_receipt("turn-1", TEXT)
+    _crash(TEXT, "turn-2")
+    assert _count() == 2
+
+
+def test_legacy_plain_paragraph_is_not_a_footer():
+    _live_receipt(None, f"{TEXT}\n\nUnrelated paragraph")
+    _crash(TEXT, "turn-2")
+    assert _count() == 2
+
+
 def test_exact_content_dedupe_still_holds_without_any_token():
     _live_receipt(None, TEXT)
     _crash(TEXT, None)

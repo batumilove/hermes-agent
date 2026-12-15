@@ -502,15 +502,18 @@ def is_crash_left_duplicate(ledgered_content: Any, ledgered_turn_token: Any, con
     (``turn_token`` is the active-turn token on the turn's live receipt), the same content, or the same content with
     the runtime footer appended — the live path ledgers ``text + "\\n\\n" + footer`` (one line, see
     ``FooteredReply``) while the transcript holds ``text``. Any other difference is another reply and is still owed."""
-    if ledgered_turn_token and turn_token and ledgered_turn_token == turn_token:
-        return True
+    if ledgered_turn_token and turn_token:
+        return ledgered_turn_token == turn_token
     ledgered = str(ledgered_content or "")
     if not content:
         return ledgered == content
     if ledgered == content:
         return True
-    split = len(content) + 2
-    return ledgered.startswith(content + "\n\n") and len(ledgered) > split and "\n" not in ledgered[split:]
+    # Legacy receipts lack a token. Never discard an arbitrary final paragraph.
+    prefix = content + "\n\n"
+    return ledgered.startswith(prefix) and re.fullmatch(
+        r"[^\r\n]+ · (?:100|[1-9]?[0-9])% · [~/][^\r\n]*", ledgered[len(prefix):]
+    ) is not None
 
 
 @runtime_checkable
