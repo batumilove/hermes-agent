@@ -1184,8 +1184,10 @@ def generate_review_status(
             bl = bl_map.get(j["name"])
             if not bl or is_skipped(bl):
                 continue
-            cur = j.get("duration_s") or 0
-            bl_d = bl.get("duration_s") or 0
+            cur = j.get("duration_s")
+            bl_d = bl.get("duration_s")
+            if cur is None or bl_d is None:
+                continue  # unmeasured on either side — not a real delta
             diff = cur - bl_d
             if abs(diff) < 1.0:
                 continue

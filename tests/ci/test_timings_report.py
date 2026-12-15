@@ -253,3 +253,30 @@ def test_unmeasured_duration_counts_as_no_baseline():
     # Total compute still treats an unmeasured job as 0 seconds.
     assert stats["compute"] == 210.0
     assert stats["bl_compute"] == 210.0
+
+
+def test_detail_omits_unmeasured_durations_and_keeps_measured_zero():
+    # A job with no measured duration on either side (key absent or None)
+    # must not produce a delta; a measured 0.0 is a real duration and does.
+    cur = _timings([
+        _job("baseline-absent", 120.0),
+        _job("baseline-none", 110.0, start_s=10.0),
+        _job("current-absent", 90.0, start_s=20.0),
+        _job("current-none", 80.0, start_s=30.0),
+        _job("zero-current", 0.0, start_s=40.0),
+        _job("zero-baseline", 40.0, start_s=50.0),
+    ])
+    bl = _timings([
+        _job("baseline-absent", 0.0),
+        _job("baseline-none", 30.0, start_s=10.0),
+        _job("current-absent", 60.0, start_s=20.0),
+        _job("current-none", 70.0, start_s=30.0),
+        _job("zero-current", 30.0, start_s=40.0),
+        _job("zero-baseline", 0.0, start_s=50.0),
+    ])
+    del bl["jobs"][0]["duration_s"]      # baseline: duration_s absent
+    bl["jobs"][1]["duration_s"] = None   # baseline: duration_s None
+    del cur["jobs"][2]["duration_s"]     # current: duration_s absent
+    cur["jobs"][3]["duration_s"] = None  # current: duration_s None
+    result = _result(_mod.generate_review_status(cur, bl))
+    assert result["detail"] == "- zero-baseline: +40.0s\n- zero-current: -30.0s"
