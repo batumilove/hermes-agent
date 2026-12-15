@@ -1725,6 +1725,16 @@ patches:
   - scripts/run_tests.sh tests/plugins/image_gen/test_xai_provider.py
   retirement: Remove when upstream provides an equivalent pre-import DNS guard with explicit per-test
     opt-out coverage.
+- id: kanban-single-spawn
+  kind: compatibility
+  rationale: Apply the single-attempt fix from upstream 7d0f2705b5 while retaining two-argument
+    spawn callbacks. Exceptions from the worker must never trigger a second call without the board.
+  paths:
+  - hermes_cli/kanban_db_dispatch.py
+  - tests/hermes_cli/test_kanban_spawn_fn_once.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_kanban_spawn_fn_once.py tests/hermes_cli/test_kanban_dispatch_races.py
+  retirement: Retire when the accepted upstream base includes the fix and all callers accept board.
 - id: approval-test-path-isolation
   kind: compatibility
   rationale: Keep approval prompts and store path comparisons independent of the test interpreter
