@@ -23,10 +23,12 @@ from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
     CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, artifacts_of, child_step, claimed_with_follower,
-    dispatch, effect_step, first_write_barrier, plan_of, read_step, register_plan, resume, restart, rows)
+    dispatch, effect_step, expiring_write, first_write_barrier, plan_of, read_step, register_plan, resume, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
 EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
+#: A read-first decision costs two read contexts: the snapshot lease and the decision's own read inside it.
+PRECHECK = {"read": 2}
 CHILD_BYTES = json.dumps(CHILD_RESULT).encode()
 
 
@@ -85,7 +87,7 @@ def test_restart_resumes_one_verified_step_per_call_and_keeps_the_barrier(seeded
     # A ready plan replays without a write, and the delegation ledger saw one dispatch only.
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch, readbacks={2: b"merged"}) == ResumeOutcome("ready", None, None)
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     assert rows(path, "SELECT COUNT(*) FROM async_delegations") == [(1,)]
     # The person's resolution is untouched: Discard settles the lost turn and the follower claims in FIFO order.
     store.admissions.resolve_unknown(epoch=epoch, admission_id=admission_id, generation=generation, notice="lost")
@@ -186,27 +188,30 @@ def test_lost_child_response_records_the_ledger_result_without_a_second_dispatch
 def test_a_child_dispatched_from_another_session_is_not_this_plans_result(seeded, backend, scope_a):
     def seed(db, epoch):
         claimed = claimed_with_follower(db, epoch, follower=False)
-        register_plan(db, claimed, [child_step("d-1")])
+        register_plan(db, claimed, [child_step("d-origin"), child_step("d-parent"), child_step("d-both")])
         return claimed
 
     path, store, claimed = seeded(seed)
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    # A completed delegation with the planned id, but from another session: not this plan's child, so uncertain.
-    for foreign in ({"session": "other-session"}, {"session": "other-session", "key_only": True},
-                    {"session": "s1-other", "key_only": True}):
-        dispatch(store, "d-1", state="completed", result=CHILD_RESULT, **foreign)
+    # A completed delegation with a planned id but another session's: not this plan's child, so uncertain. A routing
+    # key ending in the plan's session id is a chat route, not a binding, and a dispatch with no session id at all
+    # is ambiguous.
+    for foreign in ({"session": "other-session"}, {"session": "", "parent": None},
+                    {"session": "other-session", "key": "agent:main:telegram:dm:4242:s1"}):
+        dispatch(store, "d-origin", state="completed", result=CHILD_RESULT, **foreign)
         before = dump(path, EVERY_TABLE)
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "uncertain"), foreign
         assert dump(path, EVERY_TABLE) == before
-    # Once dispatched from the plan's own session it is the result, by its session id or by its routing key alone.
-    for own in ({"key_only": True}, {}):
-        dispatch(store, "d-1", state="completed", result=CHILD_RESULT, **own)
-        if own:
-            assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
-            assert [a.value for a in artifacts_of(store, claimed)] == [CHILD_BYTES]
-            break
-    assert rows(path, "SELECT COUNT(*) FROM async_delegations") == [(1,)]
+    # The plan's own session recovers its child by the session to wake, by the waiting parent alone, or by both.
+    dispatch(store, "d-origin", state="completed", result=CHILD_RESULT, session=SESSION)
+    dispatch(store, "d-parent", state="completed", result=CHILD_RESULT, session="", parent=SESSION)
+    dispatch(store, "d-both", state="completed", result=CHILD_RESULT, session=SESSION, parent=SESSION)
+    assert _resume_all(store, claimed, epoch=epoch) == [
+        ResumeOutcome("progress", 0, None), ResumeOutcome("progress", 1, None), ResumeOutcome("progress", 2, None),
+        ResumeOutcome("ready", None, None)]
+    assert [a.value for a in artifacts_of(store, claimed)] == [CHILD_BYTES] * 3
+    assert rows(path, "SELECT COUNT(*) FROM async_delegations") == [(3,)]
 
 
 def test_a_shifting_readback_mapping_cannot_slip_past_the_limit(seeded, backend, scope_a):
@@ -247,7 +252,7 @@ def test_an_oversized_child_result_is_not_recovered(seeded, backend, scope_a):
     dispatch(store, "d-1", state="completed", result={"answer": "x" * CHECKPOINT_VALUE_MAX_BYTES})
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "unverified")
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     assert _steps(path) == []
 
 
@@ -272,7 +277,7 @@ def test_failed_review_remediation_is_bounded_and_never_redispatches(seeded, bac
     # Past the bound every resume answers the same step with no write, and the ledger saw one dispatch only.
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("exhausted", 1, "attempts")
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     assert dump(path, LEDGER_TABLES) == ledger
     # The barrier holds: the person's Discard still settles the lost turn.
     assert store.admissions.get(admission_id=claimed["admission_id"]).status == "unknown"
@@ -324,7 +329,7 @@ def test_effect_readback_mismatch_counts_an_attempt_and_never_repeats(seeded, ba
     # Even the right readback is not accepted past the bound, and nothing outside the checkpoint tables moved.
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch, readbacks={0: b"merged"}) == ResumeOutcome("exhausted", 0, "attempts")
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     assert dump(path, AUTHORITY_TABLES + LEDGER_TABLES) == before
     assert artifacts_of(store, claimed) == ()
 
@@ -418,7 +423,7 @@ def test_expired_plan_holds(seeded):
     before = dump(path, EVERY_TABLE)
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed) == ResumeOutcome("hold", None, "expired")
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     assert dump(path, EVERY_TABLE) == before
 
 
@@ -428,15 +433,12 @@ def test_a_plan_expiring_between_the_precheck_and_the_write_holds_there(seeded, 
                                steps=[read_step("inventory")], expires_at=NOW + 3600.0, now=NOW)
     store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
                              step=0, value=b"items", now=NOW)
-    ticks = iter((NOW, NOW + 7200.0))  # the precheck sees a live plan, the write sees it expired
-
-    def clock():
-        return next(ticks)
-
-    monkeypatch.setattr(time, "time", clock)
+    entered = expiring_write(store.holder(), monkeypatch, NOW + 3600.0)
     before = dump(path, EVERY_TABLE)
+    # The precheck saw a live plan; inside the write the clock had moved past its expiry, so the step held there.
     assert store.checkpoints.resume(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"]) == (
         ResumeOutcome("hold", None, "expired"))
+    assert entered == [True]
     assert dump(path, EVERY_TABLE) == before
 
 
@@ -452,7 +454,10 @@ def test_historical_admission_without_a_plan_is_untouched_and_never_read(seeded,
 
     @contextmanager
     def traced_read(*args, **kwargs):
-        with read(*args, **kwargs) as conn:
+        with read(*args, **kwargs) as conn:  # the snapshot's pooled lease is None without WAL; the decision's read is traced
+            if conn is None:
+                yield None
+                return
             conn.set_trace_callback(statements.append)
             try:
                 yield conn
@@ -503,18 +508,23 @@ def test_tampered_plan_is_held(seeded):
         conn.execute("UPDATE checkpoint_plans SET expires_at=expires_at+86400")
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance")
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     with sqlite3.connect(path) as conn:
         conn.execute("UPDATE checkpoint_plans SET steps_json=?, expires_at=expires_at-86400",
                      (json.dumps([["read", "inventory", None], ["child", "smuggled", None]]),))
     assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance")
-    for text in ("{not json", json.dumps([["read", "inventory"], ["child", "d", "0" * 64]]), json.dumps({"a": 1})):
+    # Each malformed shape on its own: not JSON, not a list, a two-field row, an unhashable field, a repeated step,
+    # a child with a digest — every one holds as provenance with nothing written and reads as no plan.
+    for text in ("{not json", json.dumps({"a": 1}), json.dumps([["read", "inventory"]]),
+                 json.dumps([["read", ["inventory"], None]]),
+                 json.dumps([["read", "inventory", None], ["read", "inventory", None]]), json.dumps([["child", "d", "0" * 64]])):
         with sqlite3.connect(path) as conn:
             conn.execute("UPDATE checkpoint_plans SET steps_json=?", (text,))
         with counted_transactions(store.holder()) as counts:
-            assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance")
-        assert counts == {"write": 0, "read": 1}
-        assert plan_of(store, claimed) is None
+            assert resume(store, claimed) == ResumeOutcome("hold", None, "provenance"), text
+        assert counts == {"write": 0} | PRECHECK, text
+        assert plan_of(store, claimed) is None, text
+        assert artifacts_of(store, claimed) == (), text
     assert _steps(path) == [(0, "recorded")]
 
 
@@ -559,7 +569,7 @@ def test_a_started_claim_of_another_owner_is_left_alone(seeded, backend, scope_a
     with counted_transactions(store.holder()) as counts:
         assert store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation + 1, now=NOW) == (
             ResumeOutcome("hold", None, "no_plan"))
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
 
 
 def test_resume_is_one_write_and_rolls_back(seeded, backend, scope_a):
@@ -576,7 +586,7 @@ def test_resume_is_one_write_and_rolls_back(seeded, backend, scope_a):
     assert store.admissions.recover(epoch=epoch) == 1
     with counted_transactions(store.holder()) as counts:
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 0, None)
-    assert counts == {"write": 1, "read": 1}
+    assert counts == {"write": 1} | PRECHECK
     before = dump(path, EVERY_TABLE)
     with failing_write(store.holder()):
         with pytest.raises(InjectedFailure):

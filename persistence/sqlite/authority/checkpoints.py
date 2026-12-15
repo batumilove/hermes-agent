@@ -5,11 +5,9 @@ fence; the delegation ledger a ``child`` step verifies against is read on the sa
 
 from __future__ import annotations
 
-import json
 import math
 import time
 from collections.abc import Mapping
-from typing import Any
 
 from persistence.authority.checkpoints import (
     CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
@@ -155,11 +153,10 @@ def _conflict(field: str, detail: str | None = None) -> AuthorityRefusal:
 
 
 def _bound(row, scope: str) -> bool:
-    """The delegation belongs to the plan's session: its origin session id, its parent session id, or the session its
-    routing key names (``agent:<namespace>:<session id>``, the one field every dispatch carries) is the plan's scope."""
-    origin = row["origin_session"] or ""
-    return (scope in (row["origin_session_id"], row["parent_session_id"])
-            or (origin.startswith("agent:") and origin.endswith(":" + scope)))
+    """The delegation belongs to the plan's session by a durable identity: its origin session id or its parent session
+    id is the plan's scope. A routing key (``<ns>:<platform>:<chat type>:<chat>:<thread>...``) names a chat route, not a
+    session, so a key alone never binds and such a dispatch is ambiguous."""
+    return scope in (row["origin_session_id"], row["parent_session_id"])
 
 
 def _ledger_bytes(row) -> bytes | None:
@@ -180,6 +177,18 @@ def _ledger_value(conn, delegation_id: str, scope: str) -> bytes:
     if value is None:
         raise _conflict("ledger", f"delegation {delegation_id} result is over the limit")
     return value
+
+
+def _decided(holder, decide, now):
+    """The read-first decision under one read snapshot (``transcript_read_snapshot``): one generation for every
+    statement, or ``None`` when the snapshot did not hold, so the caller's write re-decides under its own transaction.
+    ``decide(conn, clock)`` answers the record to replay or the outcome to hold, or ``None`` when a write must run."""
+    with holder.transcript_read_snapshot() as snapshot:
+        with holder._read_ctx() as conn:
+            found = decide(conn, _clock(now))
+        if found is None or not snapshot():
+            return None
+        return found
 
 
 def _presented(readbacks, index: int, value) -> bool:
@@ -296,12 +305,14 @@ class SQLiteCheckpointRepository:
                           float(expires_at), producer, provenance, clock))
             return _record(_plan(conn, admission_id, epoch, generation)), True
 
+        def decide(conn, clock):
+            if expires_at <= clock:
+                raise AuthorityRefusal("invalid_params", field="expires_at")
+            _live_claim(conn, epoch, admission_id, generation)
+            return replay(_plan(conn, admission_id, epoch, generation))
+
         with refused():
-            with holder._read_ctx() as conn:
-                if expires_at <= _clock(now):
-                    raise AuthorityRefusal("invalid_params", field="expires_at")
-                _live_claim(conn, epoch, admission_id, generation)
-                found = replay(_plan(conn, admission_id, epoch, generation))
+            found = _decided(holder, decide, now)
             if found is not None:
                 return found, False
             return holder._execute_write(write)
@@ -373,11 +384,14 @@ class SQLiteCheckpointRepository:
                 (admission_id, plan["owner_epoch"], generation, step, bytes_, digest, clock))
             return _step_record(plan, step, _step(conn, admission_id, plan["owner_epoch"], generation, step))
 
+        def decide(conn, clock):
+            plan, state, kind = standing(conn, clock)
+            return None if kind is not None else _step_record(plan, step, state)
+
         with refused():
-            with holder._read_ctx() as conn:
-                plan, state, kind = standing(conn, _clock(now))
-                if kind is None:
-                    return _step_record(plan, step, state)
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
             return holder._execute_write(write)
 
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
@@ -420,11 +434,14 @@ class SQLiteCheckpointRepository:
                 conn.execute(f"UPDATE checkpoint_plans SET exhausted=1 WHERE {_PLAN_KEY}", (admission_id, plan["owner_epoch"], generation))
             return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
 
+        def decide(conn, clock):
+            plan, _state = open_step(conn, clock)
+            return _record(plan) if plan["exhausted"] else None
+
         with refused():
-            with holder._read_ctx() as conn:
-                plan, _state = open_step(conn, _clock(now))
-                if plan["exhausted"]:
-                    return _record(plan)
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
             return holder._execute_write(write)
 
     def revoke(self, *, epoch: int, admission_id: str, generation: int, now: float | None = None) -> CheckpointRecord:
@@ -451,11 +468,14 @@ class SQLiteCheckpointRepository:
                          (admission_id, plan["owner_epoch"], generation))
             return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
 
+        def decide(conn, _clock):
+            plan = standing(conn)
+            return None if plan["active"] else _record(plan)
+
         with refused():
-            with holder._read_ctx() as conn:
-                plan = standing(conn)
-                if not plan["active"]:
-                    return _record(plan)
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
             return holder._execute_write(write)
 
     def resume(self, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None = None,
@@ -484,17 +504,21 @@ class SQLiteCheckpointRepository:
             conn.execute(f"UPDATE checkpoint_plans SET exhausted=1 WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))
             return ResumeOutcome("exhausted", index, "attempts")
 
+        def decide(conn, clock):
+            outcome, action = _advance(conn, epoch=epoch, admission_id=admission_id, generation=generation,
+                                       readbacks=readbacks, now=clock)
+            return outcome if action is None else None
+
         with refused():
-            with holder._read_ctx() as conn:
-                outcome, action = _advance(conn, epoch=epoch, admission_id=admission_id, generation=generation,
-                                           readbacks=readbacks, now=_clock(now))
-            if action is None:
-                return outcome
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
             return holder._execute_write(write)
 
     # Reads
 
     def plan(self, *, admission_id: str, owner_epoch: int, generation: int) -> CheckpointRecord | None:
+        _admission_id(admission_id)
         with refused():
             with self._store.holder()._read_ctx() as conn:
                 row = conn.execute("SELECT * FROM checkpoint_plans WHERE admission_id=? AND owner_epoch=? AND generation=?",
@@ -502,6 +526,7 @@ class SQLiteCheckpointRepository:
         return None if row is None else _record(row)
 
     def artifacts(self, *, admission_id: str, owner_epoch: int, generation: int) -> tuple[Artifact, ...]:
+        _admission_id(admission_id)
         with refused():
             with self._store.holder()._read_ctx() as conn:
                 rows = conn.execute(
@@ -511,8 +536,10 @@ class SQLiteCheckpointRepository:
                     (admission_id, owner_epoch, generation)).fetchall()
         artifacts = []
         for row in rows:
-            kind, name, _digest = json.loads(row["steps_json"])[row["step"]]
-            artifacts.append(Artifact(step=row["step"], kind=kind, name=name, value=row["value"]))
+            steps = decode_steps(row["steps_json"])
+            if steps is not None and row["step"] < len(steps):  # a plan whose steps no longer decode has no artifacts
+                artifacts.append(Artifact(step=row["step"], kind=steps[row["step"]].kind, name=steps[row["step"]].name,
+                                          value=row["value"]))
         return tuple(artifacts)
 
 

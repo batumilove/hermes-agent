@@ -54,14 +54,19 @@ def claimed_with_follower(db, epoch: int, *, follower: bool = True) -> dict[str,
     return claim(db, SESSION, epoch=epoch)
 
 
+#: A routing key as the gateway builds one (``<ns>:<platform>:<chat type>[:<chat>][:<thread>]``): it names a chat
+#: route, not a session, so the session a dispatch belongs to is carried by its session ids alone.
+ROUTE_KEY = "agent:main:telegram:dm:4242:s1"
+
+
 def dispatch(store, delegation_id: str, *, state: Optional[str] = None, result: Optional[dict] = None,
-             session: str = SESSION, key_only: bool = False) -> None:
-    """Record a child's dispatch on the delegation ledger, from ``session``, and, with ``state``, its completion. With
-    ``key_only`` only the routing key names the session (``origin_session_id`` empty, as some dispatch paths leave it)."""
+             session: str = SESSION, parent: Optional[str] = None, key: str = ROUTE_KEY) -> None:
+    """Record a child's dispatch on the delegation ledger as the dispatcher does (``agent/subagents/background.py``:
+    the routing key, the session to wake as ``origin_session_id``, the waiting parent) and, with ``state``, its
+    completion. ``session`` is the session to wake; ``parent`` the waiting parent (``None`` leaves it unset)."""
     store.coordination.record_delegation_dispatch(
-        delegation_id=delegation_id, origin_session=f"agent:main:{session}", origin_ui_session_id="",
-        parent_session_id=None, dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"},
-        origin_session_id="" if key_only else session)
+        delegation_id=delegation_id, origin_session=key, origin_ui_session_id="", parent_session_id=parent,
+        dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"}, origin_session_id=session)
     if state is not None:
         store.coordination.record_delegation_completion(
             delegation_id=delegation_id, state=state, completed_at=NOW, event={}, result=result or {})
@@ -117,3 +122,21 @@ def first_write_barrier(holder, markers) -> None:
         return write(fn, *args, **kwargs)
 
     holder._execute_write = wrapped
+
+
+def expiring_write(holder, monkeypatch, expires_at: float):
+    """The holder's writes open with the clock at NOW and move it past ``expires_at`` once the transaction is open, so
+    a verb that sampled the clock before the write would act on an expired plan inside it. Returns the entries log."""
+    clock, entered = [NOW], []
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    write = holder._execute_write
+
+    def expiring(fn, *args, **kwargs):
+        def body(conn):
+            entered.append(True)
+            clock[0] = expires_at + 1
+            return fn(conn)
+        return write(body, *args, **kwargs)
+
+    holder._execute_write = expiring
+    return entered

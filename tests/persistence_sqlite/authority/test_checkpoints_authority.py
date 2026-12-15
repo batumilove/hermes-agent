@@ -17,10 +17,12 @@ from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
     CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, child_step, claimed_with_follower, dispatch,
-    effect_step, read_step, register_plan, restart)
+    effect_step, expiring_write, read_step, register_plan, restart)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
 EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
+#: A read-first decision costs two read contexts: the snapshot lease and the decision's own read inside it.
+PRECHECK = {"read": 2}
 CHILD_BYTES = json.dumps(CHILD_RESULT).encode()
 
 
@@ -82,7 +84,7 @@ def test_register_is_one_write_and_rolls_back(seeded):
     assert dump(path, EVERY_TABLE) == before
     with counted_transactions(store.holder()) as counts:
         _register(store, claimed)
-    assert counts == {"write": 1, "read": 1}
+    assert counts == {"write": 1} | PRECHECK
     assert _plan(store, claimed) is not None
 
 
@@ -93,7 +95,7 @@ def test_register_replays_exactly_and_conflicts_otherwise(seeded):
     with counted_transactions(store.holder()) as counts:
         again, created = _register(store, claimed, now=NOW + 1)
     assert (created, again) == (False, first)
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     for change in ({"steps": [read_step("other")]}, {"expires_at": EXPIRES + 1}, {"max_attempts": 1}):
         with pytest.raises(AuthorityRefusal) as exc:
             _register(store, claimed, **change)
@@ -165,15 +167,11 @@ def test_register_requires_the_live_claim(seeded, backend, scope_a):
 
 def test_register_reads_the_clock_inside_each_transaction(seeded, monkeypatch):
     _path, store, claimed = seeded(_one_claim)
-    ticks = iter((NOW, NOW + 7200.0))  # the plan expires between the read and the write
-
-    def clock():
-        return next(ticks)
-
-    monkeypatch.setattr(time, "time", clock)
+    entered = expiring_write(store.holder(), monkeypatch, NOW + 3600.0)  # the plan expires once the write is open
     with pytest.raises(AuthorityRefusal) as exc:
         _register(store, claimed, expires_at=NOW + 3600.0, now=None)
     assert (exc.value.reason, exc.value.field) == ("invalid_params", "expires_at")
+    assert entered == [True]
     assert _plan(store, claimed) is None
 
 
@@ -204,10 +202,10 @@ def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded
         first = record(0, b"items")
     assert (first.step, first.kind, first.name, first.state, first.digest, first.attempts) == (
         0, "read", "inventory", "recorded", hashlib.sha256(b"items").hexdigest(), 0)
-    assert counts == {"write": 1, "read": 1}
+    assert counts == {"write": 1} | PRECHECK
     with counted_transactions(store.holder()) as counts:
         assert record(0, b"items") == first
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     with pytest.raises(AuthorityRefusal) as exc:
         record(0, b"another")
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "value")
@@ -304,7 +302,7 @@ def test_fail_counts_attempts_per_step_and_exhausts_at_the_bound(seeded):
     assert store.holder()._read_one("SELECT attempts FROM checkpoint_steps WHERE step=2")[0] == CHECKPOINT_MAX_ATTEMPTS
     with counted_transactions(store.holder()) as counts:
         assert fail(2).exhausted is True
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     # The bound closes the plan to the owner too: no further checkpoint lands on an exhausted plan.
     with pytest.raises(AuthorityRefusal) as exc:
         store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=2, value=b"three", now=NOW)
@@ -330,10 +328,10 @@ def test_revoke_is_one_write_and_replays(seeded):
     with counted_transactions(store.holder()) as counts:
         revoked = store.checkpoints.revoke(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"], now=NOW)
     assert (revoked.active, revoked.exhausted) == (False, False)
-    assert counts == {"write": 1, "read": 1}
+    assert counts == {"write": 1} | PRECHECK
     with counted_transactions(store.holder()) as counts:
         assert store.checkpoints.revoke(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"], now=NOW) == revoked
-    assert counts == {"write": 0, "read": 1}
+    assert counts == {"write": 0} | PRECHECK
     with pytest.raises(FenceStale) as moved:
         store.checkpoints.revoke(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"] + 1, now=NOW)
     assert moved.value.kind is StaleFenceKind.STALE_GENERATION
@@ -371,7 +369,23 @@ def test_a_plan_whose_stored_steps_no_longer_decode_reads_as_none(seeded):
 
     path, store, claimed = seeded(_one_claim)
     _register(store, claimed)
-    for text in ("not json", json.dumps([["read", "a"], ["child", "d", "x" * 64]]), json.dumps({"steps": []}), json.dumps([])):
+    for text in ("not json", json.dumps({"steps": []}), json.dumps([]), json.dumps([["read", "a"]]),
+                 json.dumps([["read", ["a"], None]]), json.dumps([["read", "a", None], ["read", "a", None]]),
+                 json.dumps([["terminal", "a", None]])):
         with sqlite3.connect(path) as conn:
             conn.execute("UPDATE checkpoint_plans SET steps_json=?", (text,))
-        assert _plan(store, claimed) is None
+        assert _plan(store, claimed) is None, text
+        assert store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH,
+                                           generation=claimed["generation"]) == (), text
+
+
+def test_reads_refuse_a_malformed_admission_id(seeded):
+    _path, store, _claimed = seeded(_one_claim)
+    with counted_transactions(store.holder()) as counts:
+        for bad in ("", 42, None):
+            for read in (lambda: store.checkpoints.plan(admission_id=bad, owner_epoch=EPOCH, generation=1),
+                         lambda: store.checkpoints.artifacts(admission_id=bad, owner_epoch=EPOCH, generation=1)):
+                with pytest.raises(AuthorityRefusal) as exc:
+                    read()
+                assert (exc.value.reason, exc.value.field) == ("invalid_params", "admission_id"), bad
+    assert counts == {"write": 0, "read": 0}

@@ -1,12 +1,12 @@
 """Continuity checkpoints over the admission ledger: the plan a started admission's live claim registers for its turn before it acts, the checkpoint each step records as the owner verifies its artifact, and the bounded, deduplicated resume a later owner runs over both once the claim was lost.
 
-Future-only. No verb reads an admission row unless a plan exists at that ``(admission_id, generation)`` (``resume`` checks the plan first, after the epoch fence), so every admission admitted before a plan was registered (all of history) is never even read, and boot recovery never consults these tables. No verb changes an admission's status, so an ``unknown`` row stays the person's barrier (``admissions.resolve_unknown``), the FIFO order behind it is the ledger's and every approval is the one the turn already had: a resume never settles, requeues, replays or dispatches.
+Future-only. ``resume`` reads no admission row unless a plan exists at that ``(admission_id, generation)`` (it checks the plan first, right after the epoch fence), so every admission admitted before a plan was registered (all of history) is never even read, and boot recovery never consults these tables. No verb changes an admission's status, so an ``unknown`` row stays the person's barrier (``admissions.resolve_unknown``), the FIFO order behind it is the ledger's and every approval is the one the turn already had: a resume never settles, requeues, replays or dispatches.
 
 Identity and provenance. A plan is keyed by the claim that produced it, ``(admission_id, owner_epoch, generation)``, the three a ``ClaimedAdmission`` carries; the row's ``target_session_id`` is its ``scope``. ``register`` is accepted only inside one write where the epoch fence holds, the row is ``started`` under exactly that ``(epoch, generation)`` and the session's runtime generation is that generation: the live claim holder is the only producer. The registering write reads ``runtime_epoch.instance_id`` into ``producer``, and ``provenance`` is :func:`plan_provenance`: the admission fingerprint of the plan's identity, scope, steps, attempt bound, expiry, producer and registration time. ``resume`` decodes the stored steps and recomputes the digest over the stored row, holding (``provenance``) on a corrupt row or any mismatch. The digest is the ledger's own tamper-evidence (the trust boundary is the store file, as for ``payload_digest``): it refuses an edited plan, not a writer that can rewrite the row and its digest together.
 
 Steps. :class:`CheckpointStep` is ``(kind, name, digest)``: a ``read`` is an investigation artifact the owner read (``digest`` may pin the bytes it must carry), a ``child`` is a delegated child's result (``name`` its delegation id, ``digest`` unset: the delegation ledger's completion supplies it), an ``effect`` is a mutation (``name`` its key, ``digest`` the SHA-256 of the authoritative readback bytes expected after it). A plan holds :data:`CHECKPOINT_PLAN_MAX_STEPS` steps at most with unique ``(kind, name)``.
 
-Progress. ``record`` is the owner's checkpoint: step ``index`` in order, under the live claim, with the verified value (a ``read``'s bytes, an ``effect``'s readback bytes) or, for a ``child``, with nothing (the ledger's ``completed`` row is read inside the write, bound to the plan's session by its origin or parent session); its exact retry replays, another value conflicts. ``fail`` counts the owner's failed attempt at the next open step (a provider timeout, a failed review); at ``max_attempts`` (:data:`CHECKPOINT_MAX_ATTEMPTS` unless the plan says fewer) the plan is ``exhausted`` and no further checkpoint or resume moves it. ``resume`` is one step per call, in order, under the current epoch, the clock read inside each transaction: a recorded step verifies by digest (and by its pinned digest, and against any readback presented for it), an unrecorded ``child`` recovers from the ledger's completion of a delegation bound to the plan's session and an unrecorded ``effect`` only from a readback the caller read from the authoritative system that hashes to the plan's digest; an unrecorded ``read``, a child still running, never dispatched or dispatched from another session, and an inactive, expired, exhausted or terminal state hold. A hold writes nothing but a definite failure's attempt count, which counts the calls that observed the failure (not distinct remediation work); a verified step is written once, under the step's primary key, so a duplicate or concurrent attempt replays it. ``ready`` means every step is verified, not that the turn is accepted, delivered or free to mutate: the artifacts are the recovered values for the continuation a person's resolution lets run.
+Progress. ``record`` is the owner's checkpoint: step ``index`` in order, under the live claim, with the verified value (a ``read``'s bytes, an ``effect``'s readback bytes) or, for a ``child``, with nothing (the ledger's ``completed`` row is read inside the write, bound to the plan's session by its origin or parent session id; a routing key names a chat route, not a session, so it never binds); its exact retry replays, another value conflicts. ``fail`` counts the owner's failed attempt at the next open step (a provider timeout, a failed review); at ``max_attempts`` (:data:`CHECKPOINT_MAX_ATTEMPTS` unless the plan says fewer) the plan is ``exhausted`` and no further checkpoint or resume moves it. ``resume`` is one step per call, in order, under the current epoch, the clock read inside each transaction: a recorded step verifies by digest (and by its pinned digest, and against any readback presented for it), an unrecorded ``child`` recovers from the ledger's completion of a delegation bound to the plan's session and an unrecorded ``effect`` only from a readback the caller read from the authoritative system that hashes to the plan's digest; an unrecorded ``read``, a child still running, never dispatched or dispatched from another session, and an inactive, expired, exhausted or terminal state hold. A hold writes nothing but a definite failure's attempt count, which counts the calls that observed the failure (not distinct remediation work); a verified step is written once, under the step's primary key, so a duplicate or concurrent attempt replays it. ``ready`` means every step is verified, not that the turn is accepted, delivered or free to mutate: the artifacts are the recovered values for the continuation a person's resolution lets run.
 """
 
 from __future__ import annotations
@@ -115,13 +115,17 @@ def plan_provenance(*, admission_id: str, owner_epoch: int, generation: int, sco
 
 
 def decode_steps(text: str) -> tuple[CheckpointStep, ...] | None:
-    """The steps a stored plan declares, or ``None`` when its text is not the list ``register`` wrote (held as provenance)."""
+    """The steps a stored plan declares, or ``None`` when its text is not the list ``register`` wrote: anything but a
+    JSON list of three-field rows (``kind``, ``name``, ``digest``) with the field types ``register`` validates, held
+    as provenance."""
     import json
 
     try:
         rows = json.loads(text)
+        if not isinstance(rows, list) or any(not isinstance(row, list) or len(row) != 3 for row in rows):
+            return None
         steps = [CheckpointStep(*row) for row in rows]
-    except (TypeError, ValueError):  # not JSON, not a list, a row without the three fields
+    except (TypeError, ValueError):  # not JSON
         return None
     try:
         return validate_steps(steps)
@@ -131,7 +135,8 @@ def decode_steps(text: str) -> tuple[CheckpointStep, ...] | None:
 
 def validate_steps(steps) -> tuple[CheckpointStep, ...]:
     """``steps`` as a tuple of :class:`CheckpointStep`, else ``AuthorityRefusal('invalid_params', field=...)`` naming the
-    first fault: the list itself (``steps``), a step's ``kind``, ``name`` or ``digest``, or a ``(kind, name)`` repeated."""
+    first fault: the list itself (``steps``), a step's ``kind``, ``name`` or ``digest`` (their types before anything
+    else, so a decoded list or object in a field is refused, never raised on), or a ``(kind, name)`` repeated."""
     if not isinstance(steps, (list, tuple)) or not 1 <= len(steps) <= CHECKPOINT_PLAN_MAX_STEPS:
         raise AuthorityRefusal("invalid_params", field="steps")
     seen = set()
@@ -139,7 +144,7 @@ def validate_steps(steps) -> tuple[CheckpointStep, ...]:
         kind = getattr(step, "kind", None)
         name = getattr(step, "name", None)
         digest = getattr(step, "digest", None)
-        if kind not in _KINDS:
+        if not isinstance(kind, str) or kind not in _KINDS:
             raise AuthorityRefusal("invalid_params", field="kind")
         if not isinstance(name, str) or not name.strip() or len(name) > _NAME_MAX:
             raise AuthorityRefusal("invalid_params", field="name")
@@ -175,7 +180,7 @@ class CheckpointRepository(Protocol):
                now: float | None = None) -> StepRecord:
         """The owner's checkpoint of ``step``, under the live claim (the fence order of ``register``).
 
-        The step index is within the plan (``invalid_params``); the plan is active, unexpired and not exhausted (``admission_conflict``, field ``plan``); every earlier step is recorded or recovered (``admission_conflict``, field ``step``). A ``read`` or ``effect`` takes ``value`` (a ``child`` takes none: ``invalid_params``, field ``value``), at most :data:`CHECKPOINT_VALUE_MAX_BYTES`; a recorded step with the same value replays, another value is ``admission_conflict`` (field ``value``); a ``read``'s bytes must carry its pinned digest when it has one and an ``effect``'s readback must carry its digest (field ``digest``). A ``child`` reads the delegation ledger inside the write: a row ``completed``, its origin or parent session the plan's scope and its result within the limit, supplies the result text as the value; anything else is ``admission_conflict`` (field ``ledger``).
+        The step index is within the plan (``invalid_params``); the plan is active, unexpired and not exhausted (``admission_conflict``, field ``plan``); every earlier step is recorded or recovered (``admission_conflict``, field ``step``). A ``read`` or ``effect`` takes ``value`` (a ``child`` takes none: ``invalid_params``, field ``value``), at most :data:`CHECKPOINT_VALUE_MAX_BYTES`; a recorded step with the same value replays, another value is ``admission_conflict`` (field ``value``); a ``read``'s bytes must carry its pinned digest when it has one and an ``effect``'s readback must carry its digest (field ``digest``). A ``child`` reads the delegation ledger inside the write: a row ``completed``, its origin or parent session id the plan's scope and its result within the limit, supplies the result text as the value; anything else (running, another session's, ambiguous or oversized) is ``admission_conflict`` (field ``ledger``).
         """
         ...
 
