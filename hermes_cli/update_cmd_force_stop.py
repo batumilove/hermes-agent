@@ -35,6 +35,8 @@ from pathlib import Path
 
 #: How long a gateway gets to run its own immediate stop before it is killed.
 FORCE_KILL_AFTER_S = 12.0
+#: A systemd stop uses SIGTERM and may drain for 60s before teardown.
+_SYSTEMD_KILL_AFTER_S = 90.0
 #: After the kill: how long to wait for the process (and its supervisor's stop job) to settle.
 _SETTLE_S = 5.0
 #: After the kill: how long the supervisor's stop job gets to settle once its unit is empty.
@@ -193,13 +195,14 @@ def _stop_one(token: dict, entry: dict, lock: threading.Lock) -> tuple[bool, str
     print(_describe(entry, work), flush=True)
     # One deadline for the whole service: the gateway exiting is not enough while its supervisor's
     # stop job still waits on other processes in the unit (a tool child ignoring SIGTERM).
-    deadline = time.monotonic() + FORCE_KILL_AFTER_S
+    budget = _SYSTEMD_KILL_AFTER_S if entry.get("kind") == "systemd" else FORCE_KILL_AFTER_S
+    deadline = time.monotonic() + budget
     born = {entry["pid"]: entry.get("ct")}
-    alive = bool(_wait_gone([entry["pid"]], FORCE_KILL_AFTER_S, born))
+    alive = bool(_wait_gone([entry["pid"]], budget, born))
     if supervisor is not None:
         supervisor.join(max(0.0, deadline - time.monotonic()))
     if alive or (supervisor is not None and supervisor.is_alive()):
-        print(f"  ⚠ gateway PID {entry['pid']} still stopping {FORCE_KILL_AFTER_S:.0f}s after the stop — killing it",
+        print(f"  ⚠ gateway PID {entry['pid']} still stopping {budget:.0f}s after the stop — killing it",
               flush=True)
         _kill(entry)  # a unit: SIGKILL to every process in its cgroup, so the stop job can settle
         swept, skipped, leftover = _sweep_left_behind(homes, entry["pid"])  # its scopes/sessions: outside that cgroup
@@ -235,7 +238,7 @@ def _check_hint(entry: dict) -> str:
 
 
 def force_stop_gateways(token: dict, entries: list[dict]) -> None:
-    """Stop every entry now, concurrently; kill each survivor ``FORCE_KILL_AFTER_S`` after its own
+    """Stop every entry now, concurrently; kill each survivor at its deadline after its own
     stop request. Raises ``StopUnsettled`` when any stop is still running (the update must not
     restart or swap past it), else ``PauseRefused`` naming every entry that is not stopped."""
     from hermes_cli.update_cmd_posix_pause import PauseRefused, StopUnsettled

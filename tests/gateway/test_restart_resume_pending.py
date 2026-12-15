@@ -1029,8 +1029,11 @@ async def test_served_profile_reconnect_resumes_what_boot_deferred():
 
 
 @pytest.mark.asyncio
-async def test_startup_restore_waits_for_resume_before_draining_inbound():
+async def test_startup_restore_waits_for_resume_before_draining_inbound(caplog):
     """Queued inbound turns replay only after startup resume tasks finish."""
+    import hashlib
+
+    caplog.set_level("INFO", logger="gateway.run")
     runner, adapter = make_restart_runner()
     runner._startup_restore_in_progress = True
     runner._startup_restore_queue = []
@@ -1085,6 +1088,10 @@ async def test_startup_restore_waits_for_resume_before_draining_inbound():
     await finish_task
 
     assert seen == ["resume-start", "inbound:hello"]
+    digest = hashlib.sha256(pending_entry.session_key.encode()).hexdigest()[:16]
+    assert [m for m in caplog.messages if m.startswith("Restart auto-resume")] == [
+        f"Restart auto-resume dispatched session_key_sha256={digest}"
+    ]
     assert runner._startup_restore_queue == []
     assert runner._startup_restore_in_progress is False
 
