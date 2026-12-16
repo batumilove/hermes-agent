@@ -74,6 +74,7 @@ overrides:
   postcss-selector-parser: 7.1.6
   tar@^7: file:vendor/npm/tar-compat
   tar@^8: 8.0.2
+  vite: 8.3.7  # GHSA-p4f5-76q4-ffq7 (critical, CVSS 9.1) fixed in 8.3.7; deploy lockfile still held 8.3.4
   glob@^10: 14.0.8
   glob@^13: 14.0.8
   'glob@^10>minimatch': 11.0.10
