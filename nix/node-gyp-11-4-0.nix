@@ -25,6 +25,7 @@ let
         ""
       substituteInPlace package.json --replace-fail '"name": "node-gyp",' '"name": "node-gyp", "overrides": ${builtins.toJSON (builtins.fromJSON (builtins.readFile ./node-gyp-overrides.json))},'
       substituteInPlace package.json --replace-fail '"tar": "^7.4.3"' '"tar": "8.0.2"'
+      substituteInPlace package.json --replace-fail '"semver": "^7.3.5"' '"semver": "7.8.6"'
       ln -s ${./node-gyp-11-4-0-package-lock.json} package-lock.json
     '';
 
