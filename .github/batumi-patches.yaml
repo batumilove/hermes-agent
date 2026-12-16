@@ -5,6 +5,23 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: gateway-drain-and-retry
+  kind: core
+  rationale: Refuse new webhook deliveries with a retry hint while draining and bound idle
+    ACP cleanup and bootstrap waits by the remaining gateway shutdown budget.
+  paths:
+  - gateway/platforms/webhook.py
+  - gateway/run_bootstrap.py
+  - gateway/run_runtime.py
+  - gateway/run_shutdown_budget.py
+  - gateway/session_acp_lifecycle.py
+  - tests/gateway/test_run_runtime_hot_serve_cleanup.py
+  - tests/gateway/test_startup_restart_race.py
+  - tests/gateway/test_webhook_adapter.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_run_runtime_hot_serve_cleanup.py tests/gateway/test_startup_restart_race.py tests/gateway/test_webhook_adapter.py
+  retirement: Remove when upstream rejects inbound deliveries during drain and shares the
+    shutdown deadline across ACP cleanup and bootstrap teardown.
 - id: ci-runner-starvation-retry
   kind: operations
   rationale: Re-run a CI run whose only failures are infrastructure cancellations, either macOS-only jobs
