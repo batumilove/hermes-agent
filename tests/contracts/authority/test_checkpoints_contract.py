@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -244,3 +245,27 @@ def test_metrics_count_plans_steps_and_artifacts(backend, scope_a):
     assert (metrics.plans, metrics.active, metrics.exhausted, metrics.steps) == (1, 1, 0, 2)
     assert (metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts) == (2, 0, 0, 0)
     assert metrics.artifact_bytes == len(b"items") + len(json.dumps(CHILD_RESULT).encode())
+
+
+def test_the_epoch_fences_before_any_plan_is_looked_up(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    # A claim that never existed holds no_plan; a stale epoch is refused before even that is learned.
+    assert _resume(store, SimpleNamespace(admission_id="no-such-admission", generation=1), epoch) == ResumeOutcome("hold", None, "no_plan")
+    with pytest.raises(FenceStale) as exc:
+        _resume(store, SimpleNamespace(admission_id="no-such-admission", generation=1), epoch + 1)
+    assert exc.value.kind is StaleFenceKind.STALE_EPOCH
+
+
+def test_a_plan_under_an_unknown_claim_is_never_pruned(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("read", "a")], expires_at=NOW + 3600, now=NOW)
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert store.checkpoints.prune(now=NOW + 365 * 86400) == 0  # however old: the person's barrier keeps it
+    assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is not None

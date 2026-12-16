@@ -222,10 +222,13 @@ def test_delegate_task_calls_the_seam_after_the_ledger_holds_the_dispatch(monkey
 
     seen = []
     set_dispatch_hook("home-seam", None, 1, {"s1": ("a", 1)})
+    from gateway import session_continuity
+
+    monkeypatch.setattr(session_continuity, "dispatch_persisted", lambda record: seen.append("seam"))
     monkeypatch.setattr(background, "require_ledger_owner", lambda: None)
     @contextmanager
     def ledger():
-        yield SimpleNamespace(coordination=SimpleNamespace(record_delegation_dispatch=lambda **kw: seen.append(kw)))
+        yield SimpleNamespace(coordination=SimpleNamespace(record_delegation_dispatch=lambda **kw: seen.append(("ledger", kw["delegation_id"]))))
 
     monkeypatch.setattr(background, "_ledger", ledger)
     monkeypatch.setattr(background, "_prune_durable_records", lambda: None)
@@ -234,7 +237,7 @@ def test_delegate_task_calls_the_seam_after_the_ledger_holds_the_dispatch(monkey
                                       "dispatched_at": 1.0, "_home": "home-seam"})
     finally:
         set_dispatch_hook(None)
-    assert [kw["delegation_id"] for kw in seen] == ["d-1"]  # the ledger write happened first; the seam never raised
+    assert seen == [("ledger", "d-1"), "seam"]  # the ledger write happens first; the seam never raised
 
 
 def test_boot_recovery_reconciles_an_effect_only_through_the_readers_authoritative_readback(seeded, backend, scope_a):
