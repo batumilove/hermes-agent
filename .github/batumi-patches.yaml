@@ -5,6 +5,37 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: deploy-scheduled-relay-delivery
+  kind: compatibility
+  rationale: Backport shared Relay delivery from PR 606 and Telegram DM routing from
+    PR 607. Keep the job owner's profile on text and media after a cold start or drain.
+  paths:
+  - cron/scheduler_delivery.py
+  - cron/scheduler_preflight.py
+  - gateway/run.py
+  - gateway/relay/adapter.py
+  - gateway/relay/adapter_routing.py
+  - tests/cron/test_cron_satellite_relay_delivery.py
+  - tests/cron/test_strict_topic_delivery.py
+  - tests/gateway/relay/test_relay_cold_telegram_dm_user_id.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_cron_satellite_relay_delivery.py tests/cron/test_strict_topic_delivery.py tests/gateway/relay/test_relay_cold_telegram_dm_user_id.py
+  retirement: Remove once deploy includes upstream 07ae5038fd, 80ea5ae229 and d2789a4bb9.
+- id: deploy-cron-profile-rescan
+  kind: compatibility
+  rationale: Backport PR 606 scheduler selection and cancellation for hosts gaining
+    a second profile. Keep independent stop signals for the ticker and housekeeping.
+  paths:
+  - apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md
+  - cron/scheduler_provider.py
+  - gateway/run_bootstrap.py
+  - gateway/run_profile_reconcile.py
+  - tests/cron/test_external_scheduler_multi_profile.py
+  - tests/gateway/test_single_profile_host_serves_new_profile.py
+  - tests/gateway/test_bootstrap_identity_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_external_scheduler_multi_profile.py tests/gateway/test_single_profile_host_serves_new_profile.py tests/gateway/test_bootstrap_identity_cleanup.py
+  retirement: Remove after deploy absorbs the upstream scheduler changes through 6a64afc01e and retains cancellation cleanup coverage.
 - id: gateway-stop-budget-attribution
   kind: core
   rationale: Carry a finite systemd stop estimate through a slow timing lookup and account for SIGTERM scheduling delay.
