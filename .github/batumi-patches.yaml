@@ -3932,3 +3932,32 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_approval_placement.py tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py
   retirement: Remove when upstream provides equivalent Telegram private-topic approval
     placement verification, diagnostics, and expired card retirement.
+
+- id: semver-ghsa-rfgr-cjwv-66j6-pin
+  kind: operations
+  rationale: Keep semver outside GHSA-rfgr-cjwv-66j6 (CVE-2026-137201, quadratic CPU use in range
+    parsing) in every lockfile the vulnerability gate scans. pnpm-workspace.yaml overrides hold the
+    workspace lock at 7.8.6 and the 5.x consumer at 5.7.3; the docs site and the WhatsApp bridge pin
+    7.8.6 through their package.json overrides; the Nix node-gyp closure pins it in
+    node-gyp-overrides.json together with the matching direct-dependency rewrite npm requires.
+    Both fixed releases were older than the 14-day release-age window, so no exemption was added.
+    security-lock-floors.test.ts records the per-major floors for the npm lockfiles.
+  paths:
+  - pnpm-workspace.yaml
+  - pnpm-lock.yaml
+  - nix/pnpm-deps-hash
+  - apps/docs/package.json
+  - apps/docs/package-lock.json
+  - scripts/whatsapp-bridge/package.json
+  - scripts/whatsapp-bridge/package-lock.json
+  - nix/node-gyp-overrides.json
+  - nix/node-gyp-11-4-0-package-lock.json
+  - nix/node-gyp-11-4-0.nix
+  - tests-js/security-lock-floors.test.ts
+  tests:
+  - pnpm --dir tests-js exec vitest run security-lock-floors.test.ts pnpm-workspace-policy.test.mjs
+  - scripts/run_tests.sh tests/test_npm_security_policy.py tests/scripts/test_osv_scanner_workflow.py
+  - npm --prefix apps/docs audit
+  - npm --prefix scripts/whatsapp-bridge audit
+  - nix build .#pnpm-deps .#node-gyp --no-link
+  retirement: Remove when semver >= 7.8.6 / 5.7.3 is no longer flagged by the vulnerability gate and the overrides can drop out.
