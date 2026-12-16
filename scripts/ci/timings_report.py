@@ -495,11 +495,12 @@ def fmt_dur(seconds: float | None) -> str:
         return "—"
     if seconds < 60:
         return f"{seconds:.1f}s"
-    m = int(seconds // 60)
-    s = seconds % 60
+    # Round to the nearest whole second before splitting, so a seconds value
+    # that rounds to 60 carries into the minutes (119.9s is "2m", not "1m60s").
+    m, s = divmod(round(seconds), 60)
     if s == 0:
         return f"{m}m"
-    return f"{m}m{s:.0f}s"
+    return f"{m}m{s}s"
 
 
 def fmt_delta(current: float | None, baseline: float | None) -> tuple[str, str]:
@@ -578,8 +579,13 @@ def compute_stats(timings: dict, baseline: dict | None = None) -> dict:
         if not bl:
             no_baseline += 1
             continue
-        cur_d = j.get("duration_s") or 0
-        bl_d = bl.get("duration_s") or 0
+        cur_d = j.get("duration_s")
+        bl_d = bl.get("duration_s")
+        if cur_d is None or bl_d is None:
+            # Unmeasured on either side (missing or null): not a speed
+            # comparison. A measured zero stays comparable.
+            no_baseline += 1
+            continue
         if abs(cur_d - bl_d) < 1.0:
             unchanged += 1
         elif cur_d > bl_d:
@@ -917,7 +923,9 @@ def _step_details(timings: dict, baseline: dict | None) -> str:
         bl = bl_map.get(j["name"], {})
         bl_steps = {s["name"]: s for s in bl.get("steps", [])}
 
-        dur = j.get("duration_s") or 0
+        # None must stay None: an unmeasured job shows "—" and gets no delta
+        # against a measured baseline; a real measured 0.0s stays comparable.
+        dur = j.get("duration_s")
         queue = j.get("queue_s")
         bl_dur = bl.get("duration_s") if bl and not is_skipped(bl) else None
         delta_text, delta_cls = fmt_delta(dur, bl_dur)
@@ -925,7 +933,7 @@ def _step_details(timings: dict, baseline: dict | None) -> str:
         summary_text = f'{escape(j["name"])} — {fmt_dur(dur)}'
         if queue is not None and queue >= 1.0:
             summary_text += f' <span class="neutral">(queued {fmt_dur(queue)})</span>'
-        if bl_dur is not None:
+        if dur is not None and bl_dur is not None:
             summary_text += f' <span class="{delta_cls}">({delta_text})</span>'
 
         step_rows = []
@@ -974,8 +982,13 @@ def _regressions(timings: dict, baseline: dict | None) -> str:
             bl_s = bl_steps.get(s["name"])
             if not bl_s:
                 continue
-            cur = s.get("duration_s") or 0
-            bl_d = bl_s.get("duration_s") or 0
+            cur = s.get("duration_s")
+            bl_d = bl_s.get("duration_s")
+            if cur is None or bl_d is None:
+                # An unmeasured step is unknown, not zero — comparing it
+                # against a measured duration would show a false
+                # improvement (current missing) or regression (baseline missing).
+                continue
             diff = cur - bl_d
             if abs(diff) < 1.0:
                 continue
@@ -1171,8 +1184,10 @@ def generate_review_status(
             bl = bl_map.get(j["name"])
             if not bl or is_skipped(bl):
                 continue
-            cur = j.get("duration_s") or 0
-            bl_d = bl.get("duration_s") or 0
+            cur = j.get("duration_s")
+            bl_d = bl.get("duration_s")
+            if cur is None or bl_d is None:
+                continue  # unmeasured on either side — not a real delta
             diff = cur - bl_d
             if abs(diff) < 1.0:
                 continue
