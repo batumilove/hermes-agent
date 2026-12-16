@@ -696,6 +696,8 @@ gateway:
     owner_hint_env: "將該 ID 加入 {home}/.env 中的 {env_var}，然後重新啟動閘道"
     owner_hint_generic: "將該 ID 加入此平台的允許使用者清單，然後重新啟動閘道"
     owner_notice: "已捨棄來自未識別 {platform} 使用者 {who} 的訊息。如果那是你或你信任的人，請{allowlist}；或在 {home}/config.yaml 中為 {platform} 設定 `unauthorized_dm_behavior: pair`，讓未知傳送者收到配對碼，你再以 `hermes pairing approve {platform} <code>` 批准。"
+  quarantine:
+    owner_notice: "已隔離來自 {platform} 未知傳送者的訊息（標籤 {tag}）。未執行任何操作，也未傳送回覆。請使用 `hermes quarantine list` 查看。"
   picker:
     page_info: " （第 {start}–{end} 項，共 {total} 項）"
   clarify:

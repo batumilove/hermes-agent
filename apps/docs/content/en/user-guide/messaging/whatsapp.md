@@ -229,10 +229,12 @@ unauthorized_dm_behavior: pair
 
 whatsapp:
   unauthorized_dm_behavior: ignore
+  unauthorized_dm_inbox: true
 ```
 
 - `unauthorized_dm_behavior: pair` is the global default. Unknown DM senders get a pairing code.
 - `whatsapp.unauthorized_dm_behavior: ignore` makes WhatsApp stay silent for unauthorized DMs, which is usually the better choice for a private number.
+- `whatsapp.unauthorized_dm_inbox: true` keeps a **quarantined copy** of each refused message in `~/.hermes/quarantine/` so the number works as a universal inbox without giving the sender any authority. The copy is data only: it never reaches a session, a model turn or a tool, nothing is replied, and the log plus the once-per-sender home-channel notice name the sender only by an opaque tag (no JID or display name). Read it with `hermes quarantine list` / `hermes quarantine show <id>`; delete with `hermes quarantine purge --older-than DAYS | --all`. Retention is 30 days, media is kept up to 5 MB per file within a 256 MB budget (otherwise recorded as not retained). Design: [`docs/whatsapp-quarantined-inbox.md`](https://github.com/batumilove/hermes-agent/blob/main/docs/whatsapp-quarantined-inbox.md).
 
 ### Group chats (bot mode)
 
