@@ -15,7 +15,7 @@ from typing import Any, Mapping
 
 from persistence.authority.checkpoints import (
     CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES,
-    Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome, StepRecord, decode_steps, plan_provenance, validate_steps,
+    Artifact, CheckpointMetrics, CheckpointRecord, CheckpointStep, ResumeOutcome, StepRecord, decode_steps, plan_provenance, validate_steps,
     value_digest)
 from persistence.core.errors import AuthorityRefusal, StaleFenceKind
 
@@ -413,6 +413,16 @@ class InMemoryCheckpointRepository:
         return tuple(Artifact(step=index, kind=steps[index].kind, name=steps[index].name, value=state["value"])
                      for index, state in sorted(self._steps().get((admission_id, owner_epoch, generation), {}).items())
                      if state["state"] == "recovered" and index < len(steps))
+
+    def metrics(self) -> CheckpointMetrics:
+        plans = list(self._plans().values())
+        states = [state for table in self._steps().values() for state in table.values()]
+        return CheckpointMetrics(
+            plans=len(plans), active=sum(1 for plan in plans if plan["active"]), exhausted=sum(1 for plan in plans if plan["exhausted"]),
+            steps=len(states), recovered_steps=sum(1 for state in states if state["state"] == "recovered"),
+            recorded_steps=sum(1 for state in states if state["state"] == "recorded"),
+            open_steps=sum(1 for state in states if state["state"] == "open"), attempts=sum(state["attempts"] for state in states),
+            artifact_bytes=sum(len(state["value"]) for state in states if isinstance(state["value"], bytes)))
 
 
 def _provenance_of(plan) -> str | None:

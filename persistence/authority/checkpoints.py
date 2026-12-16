@@ -26,6 +26,7 @@ __all__ = [
     "CHECKPOINT_VALUE_MAX_BYTES",
     "Artifact",
     "CheckpointKind",
+    "CheckpointMetrics",
     "CheckpointRecord",
     "CheckpointRepository",
     "CheckpointStep",
@@ -98,6 +99,22 @@ class Artifact:
     kind: CheckpointKind
     name: str
     value: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointMetrics:
+    """The store's continuity checkpoints in aggregate, for acceptance measurement: plans by standing, steps by state
+    (``recovered`` are the verified artifacts a later turn may reuse), the attempts spent and the artifact bytes held."""
+
+    plans: int
+    active: int
+    exhausted: int
+    steps: int
+    recovered_steps: int
+    recorded_steps: int
+    open_steps: int
+    attempts: int
+    artifact_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,4 +238,9 @@ class CheckpointRepository(Protocol):
 
     def artifacts(self, *, admission_id: str, owner_epoch: int, generation: int) -> tuple[Artifact, ...]:
         """The plan's recovered steps' values in step order; nothing for a plan with none or no plan at all."""
+        ...
+
+    def metrics(self) -> CheckpointMetrics:
+        """The store's plans and steps in aggregate, one read: the acceptance measurements' counters (duplicate actions
+        are zero by construction and read from the delegation ledger beside these)."""
         ...

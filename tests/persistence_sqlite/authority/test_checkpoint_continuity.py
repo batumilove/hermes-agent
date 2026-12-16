@@ -14,7 +14,7 @@ import pytest
 from persistence import UnknownExecution
 from tests.persistence_sqlite.authority._admission_support import EPOCH, admit, claim, settle
 from tests.persistence_sqlite.authority._checkpoint_support import (
-    CHECKPOINT_TABLES, CHILD_RESULT, SESSION, child_step, claimed_with_follower, dispatch, restart, rows)
+    CHECKPOINT_TABLES, CHILD_RESULT, SESSION, child_step, claimed_with_follower, dispatch, effect_step, register_plan, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
 EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + ("async_delegations",)
@@ -230,3 +230,32 @@ def test_delegate_task_calls_the_seam_after_the_ledger_holds_the_dispatch(monkey
     finally:
         set_dispatch_hook(None)
     assert [kw["delegation_id"] for kw in seen] == ["d-1"]  # the ledger write happened first; the seam never raised
+
+
+def test_boot_recovery_reconciles_an_effect_only_through_the_readers_authoritative_readback(seeded, backend, scope_a):
+    from persistence.authority.checkpoints import CheckpointStep
+    from gateway.session_continuity import resume_recovered_plans
+
+    def seed(db, epoch):
+        db.create_session(SESSION, source="cli")
+        admit(db, SESSION, "req-1")
+        claimed = claim(db, SESSION, epoch=epoch)
+        register_plan(db, claimed, [effect_step("PR-407", b"merged")])
+        return claimed
+
+    _path, store, claimed = seeded(seed)
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    # Without a reader the effect holds: nothing is repeated and nothing is assumed.
+    assert resume_recovered_plans(store, epoch) == {"awaiting_readback": 1}
+    assert _artifacts(store, claimed) == ()
+    # A reader that disagrees with the plan's digest counts an attempt, never a success.
+    assert resume_recovered_plans(store, epoch, readbacks_for=lambda record, plan: {0: b"open"}) == {"failed": 1}
+    assert _artifacts(store, claimed) == ()
+    # The authoritative readback that matches the plan reconciles the effect without repeating it.
+    assert resume_recovered_plans(store, epoch, readbacks_for=lambda record, plan: {0: b"merged"}) == {"progress": 1, "ready": 1}
+    assert [(a.kind, a.value) for a in _artifacts(store, claimed)] == [("effect", b"merged")]
+
+
+def _artifacts(store, claimed):
+    return store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])

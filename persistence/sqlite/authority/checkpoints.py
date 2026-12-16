@@ -10,7 +10,8 @@ import time
 from collections.abc import Mapping
 
 from persistence.authority.checkpoints import (
-    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
+    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES, Artifact,
+    CheckpointMetrics, CheckpointRecord, CheckpointStep, ResumeOutcome,
     StepRecord, decode_steps, plan_provenance, validate_steps, value_digest)
 from persistence.core.canonical import canonical_dumps
 from persistence.core.errors import AuthorityRefusal
@@ -618,6 +619,17 @@ class SQLiteCheckpointRepository:
                 artifacts.append(Artifact(step=row["step"], kind=steps[row["step"]].kind, name=steps[row["step"]].name,
                                           value=row["value"]))
         return tuple(artifacts)
+
+    def metrics(self) -> CheckpointMetrics:
+        with refused():
+            with self._store.holder()._read_ctx() as conn:
+                plans = conn.execute("SELECT COUNT(*), COALESCE(SUM(active), 0), COALESCE(SUM(exhausted), 0) "
+                                     "FROM checkpoint_plans").fetchone()
+                steps = conn.execute("SELECT COUNT(*), COALESCE(SUM(state='recovered'), 0), COALESCE(SUM(state='recorded'), 0), "
+                                     "COALESCE(SUM(state='open'), 0), COALESCE(SUM(attempts), 0), "
+                                     "COALESCE(SUM(LENGTH(value)), 0) FROM checkpoint_steps").fetchone()
+        return CheckpointMetrics(plans=plans[0], active=plans[1], exhausted=plans[2], steps=steps[0], recovered_steps=steps[1],
+                                 recorded_steps=steps[2], open_steps=steps[3], attempts=steps[4], artifact_bytes=steps[5])
 
 
 register_repository("checkpoints", SQLiteCheckpointRepository, {"durable_admissions": True})

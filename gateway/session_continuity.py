@@ -68,17 +68,23 @@ def _refused(verb: str, admission_id: str, delegation_id: str, exc: AuthorityRef
                    delegation_id, exc.reason, f" field={exc.field}" if exc.field else "", f" ({exc.detail})" if exc.detail else "")
 
 
-def resume_recovered_plans(store, epoch: int, now: float | None = None) -> dict[str, int]:
+def resume_recovered_plans(store, epoch: int, now: float | None = None, readbacks_for: Callable[[Any, CheckpointRecord], Mapping[int, bytes] | None] | None = None) -> dict[str, int]:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before unattended ones
     settle: every plan under an ``unknown`` claim advances one verified step per call until it holds or is ready,
-    so a lost turn's completed children become artifacts before anything settles its admission. Counts the outcomes
-    by status (a hold by its reason). Synchronous; runs off the owner loop."""
+    so a lost turn's completed children become artifacts before anything settles its admission. ``readbacks_for`` is
+    the owner's authoritative readback reader for ``effect`` steps (``(admission record, plan)`` -> step index to the
+    bytes the mutated system shows now); without one every effect step holds ``awaiting_readback`` and nothing is
+    repeated. Counts the outcomes by status (a hold by its reason). Synchronous; runs off the owner loop."""
     counts: Counter[str] = Counter()
     for record in store.admissions.list_unknown():
+        readbacks = None
+        if readbacks_for is not None:
+            plan = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch, generation=record.generation)
+            readbacks = None if plan is None else readbacks_for(record, plan)
         for _ in range(CHECKPOINT_PLAN_MAX_STEPS):
             try:
                 outcome = store.checkpoints.resume(epoch=epoch, admission_id=record.admission_id,
-                                                   generation=record.generation, now=now)
+                                                   generation=record.generation, now=now, readbacks=readbacks)
             except AuthorityRefusal as exc:
                 logger.warning("Continuity resume refused for admission %s: %s", record.admission_id, exc.reason)
                 break

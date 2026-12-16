@@ -224,3 +224,23 @@ def test_malformed_plans_and_fences_are_refused(backend, scope_a):
         store.checkpoints.resume(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, readbacks=[(0, b"x")], now=NOW)
     assert (exc.value.reason, exc.value.field) == ("invalid_params", "readbacks")
     assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is None
+
+
+def test_metrics_count_plans_steps_and_artifacts(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    assert store.checkpoints.metrics().plans == 0 and store.checkpoints.metrics().steps == 0
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("read", "a"), CheckpointStep("child", "d-1")], expires_at=NOW + 3600, now=NOW)
+    store.checkpoints.record(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, step=0, value=b"items", now=NOW)
+    _complete_child(store, "d-1")
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    _resume(store, claimed, next_epoch)
+    _resume(store, claimed, next_epoch)
+    metrics = store.checkpoints.metrics()
+    assert (metrics.plans, metrics.active, metrics.exhausted, metrics.steps) == (1, 1, 0, 2)
+    assert (metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts) == (2, 0, 0, 0)
+    assert metrics.artifact_bytes == len(b"items") + len(json.dumps(CHILD_RESULT).encode())
