@@ -2,16 +2,27 @@
 mid-turn through the busy fast path) and never another chat's, so a forgotten server cannot outlive
 the stop that should have ended it. Real ``GatewayRunner``, real process registry, real ``sleep``.
 """
+import psutil
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from terminal_backends.process_registry import ProcessSession, process_registry
 from tests.gateway.test_stop_ends_background_delegations import _Adapter
-from terminal_backends.process_registry import process_registry
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.platforms("posix")
+
+
+async def _wait_for_sleepers(*sessions: ProcessSession) -> None:
+    # The login shell can still be starting when spawn_local returns. Wait for
+    # both execs to finish before /stop validates the process identities.
+    await async_wait_until(
+        lambda: all(psutil.Process(session.pid).name() == "sleep" for session in sessions),
+        what="both chats to finish launching sleep",
+    )
 
 
 def _status(key: str) -> list[str]:
@@ -32,9 +43,10 @@ async def test_stop_kills_only_this_chats_background_processes(monkeypatch, sess
     event = chat(f"mine-{session_state}")
     source, key = event.source, adapter._event_session_key(event)
     other_key = adapter._event_session_key(chat(f"other-{session_state}"))
-    mine = process_registry.spawn_local("sleep 300", session_key=key)
-    other = process_registry.spawn_local("sleep 300", session_key=other_key)
+    mine = process_registry.spawn_local("exec sleep 300", session_key=key)
+    other = process_registry.spawn_local("exec sleep 300", session_key=other_key)
     try:
+        await _wait_for_sleepers(mine, other)
         if session_state == "busy":
             reply = await runner._busy_stop_command(event, key, source)
         else:
@@ -64,9 +76,10 @@ async def test_stop_kills_a_process_a_subagent_handed_back_to_this_chat(monkeypa
     event, other_event = chat("handoff-mine"), chat("handoff-other")
     mine_sid = (await runner.async_session_store.get_or_create_session(event.source)).session_id
     other_sid = (await runner.async_session_store.get_or_create_session(other_event.source)).session_id
-    mine = process_registry.spawn_local("sleep 300", session_key=mine_sid)
-    other = process_registry.spawn_local("sleep 300", session_key=other_sid)
+    mine = process_registry.spawn_local("exec sleep 300", session_key=mine_sid)
+    other = process_registry.spawn_local("exec sleep 300", session_key=other_sid)
     try:
+        await _wait_for_sleepers(mine, other)
         reply = await runner._handle_stop_command(event)
         assert "background process" in str(reply), reply
         assert _status(mine_sid) == ["exited"]
