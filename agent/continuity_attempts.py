@@ -24,7 +24,7 @@ def child_failed(record: Mapping[str, Any], status: str, now: float | None = Non
     owner = _owners.get(record.get("_home"))
     if owner is None:
         return None
-    store, epoch, claims = owner
+    store, epoch, claims, _resolve = owner
     claim = claims.get(record.get("parent_session_id")) or claims.get(record.get("origin_session_id"))
     if claim is None:
         return None

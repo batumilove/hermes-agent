@@ -153,11 +153,22 @@ def _conflict(field: str, detail: str | None = None) -> AuthorityRefusal:
     return AuthorityRefusal("admission_conflict", field=field, detail=detail)
 
 
-def _bound(row, scope: str) -> bool:
+_LINEAGE_SQL = (
+    "WITH RECURSIVE up(id, depth) AS (SELECT ?, 0 UNION SELECT s.parent_session_id, up.depth + 1 FROM sessions s "
+    "JOIN up ON s.id = up.id WHERE s.parent_session_id IS NOT NULL AND s.parent_session_id != '' AND up.depth < 100) "
+    "SELECT 1 FROM up WHERE id = ? LIMIT 1")
+
+
+def _bound(conn, row, scope: str) -> bool:
     """The delegation belongs to the plan's session by a durable identity: its origin session id or its parent session
-    id is the plan's scope. A routing key (``<ns>:<platform>:<chat type>:<chat>:<thread>...``) names a chat route, not a
-    session, so a key alone never binds and such a dispatch is ambiguous."""
-    return scope in (row["origin_session_id"], row["parent_session_id"])
+    id is the plan's scope, or that session descends from it through the compression lineage (an agent runs on the
+    lineage's tip; the claim and the plan are keyed by the root). A routing key
+    (``<ns>:<platform>:<chat type>:<chat>:<thread>...``) names a chat route, not a session, so a key alone never binds
+    and such a dispatch is ambiguous."""
+    if scope in (row["origin_session_id"], row["parent_session_id"]):
+        return True
+    session = row["parent_session_id"] or row["origin_session_id"]
+    return bool(session) and conn.execute(_LINEAGE_SQL, (session, scope)).fetchone() is not None
 
 
 def _ledger_bytes(row) -> bytes | None:
@@ -172,7 +183,7 @@ def _ledger_value(conn, delegation_id: str, scope: str) -> bytes:
     row = conn.execute(_LEDGER_SQL, (delegation_id,)).fetchone()
     if row is None or row["state"] != "completed":
         raise _conflict("ledger", None if row is None else f"delegation {delegation_id} is {row['state']}")
-    if not _bound(row, scope):
+    if not _bound(conn, row, scope):
         raise _conflict("ledger", f"delegation {delegation_id} is not bound to the plan's session")
     value = _ledger_bytes(row)
     if value is None:
@@ -241,7 +252,7 @@ def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks,
             return ResumeOutcome("hold", index, "unrecorded"), None
         if step.kind == "child":
             ledger = conn.execute(_LEDGER_SQL, (step.name,)).fetchone()
-            if ledger is None or ledger["state"] == "running" or not _bound(ledger, scope):
+            if ledger is None or ledger["state"] == "running" or not _bound(conn, ledger, scope):
                 return ResumeOutcome("hold", index, "uncertain"), None
             if ledger["state"] != "completed":
                 return ResumeOutcome("hold", index, "failed"), ("attempt", index, owner_epoch)

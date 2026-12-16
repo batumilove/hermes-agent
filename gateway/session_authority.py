@@ -1916,6 +1916,17 @@ def backfill_compression_created_sources(store):
     return stamped
 
 
+async def _continuity_at_boot(step, *args) -> None:
+    """One continuity step at boot (the resume pass, the retention prune): off the loop, and a refusal or failure of
+    the store is logged and never holds up boot — the checkpoint authority is beside the ledger, never in front of it."""
+    try:
+        await asyncio.to_thread(step, *args)
+    except Exception:  # health: allow BLE001 -- boot goes on; the next boot retries
+        import logging
+        logging.getLogger(__name__).warning("Continuity step %s failed at boot", getattr(step, "__name__", "prune"),
+                                            exc_info=True)
+
+
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):
     """Call after exclusive profile ownership, before connecting adapters/API.
 
@@ -1934,14 +1945,15 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
     # Every lost turn's plan advances over its verified evidence (completed children become artifacts) before any
-    # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step.
+    # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step, on a
+    # budget, and a store failure there is logged and never holds up boot.
     from gateway.session_continuity import resume_recovered_plans, set_dispatch_hook
-    await asyncio.to_thread(resume_recovered_plans, persistence, epoch)
+    await _continuity_at_boot(resume_recovered_plans, persistence, epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
-    await asyncio.to_thread(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
+    await _continuity_at_boot(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
@@ -1953,7 +1965,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority._loop = asyncio.get_running_loop()
     # A child this owner dispatches under a live claim joins that claim's continuity plan (classic turns; the
     # hook reads the authority's claim map on the dispatch thread and never vetoes a committed delegation).
-    set_dispatch_hook(store_key, persistence, epoch, authority.claims)
+    set_dispatch_hook(store_key, persistence, epoch, authority.claims, resolve=authority.logical_owner)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

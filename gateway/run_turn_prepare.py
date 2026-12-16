@@ -778,6 +778,24 @@ class GatewayTurnPrepareMixin:
         if _lease_token is not None:
             self._session_state(_quick_key).turn.lease_tokens[run_generation] = _lease_token
 
+    async def _hmwa_recovered_continuity_note(self, session_entry, turn_sidecar_notes):
+        """A lost, discarded or failed turn's verified results, recovered at boot, ride the next message as evidence so
+        the agent reuses them instead of dispatching the same work again. One admission listing off the loop; nothing
+        is appended for a session with nothing recovered, and a store failure appends nothing and never stops the turn."""
+        import asyncio
+
+        from gateway.session_continuity_context import recovered_continuity_note
+        store = self.persistence
+        if store is None:
+            return
+        try:
+            note = await asyncio.to_thread(recovered_continuity_note, store, session_entry.session_id)
+        except Exception:  # health: allow BLE001 -- continuity evidence is beside the turn, never in front of it
+            logger.warning("Continuity note not read for session %s", session_entry.session_id, exc_info=True)
+            return
+        if note:
+            turn_sidecar_notes.append(note)
+
     async def _hmwa_first_contact_notes(self, source, history, turn_sidecar_notes, internal=False):
         """First-ever-message onboarding note + one-time 'no home channel' prompt (both only when
         the session has no history). Delivered on the user message (sidecar), NOT the ephemeral
@@ -970,6 +988,7 @@ class GatewayTurnPrepareMixin:
             return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
         await self._hmwa_first_contact_notes(source, history, turn_sidecar_notes, internal=event.internal)
+        await self._hmwa_recovered_continuity_note(session_entry, turn_sidecar_notes)
 
         # Voice channel state rides the user message ONLY when changed (in the system prompt it
         # forced a rebuild + prompt-cache re-key per message).

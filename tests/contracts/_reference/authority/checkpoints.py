@@ -111,8 +111,11 @@ class InMemoryCheckpointRepository:
     def _live_claim(self, authority, epoch: int, admission_id: str, generation: int) -> dict[str, Any]:
         """The admission row ``started`` under ``(epoch, generation)`` with its session at that generation."""
         row = self._claim(authority, epoch, admission_id, generation)
+        if row["status"] != "started" or row["owner_epoch"] != epoch:
+            raise rows.stale("admission", admission_id)
+        rows.require_session(self._backend.scope_store(self._backend.scope), row["target_session_id"])
         session = authority["sessions"].get(row["target_session_id"], {"generation": 0})
-        if row["status"] != "started" or row["owner_epoch"] != epoch or session["generation"] != generation:
+        if session["generation"] != generation:
             raise rows.stale("admission", admission_id)
         return row
 
@@ -126,11 +129,25 @@ class InMemoryCheckpointRepository:
         return sum(1 for index, state in self._steps().get((admission_id, owner_epoch, generation), {}).items()
                    if index < step and state["state"] != "open")
 
+    def _bound(self, row, scope: str) -> bool:
+        """The delegation's session is the plan's scope or descends from it through the compression lineage."""
+        if scope in (row["origin_session_id"], row["parent_session_id"]):
+            return True
+        session = row["parent_session_id"] or row["origin_session_id"]
+        sessions = self._backend.scope_store(self._backend.scope).get("sessions", {})
+        seen = set()
+        while session and session not in seen and len(seen) < 100:
+            if session == scope:
+                return True
+            seen.add(session)
+            session = (sessions.get(session) or {}).get("parent_session_id")
+        return False
+
     def _ledger_value(self, delegation_id: str, scope: str) -> bytes:
         row = self._ledger().get(delegation_id)
         if row is None or row["state"] != "completed":
             raise _conflict("ledger", None if row is None else f"delegation {delegation_id} is {row['state']}")
-        if scope not in (row["origin_session_id"], row["parent_session_id"]):
+        if not self._bound(row, scope):
             raise _conflict("ledger", f"delegation {delegation_id} is not bound to the plan's session")
         value = (json.dumps(row["result"]) if row["result"] is not None else "").encode("utf-8")
         if len(value) > CHECKPOINT_VALUE_MAX_BYTES:
@@ -143,6 +160,7 @@ class InMemoryCheckpointRepository:
                  max_attempts: int = CHECKPOINT_MAX_ATTEMPTS, now: float | None = None) -> tuple[CheckpointRecord, bool]:
         planned = validate_steps(steps)
         _admission_id(admission_id)
+        _clock(now)
         if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)) or not math.isfinite(expires_at) or expires_at <= 0:
             raise AuthorityRefusal("invalid_params", field="expires_at")
         if type(max_attempts) is not int or not 1 <= max_attempts <= CHECKPOINT_MAX_ATTEMPTS:
@@ -174,6 +192,7 @@ class InMemoryCheckpointRepository:
     def record(self, *, epoch: int, admission_id: str, generation: int, step: int, value: bytes | None = None,
                now: float | None = None) -> StepRecord:
         _admission_id(admission_id)
+        _clock(now)
         if type(step) is not int or step < 0:
             raise AuthorityRefusal("invalid_params", field="step")
         if value is not None and (not isinstance(value, bytes) or len(value) > CHECKPOINT_VALUE_MAX_BYTES):
@@ -364,7 +383,7 @@ class InMemoryCheckpointRepository:
                 return ResumeOutcome("hold", index, "unrecorded")
             if step.kind == "child":
                 ledger = self._ledger().get(step.name)
-                if ledger is None or ledger["state"] == "running" or plan["scope"] not in (ledger["origin_session_id"], ledger["parent_session_id"]):
+                if ledger is None or ledger["state"] == "running" or not self._bound(ledger, plan["scope"]):
                     return ResumeOutcome("hold", index, "uncertain")
                 if ledger["state"] != "completed":
                     return self._attempt(plan, table, index, clock)

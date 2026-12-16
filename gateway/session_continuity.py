@@ -1,6 +1,6 @@
 """Continuity checkpoints in the turn path (``persistence.authority.checkpoints``): a child dispatched under a live claim joins that claim's plan, boot recovery advances every lost claim's plan over its verified evidence, and the next turn reads what was recovered.
 
-No admission's status moves here: a lost person's turn stays ``unknown`` until their Discard, FIFO and approvals are the ledger's, and nothing is dispatched or repeated. A plan is written only for a session the authority holds a claim for (its claim map: session id -> ``(admission_id, generation)``), so a CLI turn or a served secondary's never gets one, and history never did. Best-effort on the dispatch path: a refused checkpoint is logged, never allowed to veto a committed delegation (#134889-style liveness)."""
+No admission's status moves here: a lost person's turn stays ``unknown`` until their Discard, FIFO and approvals are the ledger's, and nothing is dispatched or repeated. A plan is written only for a session the authority holds a claim for (its claim map: logical session id -> ``(admission_id, generation)``), so a CLI turn or a served secondary's never gets one, and history never did. A dispatch names the physical session its agent ran on (a compression lineage's tip); the owner's resolver maps it to the lineage root the claim is keyed by. Best-effort on both paths: a refused or failed checkpoint is logged, never allowed to veto a committed delegation or to hold up boot."""
 
 from __future__ import annotations
 
@@ -8,15 +8,17 @@ import logging
 import threading
 import time
 from collections import Counter
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from persistence.authority.checkpoints import (
-    CHECKPOINT_PLAN_MAX_STEPS, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome)
+    CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, Artifact, CheckpointRecord, CheckpointStep)
 from persistence.core.errors import AuthorityRefusal
 
 __all__ = [
+    "BOOT_BUDGET_SECONDS",
     "PLAN_TTL_SECONDS",
     "child_dispatched",
+    "clear_dispatch_hook",
     "recovered_artifacts",
     "resume_recovered_plans",
     "set_dispatch_hook",
@@ -24,24 +26,34 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: How long a turn's plan carries authority: a turn that lost its owner longer ago than this is not resumed.
-PLAN_TTL_SECONDS = 24 * 60 * 60
+#: How long a turn's plan carries authority: as long as a plan is retained, so a restart days later still resumes it.
+PLAN_TTL_SECONDS = CHECKPOINT_RETENTION_SECONDS
+#: The most the boot pass spends advancing plans before boot goes on (the rest waits for the next boot).
+BOOT_BUDGET_SECONDS = 10.0
+_LOCK_WAIT_SECONDS = 5.0
 
 _claim_lock = threading.Lock()  # sibling dispatches of one turn register or extend the same plan
 
 
 def child_dispatched(store, epoch: int, claims: Mapping[str, tuple[str, int]], record: Mapping[str, Any],
-                     now: float | None = None) -> str | None:
+                     resolve: Callable[[str], str] = lambda session_id: session_id, now: float | None = None) -> str | None:
     """A delegation ``record`` persisted for a session with a live claim joins that claim's plan as a ``child`` step:
-    the turn's first dispatch registers the plan (a day's authority), a later one extends it. ``"registered"`` or
-    ``"extended"``; ``None`` when the session has no live claim, or the ledger refused (logged), in which case
-    nothing was written."""
-    claim = claims.get(record.get("parent_session_id")) or claims.get(record.get("origin_session_id"))
+    the turn's first dispatch registers the plan (``PLAN_TTL_SECONDS`` of authority), a later one extends it.
+    ``resolve`` maps the record's physical session (``parent_session_id``, else ``origin_session_id``) to the lineage
+    root the claim map is keyed by. ``"registered"`` or ``"extended"``; ``None`` when the session has no live claim,
+    the seam's lock could not be taken in time, or the ledger refused (logged), in which case nothing was written."""
+    session_id = record.get("parent_session_id") or record.get("origin_session_id")
+    if not session_id:
+        return None
+    claim = claims.get(resolve(session_id))
     if claim is None:
         return None
     admission_id, generation = claim
     step = CheckpointStep("child", record["delegation_id"])
-    with _claim_lock:
+    if not _claim_lock.acquire(timeout=_LOCK_WAIT_SECONDS):
+        logger.warning("Continuity plan busy: delegation %s not recorded in admission %s's plan", record["delegation_id"], admission_id)
+        return None
+    try:
         clock = time.time() if now is None else now
         try:
             store.checkpoints.extend(epoch=epoch, admission_id=admission_id, generation=generation, steps=[step], now=clock)
@@ -61,6 +73,8 @@ def child_dispatched(store, epoch: int, claims: Mapping[str, tuple[str, int]], r
             except AuthorityRefusal as again:
                 _refused("extend", admission_id, record["delegation_id"], again)
                 return None
+    finally:
+        _claim_lock.release()
 
 
 def _refused(verb: str, admission_id: str, delegation_id: str, exc: AuthorityRefusal) -> None:
@@ -68,29 +82,42 @@ def _refused(verb: str, admission_id: str, delegation_id: str, exc: AuthorityRef
                    delegation_id, exc.reason, f" field={exc.field}" if exc.field else "", f" ({exc.detail})" if exc.detail else "")
 
 
-def resume_recovered_plans(store, epoch: int, now: float | None = None, readbacks_for: Callable[[Any, CheckpointRecord], Mapping[int, bytes] | None] | None = None) -> dict[str, int]:
+def resume_recovered_plans(store, epoch: int, now: float | None = None,
+                           readbacks_for: Callable[[Any, CheckpointRecord], Mapping[int, bytes] | None] | None = None,
+                           budget_seconds: float = BOOT_BUDGET_SECONDS) -> dict[str, int]:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before unattended ones
     settle: every plan under an ``unknown`` claim advances one verified step per call until it holds or is ready,
     so a lost turn's completed children become artifacts before anything settles its admission. ``readbacks_for`` is
     the owner's authoritative readback reader for ``effect`` steps (``(admission record, plan)`` -> step index to the
     bytes the mutated system shows now); without one every effect step holds ``awaiting_readback`` and nothing is
-    repeated. Counts the outcomes by status (a hold by its reason). Synchronous; runs off the owner loop."""
+    repeated. Spends at most ``budget_seconds`` (the rest waits for the next boot). A store failure is logged and
+    ends the pass: boot goes on. Counts the outcomes by status (a hold by its reason). Synchronous; off the owner loop."""
     counts: Counter[str] = Counter()
-    for record in store.admissions.list_unknown():
-        readbacks = None
-        if readbacks_for is not None:
-            plan = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch, generation=record.generation)
-            readbacks = None if plan is None else readbacks_for(record, plan)
-        for _ in range(CHECKPOINT_PLAN_MAX_STEPS):
-            try:
+    deadline = time.monotonic() + budget_seconds
+    try:
+        unknown = store.admissions.list_unknown()
+    except Exception:  # health: allow BLE001 -- recovery must not hold up boot
+        logger.warning("Continuity plans not resumed at boot: the store refused", exc_info=True)
+        return {}
+    for record in unknown:
+        if time.monotonic() > deadline:
+            logger.info("Continuity resume budget spent; the remaining plans wait for the next boot")
+            break
+        try:
+            readbacks = None
+            if readbacks_for is not None:
+                plan = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch,
+                                              generation=record.generation)
+                readbacks = None if plan is None else readbacks_for(record, plan)
+            for _ in range(CHECKPOINT_PLAN_MAX_STEPS):
                 outcome = store.checkpoints.resume(epoch=epoch, admission_id=record.admission_id,
                                                    generation=record.generation, now=now, readbacks=readbacks)
-            except AuthorityRefusal as exc:
-                logger.warning("Continuity resume refused for admission %s: %s", record.admission_id, exc.reason)
-                break
-            counts[outcome.reason if outcome.status == "hold" else outcome.status] += 1
-            if outcome.status != "progress":
-                break
+                counts[outcome.reason if outcome.status == "hold" else outcome.status] += 1
+                if outcome.status != "progress":
+                    break
+        except Exception:  # health: allow BLE001 -- one plan's refusal ends its own advance, not the pass
+            logger.warning("Continuity resume refused for admission %s", record.admission_id, exc_info=True)
+            counts["refused"] += 1
     if counts:
         logger.info("Continuity plans resumed at boot: %s", dict(counts))
     return dict(counts)
@@ -118,18 +145,28 @@ def recovered_artifacts(store, session_id: str) -> list[tuple[Any, tuple[Artifac
 
 # ── the dispatch seam ─────────────────────────────────────────────────────────
 
-_owners: dict[str, tuple[Any, int, Mapping[str, tuple[str, int]]]] = {}  # profile home key -> (store, epoch, claims)
+_owners: dict[str, tuple[Any, int, Mapping[str, tuple[str, int]], Callable[[str], str]]] = {}
+"""Profile home key -> (store, epoch, claims, resolve): the owner profile a dispatch record's ``_home`` names."""
 
 
-def set_dispatch_hook(profile_key: str | None, store=None, epoch: int = 0, claims: Mapping[str, tuple[str, int]] | None = None) -> None:
+def set_dispatch_hook(profile_key: str | None, store=None, epoch: int = 0,
+                      claims: Mapping[str, tuple[str, int]] | None = None,
+                      resolve: Callable[[str], str] = lambda session_id: session_id) -> None:
     """Let a persisted delegation join its claim's plan under one owner profile: ``profile_key`` is the home key the
-    dispatch record carries (``_home``), ``claims`` the authority's claim map. Called per profile (a served secondary
-    boots beside the launch authority); ``profile_key=None`` clears every owner (tests, shutdown)."""
+    dispatch record carries (``_home``), ``claims`` the authority's claim map (kept by reference, so it stays live),
+    ``resolve`` maps a dispatch's physical session to the claim map's lineage root. Called per profile (a served
+    secondary boots beside the launch authority); ``profile_key=None`` clears every owner (tests, shutdown)."""
     global _owners
     if profile_key is None:
         _owners = {}
         return
-    _owners = {**_owners, profile_key: (store, epoch, {} if claims is None else claims)}
+    _owners = {**_owners, profile_key: (store, epoch, {} if claims is None else claims, resolve)}
+
+
+def clear_dispatch_hook(profile_key: str) -> None:
+    """Forget one profile's owner when it is unserved: its retired authority's claim map and handle go with it."""
+    global _owners
+    _owners = {key: owner for key, owner in _owners.items() if key != profile_key}
 
 
 def dispatch_persisted(record: Mapping[str, Any]) -> None:
@@ -138,8 +175,8 @@ def dispatch_persisted(record: Mapping[str, Any]) -> None:
     owner = _owners.get(record.get("_home"))
     if owner is None:
         return
-    store, epoch, claims = owner
+    store, epoch, claims, resolve = owner
     try:
-        child_dispatched(store, epoch, claims, record)
+        child_dispatched(store, epoch, claims, record, resolve)
     except Exception:  # health: allow BLE001 -- a checkpoint may not veto a committed dispatch
         logger.warning("Continuity dispatch hook failed", exc_info=True)
