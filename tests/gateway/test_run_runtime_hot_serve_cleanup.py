@@ -261,3 +261,30 @@ async def test_failed_hot_serve_with_a_live_writer_parks_without_aborting_or_re_
         await asyncio.gather(writer, return_exceptions=True)
         for home in homes.values():
             process_ownership.release(home)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_slow_receipt_scan_cannot_block_ticket_revocation(monkeypatch):
+    import threading
+    from gateway import session_acp_lifecycle as acp
+
+    released = threading.Event()
+    revoked = []
+    def slow_ids():
+        released.wait(1)
+        return []
+    bindings = SimpleNamespace(local_session_ids=slow_ids)
+    monkeypatch.setattr(acp, 'authority_persistence', lambda a: SimpleNamespace(bindings=bindings))
+    authority = SimpleNamespace(sessions={}, _bot_receipt_tasks=set())
+    runner = SimpleNamespace(session_authority=authority,
+                             session_ticket_store=SimpleNamespace(revoke=lambda: revoked.append(True)))
+    authority.runner = runner
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    try:
+        await run_runtime.settle_gateway_runtime(runner, budget=0.15)
+        assert loop.time() - start < 0.6
+        assert revoked == [True]
+    finally:
+        released.set()
+        await asyncio.gather(*getattr(authority, '_mutation_tasks', ()))
