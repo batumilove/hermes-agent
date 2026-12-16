@@ -12,7 +12,8 @@ import pytest
 
 from persistence import AuthorityRefusal, FenceStale
 from persistence.authority.checkpoints import (
-    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, CheckpointStep, plan_provenance)
+    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, CheckpointStep, ResumeOutcome,
+    plan_provenance)
 from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
@@ -317,6 +318,107 @@ def test_fail_takes_only_the_next_open_step(seeded):
         store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, now=NOW)
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "step")
     assert store.holder()._read_one("SELECT COUNT(*) FROM checkpoint_steps")[0] == 0
+
+
+# ── extend ────────────────────────────────────────────────────────────────────
+
+
+def _extend(store, claimed, steps, **changes):
+    return store.checkpoints.extend(**(dict(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                                            steps=steps, now=NOW) | changes))
+
+
+def test_extend_appends_to_the_live_plan_and_the_resume_crosses_the_new_steps(seeded, backend, scope_a):
+    def seed(db, epoch):
+        claimed = _one_claim(db, epoch)
+        plan, _created = register_plan(db, claimed, [child_step("d-1")])
+        return claimed, plan
+
+    path, store, (claimed, plan) = seeded(seed)
+    admission_id, generation = claimed["admission_id"], claimed["generation"]
+    # A second child is dispatched while the first still runs: the plan grows in order, nothing is recorded yet.
+    dispatch(store, "d-1")
+    with counted_transactions(store.holder()) as counts:
+        grown = _extend(store, claimed, [child_step("d-2"), read_step("inventory")])
+    assert counts == {"write": 1} | PRECHECK
+    assert [step.name for step in grown.steps] == ["d-1", "d-2", "inventory"]
+    assert (grown.registered_at, grown.producer, grown.expires_at) == (plan.registered_at, plan.producer, plan.expires_at)
+    # Provenance is recomputed over the whole plan: the resume below proves it still verifies.
+    assert grown.provenance != plan.provenance
+    assert grown.provenance == plan_provenance(
+        admission_id=admission_id, owner_epoch=EPOCH, generation=generation, scope=SESSION, steps=grown.steps,
+        max_attempts=2, expires_at=EXPIRES, producer="owner", registered_at=plan.registered_at)
+    # The exact retry replays without a write.
+    with counted_transactions(store.holder()) as counts:
+        assert _extend(store, claimed, [child_step("d-2"), read_step("inventory")]) == grown
+    assert counts == {"write": 0} | PRECHECK
+    # Both children complete and the owner is lost: the restart recovers each step by its own evidence.
+    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    dispatch(store, "d-2", state="completed", result={"answer": "second", "task_index": 1})
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    outcomes = []
+    for _ in range(5):
+        outcome = store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation, now=NOW)
+        outcomes.append(outcome)
+        if outcome.status != "progress":
+            break
+    assert outcomes == [ResumeOutcome("progress", 0, None), ResumeOutcome("progress", 1, None),
+                        ResumeOutcome("hold", 2, "unrecorded")]
+    # An edited appended step no longer carries the plan's provenance.
+    import sqlite3
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE checkpoint_plans SET steps_json=?", (json.dumps([["child", "d-1", None], ["child", "d-9", None]]),))
+    assert store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation, now=NOW) == ResumeOutcome("hold", None, "provenance")
+
+
+def test_extend_refuses_what_register_would(seeded, backend, scope_a):
+    _path, store, claimed = seeded(_one_claim_with_plan([read_step("a"), read_step("b")]))
+    admission_id, generation = claimed["admission_id"], claimed["generation"]
+    # Nothing to append, a malformed step, or more steps than a plan may hold.
+    for steps, field in (([], "steps"), ([CheckpointStep("terminal", "rm", None)], "kind"),
+                         ([read_step(f"n{i}") for i in range(CHECKPOINT_PLAN_MAX_STEPS)], "steps")):
+        with pytest.raises(AuthorityRefusal) as exc:
+            _extend(store, claimed, steps)
+        assert (exc.value.reason, exc.value.field) == ("invalid_params", field), steps
+    # A (kind, name) the plan already holds is a conflict, not a second step (a list that is the plan's own tail is
+    # the retry of the append that produced it, and replays).
+    with pytest.raises(AuthorityRefusal) as exc:
+        _extend(store, claimed, [read_step("a")])
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "steps")
+    # A row that is not a live claim (queued behind the plan's), a stale epoch, another generation.
+    other = store.admissions.admit(epoch=EPOCH, principal_id="p2", session_id=SESSION, request_id="req-2",
+                                   payload={"text": "req-2"})[0]
+    with pytest.raises(FenceStale) as queued:
+        _extend(store, {"admission_id": other.admission_id, "generation": other.generation}, [read_step("x")])
+    assert queued.value.kind is StaleFenceKind.STALE_GENERATION
+    with pytest.raises(FenceStale) as stale:
+        _extend(store, claimed, [read_step("x")], epoch=EPOCH + 1)
+    assert stale.value.kind is StaleFenceKind.STALE_EPOCH
+    with pytest.raises(FenceStale) as moved:
+        _extend(store, {"admission_id": claimed["admission_id"], "generation": generation + 1}, [read_step("x")])
+    assert moved.value.kind is StaleFenceKind.STALE_GENERATION
+    # An inactive plan takes nothing more.
+    store.checkpoints.revoke(epoch=EPOCH, admission_id=admission_id, generation=generation, now=NOW)
+    with pytest.raises(AuthorityRefusal) as exc:
+        _extend(store, claimed, [read_step("x")])
+    assert (exc.value.reason, exc.value.field, exc.value.detail) == ("admission_conflict", "plan", "inactive")
+
+
+def test_extend_on_a_live_claim_without_a_plan_is_not_found(seeded):
+    _path, store, claimed = seeded(_one_claim)
+    with pytest.raises(AuthorityRefusal) as exc:
+        _extend(store, claimed, [read_step("x")])
+    assert (exc.value.reason, exc.value.field) == ("not_found", "plan")
+
+
+def test_extend_requires_the_live_claim(seeded, backend, scope_a):
+    _path, store, claimed = seeded(_one_claim_with_plan([read_step("a")]))
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    with pytest.raises(FenceStale) as lost:
+        _extend(store, claimed, [read_step("x")], epoch=epoch)
+    assert lost.value.kind is StaleFenceKind.STALE_GENERATION
 
 
 # ── revoke ────────────────────────────────────────────────────────────────────

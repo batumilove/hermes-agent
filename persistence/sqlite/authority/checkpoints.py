@@ -10,7 +10,7 @@ import time
 from collections.abc import Mapping
 
 from persistence.authority.checkpoints import (
-    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
+    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
     StepRecord, decode_steps, plan_provenance, validate_steps, value_digest)
 from persistence.core.canonical import canonical_dumps
 from persistence.core.errors import AuthorityRefusal
@@ -387,6 +387,64 @@ class SQLiteCheckpointRepository:
         def decide(conn, clock):
             plan, state, kind = standing(conn, clock)
             return None if kind is not None else _step_record(plan, step, state)
+
+        with refused():
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
+            return holder._execute_write(write)
+
+    def extend(self, *, epoch: int, admission_id: str, generation: int, steps, now: float | None = None) -> CheckpointRecord:
+        appended = validate_steps(steps)
+        _admission_id(admission_id)
+        _given(now)
+        holder = self._store.holder()
+
+        def standing(conn, clock):
+            """``(plan, planned)`` under the live claim once the new steps are admitted beside the stored ones (the
+            exact retry is admitted as it is): no ``effect``, no repeated ``(kind, name)``, the plan within the step bound."""
+            row = _live_claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            if not plan["active"]:
+                raise _conflict("plan", "inactive")
+            if plan["exhausted"]:
+                raise _conflict("plan", "exhausted")
+            if plan["expires_at"] <= clock:
+                raise _conflict("plan", "expired")
+            planned = decode_steps(plan["steps_json"])
+            if planned is None:
+                raise _conflict("plan", "provenance")
+            if planned[-len(appended):] == appended:  # the exact retry: the plan already ends in these steps
+                return plan, planned
+            if any(step.kind == "effect" for step in appended):
+                raise _conflict("kind")
+            names = [(step.kind, step.name) for step in planned]
+            for step in appended:
+                if (step.kind, step.name) in names:
+                    raise _conflict("steps")
+                names.append((step.kind, step.name))
+            return plan, planned
+
+        def write(conn):
+            clock = _clock(now)
+            plan, planned = standing(conn, clock)
+            if planned[-len(appended):] == appended:
+                return _record(plan)
+            if len(planned) + len(appended) > CHECKPOINT_PLAN_MAX_STEPS:
+                raise AuthorityRefusal("invalid_params", field="steps")
+            steps_text = canonical_dumps([[step.kind, step.name, step.digest] for step in planned + tuple(appended)])
+            provenance = plan_provenance(admission_id=admission_id, owner_epoch=plan["owner_epoch"], generation=generation,
+                                         scope=plan["scope"], steps=tuple(planned) + appended, max_attempts=plan["max_attempts"],
+                                         expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
+            conn.execute(f"UPDATE checkpoint_plans SET steps_json=?,provenance=? WHERE {_PLAN_KEY}",
+                         (steps_text, provenance, admission_id, plan["owner_epoch"], generation))
+            return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
+
+        def decide(conn, clock):
+            plan, planned = standing(conn, clock)
+            return _record(plan) if planned[-len(appended):] == appended else None
 
         with refused():
             found = _decided(holder, decide, now)
