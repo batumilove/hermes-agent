@@ -16,6 +16,7 @@ const floors: Record<string, Record<number, string>> = {
   'serialize-javascript': { 7: '7.1.3' },
   semver: { 5: '5.7.3', 7: '7.8.6' },
   undici: { 6: '6.29.1', 7: '7.30.1' },
+  vite: { 8: '8.3.7' },
   zod: { 4: '4.6.6' }
 }
 
