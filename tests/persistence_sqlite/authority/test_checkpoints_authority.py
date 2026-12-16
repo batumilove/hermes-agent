@@ -15,10 +15,10 @@ from persistence.authority.checkpoints import (
     CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, CheckpointStep, ResumeOutcome,
     plan_provenance)
 from persistence.core.errors import StaleFenceKind
-from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
+from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, admit, claim, failing_write, settle
 from tests.persistence_sqlite.authority._checkpoint_support import (
     CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, child_step, claimed_with_follower, dispatch,
-    effect_step, expiring_write, read_step, register_plan, restart)
+    effect_step, expiring_write, read_step, register_plan, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
 EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
@@ -491,3 +491,45 @@ def test_reads_refuse_a_malformed_admission_id(seeded):
                     read()
                 assert (exc.value.reason, exc.value.field) == ("invalid_params", "admission_id"), bad
     assert counts == {"write": 0, "read": 0}
+
+
+# ── retention ─────────────────────────────────────────────────────────────────
+
+
+def test_prune_drops_only_the_plans_of_terminal_or_retired_admissions_past_retention(seeded):
+    def seed(db, epoch):
+        settled = claimed_with_follower(db, epoch, follower=False)
+        register_plan(db, settled, [read_step("a")])
+        db.store.checkpoints.record(epoch=epoch, admission_id=settled["admission_id"], generation=settled["generation"],
+                                    step=0, value=b"one", now=NOW)
+        settle(db, settled, result={"answer": 1})
+        db.create_session("s2", source="cli")
+        admit(db, "s2", "req-2")
+        lost = claim(db, "s2", epoch=epoch)
+        register_plan(db, lost, [read_step("b")])
+        db.store.checkpoints.record(epoch=epoch, admission_id=lost["admission_id"], generation=lost["generation"],
+                                    step=0, value=b"two", now=NOW)
+        db.create_session("s3", source="cli")
+        admit(db, "s3", "req-3")
+        retired = claim(db, "s3", epoch=epoch)
+        register_plan(db, retired, [read_step("c")])
+        settle(db, retired, result={"answer": 3})
+        db.delete_session("s3")  # its admission rows are gone; the plan is orphaned
+        return {"settled": settled, "lost": lost, "retired": retired}
+
+    path, store, v = seeded(seed)
+    # Within the horizon nothing goes: a terminal plan's artifacts are still the next turn's to reuse.
+    assert store.checkpoints.prune(now=NOW + 6 * 86400) == 0
+    assert rows(path, "SELECT COUNT(*) FROM checkpoint_plans")[0][0] == 3
+    # Past it, the terminal and the retired admissions' plans go with their steps; the lost claim's plan, the
+    # person's barrier, stays however old it is.
+    with counted_transactions(store.holder()) as counts:
+        assert store.checkpoints.prune(now=NOW + 30 * 86400) == 2
+    assert counts == {"write": 1, "read": 0}
+    assert rows(path, "SELECT admission_id FROM checkpoint_plans") == [(v["lost"]["admission_id"],)]
+    assert rows(path, "SELECT admission_id, step FROM checkpoint_steps") == [(v["lost"]["admission_id"], 0)]
+    assert store.checkpoints.plan(admission_id=v["lost"]["admission_id"], owner_epoch=EPOCH, generation=v["lost"]["generation"])
+    # Idempotent, and the admission rows themselves were never touched.
+    assert store.checkpoints.prune(now=NOW + 30 * 86400) == 0
+    assert store.admissions.get(admission_id=v["settled"]["admission_id"]).status == "terminal"
+    assert store.admissions.get(admission_id=v["lost"]["admission_id"]).status == "started"

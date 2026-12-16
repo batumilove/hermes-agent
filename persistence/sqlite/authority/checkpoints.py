@@ -10,7 +10,7 @@ import time
 from collections.abc import Mapping
 
 from persistence.authority.checkpoints import (
-    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
+    CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord, CheckpointStep, ResumeOutcome,
     StepRecord, decode_steps, plan_provenance, validate_steps, value_digest)
 from persistence.core.canonical import canonical_dumps
 from persistence.core.errors import AuthorityRefusal
@@ -535,6 +535,25 @@ class SQLiteCheckpointRepository:
             if found is not None:
                 return found
             return holder._execute_write(write)
+
+    def prune(self, *, now: float | None = None) -> int:
+        _given(now)
+
+        def write(conn):
+            clock = _clock(now)
+            horizon = clock - CHECKPOINT_RETENTION_SECONDS
+            doomed = conn.execute(
+                "SELECT p.admission_id, p.owner_epoch, p.generation FROM checkpoint_plans p "
+                "WHERE (p.expires_at <= ? OR p.registered_at <= ?) AND NOT EXISTS ("
+                "SELECT 1 FROM session_admissions a WHERE a.admission_id = p.admission_id AND a.status != 'terminal')",
+                (horizon, horizon)).fetchall()
+            for admission_id, owner_epoch, generation in doomed:
+                conn.execute(f"DELETE FROM checkpoint_steps WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))
+                conn.execute(f"DELETE FROM checkpoint_plans WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))
+            return len(doomed)
+
+        with refused():
+            return self._store.holder()._execute_write(write)
 
     def resume(self, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None = None,
                now: float | None = None) -> ResumeOutcome:

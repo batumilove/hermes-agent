@@ -22,6 +22,7 @@ from .vocabulary import admission_fingerprint
 __all__ = [
     "CHECKPOINT_MAX_ATTEMPTS",
     "CHECKPOINT_PLAN_MAX_STEPS",
+    "CHECKPOINT_RETENTION_SECONDS",
     "CHECKPOINT_VALUE_MAX_BYTES",
     "Artifact",
     "CheckpointKind",
@@ -39,6 +40,9 @@ CHECKPOINT_PLAN_MAX_STEPS = 32
 CHECKPOINT_MAX_ATTEMPTS = 2
 #: The largest value a step records, a child's result or a readback presents.
 CHECKPOINT_VALUE_MAX_BYTES = 1_048_576
+#: How long a plan whose admission is terminal or retired is kept before ``prune`` drops it with its steps: the
+#: next turn may still reuse its recovered artifacts.
+CHECKPOINT_RETENTION_SECONDS = 7 * 24 * 60 * 60
 
 CheckpointKind = Literal["read", "child", "effect"]
 _KINDS = frozenset({"read", "child", "effect"})
@@ -197,6 +201,10 @@ class CheckpointRepository(Protocol):
 
     def revoke(self, *, epoch: int, admission_id: str, generation: int, now: float | None = None) -> CheckpointRecord:
         """End the plan's authority: ``active`` false, one write, under the same claim fence as ``resume`` (the row ``started`` under ``epoch`` or ``unknown``; otherwise ``stale_generation``); the exact retry replays the record without one."""
+        ...
+
+    def prune(self, *, now: float | None = None) -> int:
+        """Drop the plans whose admission is terminal or retired (no row, or ``terminal``) and that expired or were registered more than :data:`CHECKPOINT_RETENTION_SECONDS` before ``now``, with their steps; the count dropped, in one write. A plan under a live or ``unknown`` claim is never dropped, however old: the person's barrier keeps it. ``now`` unset reads the clock inside the write."""
         ...
 
     def resume(self, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None = None,
