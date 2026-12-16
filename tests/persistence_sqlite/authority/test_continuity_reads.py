@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -178,15 +179,18 @@ def test_an_oversized_or_non_text_result_is_skipped(seeded, seam, caplog):
     assert rows(path, "SELECT step, LENGTH(value) FROM checkpoint_steps WHERE step=1") == [(1, LIMIT)]
 
 
-def test_a_busy_seam_or_a_failing_store_never_raises_into_the_tool_path(seeded, seam, monkeypatch, caplog):
+def test_a_busy_seam_or_a_failing_store_never_raises_into_the_tool_path(seeded, seam, caplog):
     from agent.continuity_reads import read_returned
     from gateway import session_continuity
 
     _path, store, claimed = _plan_with_a_completed_child(seeded, seam)
-    monkeypatch.setattr(session_continuity, "_LOCK_WAIT_SECONDS", 0.05)
-    with session_continuity._claim_lock, caplog.at_level("INFO"):  # a sibling holds the claim's seam
+    # A sibling holds the claim's seam: the read is skipped at once, not waited for, and nothing joined the plan.
+    started = time.monotonic()
+    with session_continuity._claim_lock, caplog.at_level("INFO"):
         assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") is None
-    assert [step.name for step in _steps(store, claimed)] == ["d-1"]  # nothing joined the plan
+    assert time.monotonic() - started < 2.5  # a waiting read would sit out the seam's five-second timeout
+    assert "seam is busy" in caplog.text
+    assert [step.name for step in _steps(store, claimed)] == ["d-1"]
     seam(hermes_home_key(get_hermes_home()), None, EPOCH, _claims(claimed))  # an owner whose store fails under it
     with caplog.at_level("WARNING"):
         assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") is None
