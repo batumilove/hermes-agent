@@ -98,11 +98,12 @@ def resume_recovered_plans(store, epoch: int, now: float | None = None, readback
 
 def recovered_artifacts(store, session_id: str) -> list[tuple[Any, tuple[Artifact, ...]]]:
     """What the session's lost turns left verified: each ``unknown`` admission of ``session_id`` that has a plan with
-    recovered artifacts, newest first, as ``(admission record, artifacts)``. A turn that published its answer has
-    nothing to hand on."""
+    recovered artifacts, and each the person already discarded or the owner settled ``failed`` (the turns whose next
+    message continues them), newest first, as ``(admission record, artifacts)``. A turn that published its answer has
+    nothing to hand on: its results are in the transcript."""
     found = []
     for record in store.admissions.list(session_id=session_id, pending_only=False):
-        if record.status != "unknown":
+        if not (record.status == "unknown" or (record.status == "terminal" and record.outcome in ("interrupted", "failed"))):
             continue
         plan: CheckpointRecord | None = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch,
                                                                generation=record.generation)

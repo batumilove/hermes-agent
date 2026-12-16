@@ -178,6 +178,11 @@ def test_recovered_artifacts_lists_a_sessions_lost_turns_newest_first(seeded, ba
     assert [(record.admission_id, record.status, [(a.name, a.value) for a in artifacts]) for record, artifacts in found] == [
         (v["lost"]["admission_id"], "unknown", [("d-2", json.dumps({"answer": "second"}).encode())])]
     assert recovered_artifacts(store, "never-had-a-plan") == []
+    # The person's Discard settles the lost turn; its evidence stays to hand on to the next message.
+    store.admissions.resolve_unknown(epoch=epoch, admission_id=v["lost"]["admission_id"], generation=v["lost"]["generation"])
+    [(record, artifacts)] = recovered_artifacts(store, SESSION)
+    assert (record.admission_id, record.status, record.outcome) == (v["lost"]["admission_id"], "terminal", "interrupted")
+    assert [a.value for a in artifacts] == [json.dumps({"answer": "second"}).encode()]
 
 
 # ── the dispatch seam ─────────────────────────────────────────────────────────
