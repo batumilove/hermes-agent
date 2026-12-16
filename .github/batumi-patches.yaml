@@ -1034,6 +1034,7 @@ patches:
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
+  - ui-tui/packages/hermes-ink/package.json
   - tests-js/package.json
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
