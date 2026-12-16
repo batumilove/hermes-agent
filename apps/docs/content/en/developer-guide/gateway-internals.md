@@ -163,6 +163,10 @@ clients discover the multiplexer through the default home's descriptor
   admissions, transcript side-effect dispositions, epoch/generation stability, and adapter FIFOs) and
   CAS-guarded bounded recovery (`recover_stalled_goal`).
 
+A stored `pending_continuation` is therefore not the same thing as an admitted turn. When diagnosing a silent goal, separate four states: the saved goal, the persisted handoff, the admitted execution and the completed work. A reply on screen clears none of them by itself. Time each stage with a monotonic clock. Differences between row timestamps from the delivery and post-response paths are not operation durations, and the row updates can land out of order.
+
+A goal stall test should hold and release delivery with events rather than fixed sleeps, and assert which turn ran and how many times. Include a replaced goal, human text arriving during the retry backoff, and an interruption between the judge writing state and the dispatch. Restart recovery that replays the same deterministic `request_id` is what prevents a double execution, so a test that resumes by issuing a new request proves nothing.
+
 ## Shared authority local slash commands
 
 Authenticated local sessions accept `slash.exec({session_id, command})` and

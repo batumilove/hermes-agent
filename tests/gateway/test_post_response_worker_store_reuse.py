@@ -216,3 +216,32 @@ def test_worker_scope_still_binds_and_restores_the_profile(worker_home):
     finally:
         assert worker.shutdown(2.0)
         runner.session_store.close_all_db_handles()
+
+
+def test_stop_during_empty_claim_skips_remaining_profiles(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner = _runner(tmp_path)
+    worker = PostResponseWorker(runner)
+    paths = [tmp_path / "state.db", tmp_path / "profiles/second/state.db"]
+    visits = []
+
+    @contextmanager
+    def scope(path):
+        def claim(*, limit):
+            visits.append(path)
+            worker.request_stop()
+            return []
+
+        yield SimpleNamespace(coordination=SimpleNamespace(claim_ready_post_response_actions=claim))
+
+    monkeypatch.setattr(worker, "_round_robin_db_paths", lambda: paths)
+    monkeypatch.setattr(worker, "_db_scope", scope)
+    monkeypatch.setattr(worker._recovery, "poll", lambda paths: None)
+    try:
+        worker._run()
+        assert visits == paths[:1]
+    finally:
+        runner.session_store.close_all_db_handles()

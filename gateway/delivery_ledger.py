@@ -270,17 +270,19 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, turn_token: Optional[str] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
-    since *since* (the turn start), and idempotent across boots that die before their sweep."""
+    since *since* (the turn start): by *turn_token* (this turn's live receipt, whatever text it holds, footer
+    included) or by content; idempotent across boots that die before their sweep."""
     from agent.redact import redact_sensitive_text
     content = redact_sensitive_text(content)
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile,
+            turn_token=turn_token)
 
 
 def mark_attempting(obligation_id: str, expected_attempts: Optional[int] = None, *, db_path=None) -> bool:

@@ -497,6 +497,25 @@ class RetryDue:
     not_before: float
 
 
+def is_crash_left_duplicate(ledgered_content: Any, ledgered_turn_token: Any, content: str, turn_token: Optional[str]) -> bool:
+    """Whether a ledgered row is the reply a crash-left turn would re-ledger. Exact, never fuzzy: the same turn
+    (``turn_token`` is the active-turn token on the turn's live receipt), the same content, or the same content with
+    the runtime footer appended — the live path ledgers ``text + "\\n\\n" + footer`` (one line, see
+    ``FooteredReply``) while the transcript holds ``text``. Any other difference is another reply and is still owed."""
+    if ledgered_turn_token and turn_token:
+        return ledgered_turn_token == turn_token
+    ledgered = str(ledgered_content or "")
+    if not content:
+        return ledgered == content
+    if ledgered == content:
+        return True
+    # Legacy receipts lack a token. Never discard an arbitrary final paragraph.
+    prefix = content + "\n\n"
+    return ledgered.startswith(prefix) and re.fullmatch(
+        r"[^\r\n]+ · (?:100|[1-9]?[0-9])% · [~/][^\r\n]*", ledgered[len(prefix):]
+    ) is not None
+
+
 @runtime_checkable
 class CoordinationRepository(SubagentLedger, Protocol):
     """The coordination verbs (module docstring) and the delegation ledger's subagent records (:class:`persistence.authority.subagents.SubagentLedger`); the runtime check is an assembly diagnostic only, never contract coverage."""
@@ -654,6 +673,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
         routing_metadata: Optional[dict[str, Any]] = None,
+        turn_token: Optional[str] = None,
     ) -> FinalDeliveryBarrier:
         ...
 
@@ -738,8 +758,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Most recently updated obligation rows, for local diagnostics."""
         ...
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
-        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
+    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None, turn_token: Optional[str] = None) -> None:
+        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key was created at or after ``since``
+        that is the same reply: the same ``turn_token`` (this turn's live receipt), or the same content with or without the
+        runtime footer (``is_crash_left_duplicate``)."""
         ...
 
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:

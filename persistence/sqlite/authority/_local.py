@@ -401,10 +401,20 @@ def target_has_history(holder, session_id):
         return not unused_session(conn, session_id)
 
 
-def local_session_ids(holder):
-    """Every id holding a creation receipt, in store order."""
+def local_session_ids(holder, *, open_source=None):
+    """Look up open targets via the source and receipt-target indexes during shutdown."""
     from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
+        if open_source is not None:
+            # Match idx_state_meta_local_target, including receipts redirected by compression.
+            rows = conn.execute(
+                "SELECT substr(m.key, ?) FROM sessions s INDEXED BY idx_sessions_source "
+                "CROSS JOIN state_meta m INDEXED BY idx_state_meta_local_target "
+                "ON CAST(CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END AS TEXT) = s.id "
+                f"WHERE s.source=? AND s.ended_at IS NULL AND m.key GLOB '{POLICY_PREFIX}*'",
+                (len(POLICY_PREFIX) + 1, open_source),
+            )
+            return [row[0] for row in rows]
         return [row[0][len(POLICY_PREFIX):] for row in conn.execute(
             'SELECT key FROM state_meta WHERE key LIKE ?', (POLICY_PREFIX + '%',))]
 

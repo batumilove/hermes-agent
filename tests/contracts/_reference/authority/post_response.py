@@ -77,6 +77,7 @@ class PostResponseLedger:
         thread_id: Optional[str], content: str, actions: list[dict[str, Any]],
         session_lineage: Optional[str] = None, adapter_profile: Optional[str] = None,
         routing_metadata: Optional[dict[str, Any]] = None,
+        turn_token: Optional[str] = None,
     ) -> FinalDeliveryBarrier:
         content = redact_sensitive_text(content)
         session_key = str(session_key)
@@ -105,7 +106,8 @@ class PostResponseLedger:
         existing = self._obligations().get(obligation_id)
         if existing is not None:
             if (any(existing[key] != value for key, value in expected.items())
-                    or json.loads(existing.get("routing_metadata") or "{}") != (routing_metadata or {})):
+                    or json.loads(existing.get("routing_metadata") or "{}") != (routing_metadata or {})
+                    or existing.get("turn_token") != (str(turn_token) if turn_token else None)):
                 raise ValueError("existing delivery obligation does not match retry")
             actual = sorted((row for row in self._actions().values() if row["obligation_id"] == obligation_id),
                             key=lambda row: row["ordinal"])
@@ -122,6 +124,7 @@ class PostResponseLedger:
                 obligation_id=obligation_id, **expected, state="pending", attempts=0,
                 created_at=now, updated_at=now, owner_pid=pid, owner_started_at=started,
                 last_error=None, routing_metadata=json.dumps(routing_metadata, sort_keys=True) if routing_metadata else None,
+                turn_token=str(turn_token) if turn_token else None,
             )
             self._actions().update({row["action_key"]: row for row in staged})
         return FinalDeliveryBarrier(str(obligation_id), tuple(row["action_key"] for row in staged))

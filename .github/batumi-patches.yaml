@@ -5,6 +5,39 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: bounded-profile-shutdown
+  kind: core
+  rationale: Stop profile polling before the final writer join and restrict the idle ACP sweep
+    to receipts targeting open ACP sessions so shutdown cost stays bounded across profiles.
+  paths:
+  - gateway/post_response.py
+  - gateway/run_shutdown_budget.py
+  - gateway/session_acp_lifecycle.py
+  - persistence/authority/bindings.py
+  - persistence/sqlite/authority/_local.py
+  - persistence/sqlite/authority/bindings.py
+  - tests/contracts/_reference/authority/bindings.py
+  - tests/contracts/authority/test_bindings_contract.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/gateway/test_shutdown_aggregate_budget_contract.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_shutdown_aggregate_budget_contract.py tests/gateway/test_shutdown_settle_leash.py
+  - scripts/run_tests.sh tests/contracts/authority/test_bindings_contract.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream limits shutdown scans to open ACP targets and stops worker polling before the join.
+- id: gateway-webhook-drain-acp-settlement
+  kind: core
+  rationale: Flush buffered webhooks before handler withdrawal and refuse new deliveries during
+    shutdown. Keep idle ACP bookkeeping off the event loop within a shared shutdown deadline.
+  paths:
+  - gateway/platforms/webhook.py
+  - gateway/run_runtime.py
+  - gateway/session_acp_lifecycle.py
+  - tests/gateway/test_webhook_coalescing.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_webhook_coalescing.py tests/gateway/test_shutdown_settle_leash.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream drains webhook buffers before admission closes and bounds idle ACP cleanup across profiles.
 - id: startup-resume-and-systemd-teardown
   kind: operations
   rationale: Record a short session digest when a startup resume task is dispatched and give
@@ -147,6 +180,20 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_buzz_attachment_auth_regression.py tests/gateway/test_buzz_quoted_parent_regression.py tests/gateway/test_buzz_adapter.py tests/gateway/buzz_adapter/test_dm_classification.py tests/gateway/buzz_adapter/test_media_directives.py
   retirement: Remove when upstream provides authenticated native attachment reads
     and authorized quoted-parent context with equivalent routing and integrity checks.
+- id: ci-cache-log-key-classification
+  kind: operations
+  rationale: Distinguish exact cache hits from fallback hits using the restore-key marker
+    before the colon. A primary key can contain the same text without being a fallback.
+    Show small cache sizes and signed changes in KiB so nonzero values stay visible.
+  paths:
+  - scripts/ci/cache_report.py
+  - tests/ci/test_cache_report.py
+  tests:
+  - scripts/run_tests.sh tests/ci/test_cache_report.py
+  - python3 scripts/check_fork_delta.py
+  retirement: Remove when upstream distinguishes the log marker from key text and covers
+    exact and fallback hits with and without a declared input key. Require equivalent
+    coverage for small sizes and signed changes at the byte, KiB and MiB boundaries.
 - id: ci-timing-baseline-provenance
   kind: operations
   rationale: Preserve and HTML-escape the timing baseline's actual source branch instead of labeling
@@ -2387,6 +2434,7 @@ patches:
   - plugins/platforms/telegram/adapter.py
   - tests/gateway/test_delivery_ledger.py
   - tests/gateway/test_delivery_ledger_producer.py
+  - tests/gateway/test_crash_left_reply_dedupe.py
   - tests/gateway/test_api_server_active_work_drain.py
   - tests/gateway/test_gateway_shutdown.py
   - tests/gateway/test_restart_drain.py

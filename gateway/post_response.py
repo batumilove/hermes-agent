@@ -361,6 +361,8 @@ class PostResponseWorker:
         except OSError:
             return
         for profile_home in children:
+            if self._stop.is_set():
+                return
             try:
                 profile_stat = os.lstat(profile_home)
             except OSError:
@@ -425,10 +427,16 @@ class PostResponseWorker:
         if store is not None:
             store.close()
 
-    def shutdown(self, timeout: float) -> bool:
+    def request_stop(self) -> None:
+        """Stop polling while the gateway releases runtime state, before the bounded join."""
+        if self._stop.is_set():
+            return
         self._stop.set()
         self._wake.set()
         self._recovery.stop()
+
+    def shutdown(self, timeout: float) -> bool:
+        self.request_stop()
         # Leave a small scheduler margin to honour the caller's aggregate
         # shutdown budget rather than consuming it all in Thread.join().
         if self.thread.ident is None:
@@ -504,6 +512,8 @@ class PostResponseWorker:
             self._recovery.poll(paths)
             claimed = None
             for db_path in paths:
+                if self._stop.is_set():
+                    return
                 try:
                     with self._db_scope(db_path) as store:
                         actions = store.coordination.claim_ready_post_response_actions(limit=1)

@@ -269,6 +269,8 @@ class GatewayShutdownBudgetMixin:
         )
         ctx.started_at = time.monotonic()
         ctx.shutdown_deadline = asyncio.get_running_loop().time() + _effective_watchdog_leash(self)
+        # The outer bootstrap still owns cron, housekeeping and MCP after stop().
+        self._shutdown_tail_deadline = ctx.shutdown_deadline
         attribution_reserve = max(4 * self._DRAIN_ATTRIBUTION_WRITE_TIMEOUT_S,
                                   self._SHUTDOWN_TERMINAL_ATTRIBUTION_RESERVE_S)
         ctx.teardown_deadline = ctx.shutdown_deadline - attribution_reserve
@@ -305,6 +307,11 @@ class GatewayShutdownBudgetMixin:
                 deadline=ctx.cleanup_deadline, context="managed runtime settlement",
             )
             await GatewayRunner._stop_finalize_agents_and_adapters(self, ctx)
+            # Let the worker release profile stores during teardown. The join below
+            # still guards the shared databases against a live writer.
+            controller = getattr(self, "_post_response_controller", None)
+            if controller is not None:
+                controller.request_stop()
             await self._await_shutdown_phase(
                 GatewayRunner._stop_release_runtime_state(self, ctx), deadline=ctx.teardown_deadline,
                 context="runtime state release",

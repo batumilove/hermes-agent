@@ -8,6 +8,7 @@ checkpointed state.db under a live writer.
 """
 import asyncio
 import time
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -37,3 +38,50 @@ async def test_stop_settles_within_the_leash_and_keeps_state_db_open_for_a_live_
         turn.cancel()
     assert time.monotonic() - started < 6, "the settle overran the stop's watchdog leash"
     assert "close:session_db" not in events, f"state.db closed under a live authority turn: {events}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [None, 0.0, 5.0])
+async def test_acp_shutdown_uses_workers_and_skips_scan_when_out_of_time(budget):
+    from gateway.run_runtime import settle_gateway_runtime
+
+    calls = []
+    owner = threading.get_ident()
+
+    def record(step, result):
+        calls.append((step, threading.get_ident() == owner))
+        return result
+
+    receipt = SimpleNamespace(policy={"source": "acp"}, entry={"session_id": "target"})
+    bindings = SimpleNamespace(
+        local_session_ids=lambda *, open_source: record(open_source, ["local"]),
+        receipt=lambda sid: record("read", receipt),
+        end_idle=lambda **kw: record(kw["target_id"], 1),
+    )
+    runner = SimpleNamespace(session_ticket_store=SimpleNamespace(revoke=lambda: record("revoke", None)))
+    runner.session_authority = SimpleNamespace(
+        runner=runner, sessions={}, epoch=1, persistence=SimpleNamespace(bindings=bindings),
+    )
+    await settle_gateway_runtime(runner, budget=budget)
+    expected = [("acp", False), ("read", False), ("target", False)] if budget is None else []
+    assert calls == [*expected, ("revoke", True)]
+
+
+@pytest.mark.asyncio
+async def test_acp_sweep_leaves_viewed_and_non_acp_receipts_alone():
+    from gateway.session_acp_lifecycle import end_idle_acp_sessions
+
+    ended = []
+    bindings = SimpleNamespace(
+        local_session_ids=lambda *, open_source: ["viewed", "other", "idle"],
+        receipt=lambda sid: SimpleNamespace(
+            policy={"source": "cli" if sid == "other" else "acp"}, entry={"session_id": sid + "-target"},
+        ),
+        end_idle=lambda **kw: ended.append((kw["session_id"], kw["target_id"])) or 1,
+    )
+    authority = SimpleNamespace(
+        runner=SimpleNamespace(), epoch=1, persistence=SimpleNamespace(bindings=bindings),
+        sessions={"viewed": SimpleNamespace(subscribers={"viewer"})},
+    )
+    assert await end_idle_acp_sessions(authority) == 1
+    assert ended == [("idle", "idle-target")]
