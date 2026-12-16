@@ -1209,3 +1209,24 @@ def test_identical_failures_never_count_toward_the_same_tool_failure_halt(exact_
 
     assert out["final_response"] == "MODEL-ANSWERED", out.get("guardrail")
     assert dispatched == len(calls) - (1 if exact_failure == 5 else 2)
+
+
+@pytest.mark.parametrize("identical_call, dispatched, exit_reason", [
+    (3, 3, "guardrail_halt"),
+    (None, 7, None),  # default: steer-only, the turn runs on to the model's answer
+])
+def test_run_conversation_identical_success_replay_halts_only_when_opted_in(identical_call, dispatched, exit_reason):
+    """An identical-success replay loop is bounded by hard_stop_after.identical_call: the call after
+    the Nth identical one is not run and the turn ends with guardrail_halt; unset, it only steers."""
+    hard_stop_after = None if identical_call is None else {"identical_call": identical_call}
+    agent = _make_agent("terminal", max_iterations=20, config={"tool_loop_guardrails": {"hard_stop_after": hard_stop_after}})
+
+    out, calls, contents = _run_scripted_calls(agent, "terminal", [{"command": "ls"}] * 7, "a\nb\n")
+
+    assert calls == dispatched
+    if exit_reason is None:
+        assert out["final_response"] == "MODEL-ANSWERED" and "guardrail" not in out
+        return
+    assert out["turn_exit_reason"] == "guardrail_halt"
+    assert out["guardrail"]["code"] == "identical_call_streak_halt" and out["guardrail"]["count"] == 3
+    assert "identical_call_streak_halt" in contents[3] and out["final_response"]
