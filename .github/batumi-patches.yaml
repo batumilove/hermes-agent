@@ -3598,3 +3598,26 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_fork_overlay.py
   retirement: Remove when the official catalog plugin provides equivalent authenticated and bounded
     webhook ingress and quota behavior with reviewed install/update and tamper-refusal contracts.
+- id: identical-call-streak-halt
+  kind: core
+  rationale: Offer an opt-in hard stop for identical tool-call streaks. Upstream only steers a replayed
+    identical call and lets the turn continue (#96247), and with agent.max_turns unlimited a model
+    replaying the same successful call ran turns of 56-200 model round-trips (31-57 min) on production.
+    tool_loop_guardrails.hard_stop_after.identical_call (null = unchanged steer-only default) refuses the
+    call after N consecutive identical results and ends the turn through the existing guardrail_halt path;
+    pollers stay exempt, the refusal is a synthetic tool result (history is never mutated) and the halt
+    meters under the identical_call_streak loop guard.
+  paths:
+  - agent/tool_guardrails.py
+  - hermes_cli/config_defaults.py
+  - hermes_cli/observability/shared_metrics_harness.py
+  - cli-config.yaml.example
+  - apps/docs/content/en/user-guide/configuration.mdx
+  - tests/agent/test_tool_guardrails.py
+  - tests/agent/test_tool_call_guardrail_runtime.py
+  - tests/hermes_cli/test_shared_metrics_harness.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_tool_guardrails.py tests/agent/test_tool_call_guardrail_runtime.py
+  - scripts/run_tests.sh tests/hermes_cli/test_shared_metrics_harness.py tests/ci/test_docs_drift.py
+  - scripts/run-in-hermes-env python3 scripts/check --only health
+  retirement: Remove when upstream offers an equivalent opt-in hard stop for identical tool-call streaks.
