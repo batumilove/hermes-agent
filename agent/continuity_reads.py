@@ -1,4 +1,4 @@
-"""Read steps in a turn's continuity plan (``gateway.session_continuity``): the result of a tool the codebase already classes as side-effect-free (``tools.results.NO_EFFECT_TOOL_NAMES``) joins the session's live claim's plan as a ``read`` step the moment the tool returns, recorded with its bytes, so a lost turn's resume recovers it as an artifact instead of the agent redoing the read. The claim is resolved through the per-profile seam the dispatch path uses: the calling thread's home picks the owner, the owner's resolver maps the agent's session (a compression lineage's tip) to the claim map's root. A read only ever extends a plan a dispatched child registered, so a turn with no plan, no live claim or no owner spends at most a claim lookup and one plan read on it. The step is named by the call — the tool and twelve hex digits of the SHA-256 of its arguments' canonical JSON — so the same call replays its recorded step and a different call is a different step, appended after the plan's steps and recorded at once under the claim's seam lock; while an earlier step is still open (a child still running) the ledger refuses the record and the step waits, and a result that is not text or is over the ledger's limit is skipped. Best-effort: a refusal or a skip is logged and nothing reaches the tool path, and nothing here changes an admission, dispatches or repeats anything."""
+"""Read steps in a turn's continuity plan (``gateway.session_continuity``): the result of a tool the codebase already classes as side-effect-free (``tools.results.NO_EFFECT_TOOL_NAMES``) joins the session's live claim's plan as a ``read`` step the moment the tool returns, recorded with its bytes, so a lost turn's resume recovers it as an artifact instead of the agent redoing the read. The claim is resolved through the per-profile seam the dispatch path uses: the calling thread's home picks the owner, the owner's resolver maps the agent's session (a compression lineage's tip) to the claim map's root. A read only ever extends a plan a dispatched child registered, so a turn with no plan, no live claim or no owner spends at most a claim lookup and one plan read on it. The step is named by the call — the tool and twelve hex digits of the SHA-256 of its arguments' canonical JSON — so the same call replays its recorded step and a different call is a different step, appended after the plan's steps and recorded at once under the claim's seam lock, taken without waiting so the tool path never stalls on a busy seam (a busy seam skips the read); while an earlier step is still open (a child still running) the ledger refuses the record and the step waits, and a result that is not text or is over the ledger's limit is skipped. Best-effort: a refusal or a skip is logged and nothing reaches the tool path, and nothing here changes an admission, dispatches or repeats anything."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
         return None
     session_id = getattr(agent, "session_id", None)
     try:
-        from gateway.session_continuity import _LOCK_WAIT_SECONDS, _claim_lock, _owners
+        from gateway.session_continuity import _claim_lock, _owners
 
         owner = _owners.get(hermes_home_key(get_hermes_home())) if session_id and _owners else None
         if owner is None:
@@ -72,7 +72,7 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
             return None
         step = CheckpointStep("read", _step_name(tool_name, arguments))
         index = next((i for i, planned in enumerate(plan.steps) if planned == step), None)
-        if not _claim_lock.acquire(timeout=_LOCK_WAIT_SECONDS):
+        if not _claim_lock.acquire(blocking=False):  # the tool path never waits on the seam: a busy seam skips this read
             logger.info("Continuity read %s not recorded for session %s: the claim's seam is busy", step.name, session_id)
             return None
         try:
