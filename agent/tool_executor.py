@@ -1159,6 +1159,10 @@ def _commit_tool_result(
             _log_result = verbose_text(function_result)
             logging.debug("Tool result (%d chars): %s", len(_log_result), _log_result)
 
+    if not (is_error or blocked):
+        from agent.continuity_reads import read_returned  # health: allow PLC0415 -- best-effort, after the tool returned
+        read_returned(agent, function_name, function_args, function_result)  # a side-effect-free read joins the claim's plan; never raises
+
     function_result = _append_pre_call_guardrail_warning(function_result, guardrail_warning)
     agent._current_tool = None
     _status_suffix = " (error)" if is_error else ""
