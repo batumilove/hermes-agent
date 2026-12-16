@@ -89,6 +89,9 @@ overrides:
   yaml: 2.9.1
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
+  # GHSA-rfgr-cjwv-66j6 (ReDoS in range parsing); 5.x consumers stay on their own major's fix.
+  semver@^5: 5.7.3
+  semver: 7.8.6
 
 allowBuilds:
   unicode-animations: false
