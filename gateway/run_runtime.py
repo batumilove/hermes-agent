@@ -843,7 +843,7 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
                 logger.warning("Skipping idle ACP cleanup at shutdown deadline")
                 break
             await asyncio.wait_for(end_idle_acp_sessions(authority), timeout=remaining)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning("Idle ACP cleanup exceeded shutdown budget")
             break
         except Exception:
