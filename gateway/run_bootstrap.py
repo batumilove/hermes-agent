@@ -221,7 +221,13 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     planned_stop_seen = [False]
 
     def shutdown_signal_handler(received_signal=None):
+        # First Python-visible signal time. A later signal cannot reset the stop clock.
+        now = time.monotonic()
+        if getattr(runner, "_shutdown_signal_received_monotonic", None) is None:
+            runner._shutdown_signal_received_monotonic = now
         if received_signal == signal.SIGTERM:
+            if getattr(runner, "_systemd_sigterm_monotonic", None) is None:
+                runner._systemd_sigterm_monotonic = now
             record_systemd_stop(runner)
 
         # Planned --replace takeover (sibling marked this PID): exit 0 so systemd won't revive us.

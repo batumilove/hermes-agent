@@ -1295,10 +1295,10 @@ def _live_send_text(
     t: _TargetDelivery, text_to_send: str, route_thread_id: Optional[str], route_metadata: dict, *,
     target_errors: list, delivery_errors: list, unverified_targets: list,
 ) -> tuple[bool, bool, Any]:
-    """Schedule the text send on the gateway loop; returns ``(adapter_ok, timed_out, message_id)``.
+    """Schedule the text send on the gateway loop; returns ``(adapter_ok, unconfirmed, message_id)``.
     Re-raises a real send error so the caller falls through to standalone."""
     from agent.async_utils import safe_schedule_threadsafe
-    from gateway.delivery import DeliveryRouter, DeliveryTarget, PartialDeliveryError
+    from gateway.delivery import DeliveryRouter, DeliverySendError, DeliveryTarget, PartialDeliveryError
     job = t.job
     router = DeliveryRouter(t.config, t.target_adapters)
     route_target = DeliveryTarget(
@@ -1343,7 +1343,7 @@ def _live_send_text(
         logger.warning(
             "Job '%s': live adapter send to %s:%s timed out "
             "after 60s; already dispatched (in flight), "
-            "assuming delivered (skipping standalone fallback "
+            "delivery unverified (skipping standalone fallback "
             "to avoid duplicate)",
             job["id"], t.platform_name, t.chat_id)
         return True, True, None
@@ -1355,6 +1355,12 @@ def _live_send_text(
             f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
         return True, False, None
     except Exception as ex:
+        if isinstance(ex, DeliverySendError) and ex.send_uncertain:
+            # The server may have accepted the request. Suppress the standalone
+            # resend just as for a dispatched send awaiting confirmation.
+            logger.warning("Job '%s': %s live delivery unverified; suppressing resend",
+                           job["id"], t.platform_name)
+            return True, True, None
         # Real send error (not a slow confirmation): fall through to standalone. The router raises
         # a failed SendResult's error string, so this is where send_path_degraded arrives. The
         # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
@@ -1512,7 +1518,7 @@ def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
     delivery_errors: list, unverified_targets: list,
 ) -> bool:
-    """Deliver one target via the live gateway adapter; True once delivered. ``target_errors`` =
+    """Deliver via the live gateway adapter; True when standalone must not resend. ``target_errors`` =
     this lane's soft failures (surfaced only if standalone also fails); ``delivery_errors`` =
     partial failures (media, thread fallback) that surface even on success."""
     job = t.job
@@ -1528,7 +1534,7 @@ def _deliver_via_live_adapter(
         # Send cleaned text (MEDIA tags stripped) through the gateway's DeliveryRouter so it gets
         # the same platform routing as live messages (Telegram's three-mode topic routing).
         text_to_send = cleaned_text if job.get("no_agent") else cleaned_text.strip()
-        adapter_ok, timed_out, delivered_message_id = True, False, None
+        adapter_ok, unconfirmed, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
             _note_target_error(
@@ -1536,23 +1542,27 @@ def _deliver_via_live_adapter(
                 target_errors)
             adapter_ok = False
         elif text_to_send:
-            adapter_ok, timed_out, delivered_message_id = _live_send_text(
+            adapter_ok, unconfirmed, delivered_message_id = _live_send_text(
                 t, text_to_send, route_thread_id, route_metadata,
                 target_errors=target_errors, delivery_errors=delivery_errors,
                 unverified_targets=unverified_targets,
             )
 
-        # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
-        # contended loop would also stall each media send for 30s (#38922): assume the text
-        # landed, skip attachments and record the loss.
-        if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
+        # In-flight or lost confirmation: neither a safe replay nor a confirmed
+        # receipt. Record the exact target and skip follow-up sends and seeds.
+        if unconfirmed:
+            unverified_targets.append(t.where)
+            if media_files:
+                _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
+                                   "(live adapter confirmation unavailable)", delivery_errors)
+            return True
+
+        # Match the text send's DM-topic routing (#22773).
+        if (topic_name := _named_dm_topic(t)) is not None and adapter_ok:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
-        if adapter_ok and not timed_out and media_files:
+        if adapter_ok and media_files:
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
-        elif timed_out and media_files:
-            _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
-                               "(live adapter confirmation timed out)", delivery_errors)
 
         if adapter_ok:
             logger.info(

@@ -5,6 +5,59 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: gateway-stop-budget-attribution
+  kind: core
+  rationale: Carry a finite systemd stop estimate through a slow timing lookup and account for SIGTERM scheduling delay.
+  paths:
+  - gateway/run_bootstrap.py
+  - gateway/run_fork_contracts.py
+  - gateway/run_shutdown_budget.py
+  - gateway/run_startup.py
+  - tests/gateway/test_gateway_systemd_stop_budget.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_gateway_systemd_stop_budget.py
+  retirement: Remove when upstream accounts for signal scheduling and bounds teardown when the live probe fails.
+- id: worker-swap-inheritance
+  kind: core
+  rationale: Retain a finite launcher swap ceiling when moving background work into sibling scopes.
+  paths:
+  - gateway/systemd_scope.py
+  - tests/gateway/test_worker_scope_memory.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_worker_scope_memory.py
+  retirement: Remove when upstream bounds swap for transient worker scopes and preserves RAM isolation on older systems.
+- id: browser-reattach-window
+  kind: core
+  rationale: Bound supervisor recovery during proxy outages and avoid creating new page targets on reattach.
+  paths:
+  - browser/supervisor.py
+  - tests/browser/test_browser_supervisor_healthcheck.py
+  - tests/browser/test_browser_supervisor_reconnect.py
+  - tests/browser/test_browser_supervisor_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/browser/test_browser_supervisor_healthcheck.py tests/browser/test_browser_supervisor_reconnect.py tests/browser/test_browser_supervisor_recovery.py
+  retirement: Remove when upstream handles transient handshake failures within a bounded reattachment window.
+- id: cron-unconfirmed-send
+  kind: core
+  rationale: Preserve ambiguous adapter results through routing to avoid replaying a possibly delivered report.
+  paths:
+  - cron/scheduler_delivery.py
+  - gateway/delivery.py
+  - tests/cron/test_cron_reconnect_only_rejection.py
+  - tests/gateway/test_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_cron_reconnect_only_rejection.py tests/gateway/test_delivery.py
+  retirement: Remove when upstream persists uncertain send outcomes without replaying text or creating new topics.
+- id: settled-admission-scan
+  kind: core
+  rationale: Index pending and steering admissions so the hourly writer avoids scanning settled history.
+  paths:
+  - persistence/sqlite/_schema_ddl.py
+  - persistence/sqlite/housekeeping/_settled_results.py
+  - tests/persistence_sqlite/housekeeping/test_settled_result_compaction.py
+  tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/housekeeping/test_settled_result_compaction.py
+  retirement: Remove when upstream bounds compaction scan work independently of settled admission history.
 - id: bounded-profile-shutdown
   kind: core
   rationale: Stop profile polling before the final writer join and restrict the idle ACP sweep

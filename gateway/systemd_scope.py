@@ -40,6 +40,7 @@ _SYSTEMD_SCOPE_PROBE_TTL_SECONDS = 60.0
 # systemd >= 254 expands ``$$``/``${X}`` in a ``--scope`` command line itself unless told not to;
 # older systemd-run rejects the option (and never expanded there), so the probe drops it on rejection.
 _SYSTEMD_RUN_NO_EXPAND = True
+_SYSTEMD_SWAP_SUPPORTED = True
 _MIN_WORKER_MEMORY_MAX_BYTES = 64 * 1024 * 1024
 _DEFAULT_WORKER_MEMORY_MAX_BYTES = 1024 * 1024 * 1024
 _WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
@@ -99,6 +100,26 @@ def _worker_memory_max_bytes() -> int:
     return min(override_bound, safe_bound) if override_bound else safe_bound
 
 
+def _launcher_swap_max_bytes() -> Optional[int]:
+    """A sibling scope leaves the launcher's finite cgroup v2 swap ceiling behind.
+
+    Carry that ceiling per worker. A missing controller, v1 or an unlimited
+    launcher keeps the existing scope properties. Zero is an explicit limit.
+    """
+    try:
+        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8").splitlines():
+            if line.startswith("0::/"):
+                relative = Path(line[4:].lstrip("/"))
+                if ".." in relative.parts:
+                    return None
+                value = (Path("/sys/fs/cgroup") / relative / "memory.swap.max").read_text(
+                    encoding="ascii").strip()
+                return int(value) if value.isdecimal() else None
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: bool = True) -> list[str]:
     """``systemd-run --user --scope`` argv shared by the probe and real spawns.
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
@@ -107,6 +128,8 @@ def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: boo
     ``memory_max=False`` keeps the separate cgroup but no worker cap (foreground commands)."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     limit = ["--property", f"MemoryMax={_worker_memory_max_bytes()}"] if memory_max else []
+    if memory_max and _SYSTEMD_SWAP_SUPPORTED and (swap_max := _launcher_swap_max_bytes()) is not None:
+        limit.extend(["--property", f"MemorySwapMax={swap_max}"])
     return [
         binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
         "--property", "MemoryAccounting=yes", *limit,
@@ -186,7 +209,7 @@ def _systemd_run_user_scope_available() -> bool:
 
     Use ``/bin/sh -c 'exit 0'``: NixOS provides ``/bin/sh`` but not ``/bin/true``
     (#105365), regardless of the gateway service's PATH."""
-    global _SYSTEMD_SCOPE_AVAILABLE, _SYSTEMD_SCOPE_PROBED_AT, _SYSTEMD_RUN_NO_EXPAND
+    global _SYSTEMD_SCOPE_AVAILABLE, _SYSTEMD_SCOPE_PROBED_AT, _SYSTEMD_RUN_NO_EXPAND, _SYSTEMD_SWAP_SUPPORTED
     verdict = _systemd_scope_cached()
     if verdict is not None:
         return verdict
@@ -205,7 +228,7 @@ def _systemd_run_user_scope_available() -> bool:
                 if binary:
                     # Unique unit avoids collisions; the timeout bounds D-Bus.
                     probe_unit = f"hermes-probe-scope-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-                    for _attempt in range(2):
+                    for _attempt in range(3):
                         result = subprocess.run(
                             _systemd_scope_argv(binary, probe_unit, "/bin/sh", "-c", "exit 0"),
                             stdin=subprocess.DEVNULL, capture_output=True,
@@ -213,6 +236,11 @@ def _systemd_run_user_scope_available() -> bool:
                             env=systemd_user_bus_env(),
                             check=False,
                         )
+                        # Probe only. Never replay a real worker to negotiate a property.
+                        if result.returncode and _SYSTEMD_SWAP_SUPPORTED and b"MemorySwapMax" in (result.stderr or b""):
+                            _SYSTEMD_SWAP_SUPPORTED = False
+                            logger.warning("Worker swap ceiling unsupported; retaining RAM isolation")
+                            continue
                         if not (result.returncode and _SYSTEMD_RUN_NO_EXPAND
                                 and b"expand-environment" in (result.stderr or b"")):
                             break
