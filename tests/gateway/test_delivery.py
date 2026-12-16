@@ -453,3 +453,22 @@ async def test_relay_fronted_telegram_target_receives_payload_above_its_own_limi
     saved_files = list(tmp_path.glob("cron/output/cron-2_*.txt"))
     assert len(saved_files) == 1
     assert saved_files[0].read_text(encoding="utf-8") == content
+
+
+@pytest.mark.asyncio
+async def test_uncertain_topic_send_does_not_recreate_topic_and_resend(tmp_path, monkeypatch):
+    from gateway.delivery import DeliverySendError
+    monkeypatch.setattr("gateway.delivery.get_hermes_home", lambda: tmp_path)
+
+    class UncertainAdapter(RecordingAdapter):
+        async def send(self, chat_id, content, metadata=None):
+            await super().send(chat_id, content, metadata)
+            return SendResult(success=False, error="message thread not found",
+                              raw_response={"delivery_uncertain": True})
+
+    adapter = UncertainAdapter()
+    router = DeliveryRouter(GatewayConfig(), adapters={Platform.TELEGRAM: adapter})
+    with pytest.raises(DeliverySendError) as caught:
+        await router._deliver_to_platform(DeliveryTarget.parse("telegram:722341991:Example"), "hello", None)
+    assert caught.value.send_uncertain
+    assert len(adapter.calls) == len(adapter.ensure_dm_topic_calls) == 1

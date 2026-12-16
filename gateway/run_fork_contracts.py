@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 logger = logging.getLogger("gateway.run")
 from contextlib import ExitStack, contextmanager as _contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Dict, Optional, Protocol, cast
@@ -378,7 +379,9 @@ class GatewayForkContractsMixin:
         margin = getattr(
             self, "_SYSTEMD_SHUTDOWN_MARGIN_S", GatewayRunner._SYSTEMD_SHUTDOWN_MARGIN_S
         )
-        return max(0.0, timeout_stop - margin)
+        received = getattr(self, "_systemd_sigterm_monotonic", None)
+        elapsed = max(0.0, time.monotonic() - received) if isinstance(received, (float, int)) else 0.0
+        return max(0.0, timeout_stop - margin - elapsed)
 
     def _shutdown_watchdog_delay_secs(self) -> float:
         """Return a hard-exit leash that precedes systemd's SIGKILL boundary."""
@@ -676,6 +679,10 @@ class GatewayForkContractsMixin:
         honors the restart. When the systemd stop timeout is unknown, return
         ``None`` and keep the probe-strike behavior as the only backstop.
         """
+        # An estimated shutdown deadline is not evidence of a live supervisor
+        # timeout. Do not change the hard-exit policy of a running gateway.
+        if getattr(self, "_systemd_stop_budget_source", None) == "generated":
+            return None
         return self._systemd_stop_budget_remaining()
 
     def shutdown_post_response_worker(self, timeout: float = 1.0) -> bool:
