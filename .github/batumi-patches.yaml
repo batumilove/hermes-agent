@@ -1615,8 +1615,11 @@ patches:
     and stale test/documentation cleanup, including imported admission, persistence, launcher,
     compression and readiness fixtures. Support the Git for Windows UCRT64 recovery layout. Narrow
     optional compressor state in existing evaluation harnesses without changing their configured
-    runs. Isolate provider discovery and its module cache across pooled test homes.'
+    runs. Isolate provider discovery and its module cache across pooled test homes. Isolate the simulated
+    launchd fleet from host PIDs and wait for both chat processes to finish launching before stop tests.'
   paths:
+  - tests/hermes_cli/test_update_launchd_fleet_restart.py
+  - tests/gateway/test_stop_kills_chat_processes.py
   - tests/gateway/relay/test_relay_native_turn_lifecycle.py
   - tests/gateway/test_active_session_refusal_completion.py
   - tests/gateway/test_journey_compress_restart_fifo.py
@@ -1674,6 +1677,7 @@ patches:
   - tests/providers/test_provider_plugin_update.py
   - tests/providers/test_registry_home_scope.py
   tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_update_launchd_fleet_restart.py tests/gateway/test_stop_kills_chat_processes.py
   - scripts/run_tests.sh tests/providers
   - scripts/run_tests.sh tests/scripts/test_reviewed_supply_chain_fixtures.py
   - scripts/run_tests.sh tests/hermes_cli/test_post_update_expose_cli.py
