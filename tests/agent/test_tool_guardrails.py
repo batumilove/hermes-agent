@@ -53,6 +53,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
                 "exact_failure": 6,
                 "same_tool_failure": 7,
                 "idempotent_no_progress": 8,
+                "identical_call": 9,
             },
         }
     )
@@ -65,6 +66,7 @@ def test_config_parses_nested_warn_and_hard_stop_thresholds():
     assert cfg.exact_failure_block_after == 6
     assert cfg.same_tool_failure_halt_after == 7
     assert cfg.no_progress_block_after == 8
+    assert cfg.identical_call_halt_after == 9
 
 
 def test_gateway_platform_defaults_to_hard_stop_without_changing_interactive_defaults():
@@ -248,6 +250,56 @@ def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_poller
     for i in range(6):
         hard.observe_call("terminal", {"command": "date"}, f"t{i}", failed=False)
     assert hard.halt_decision is None
+
+
+@pytest.mark.parametrize("mapping, expected", [
+    ({}, None),
+    ({"hard_stop_after": {"identical_call": None}}, None),
+    ({"hard_stop_after": {"identical_call": 0}}, None),  # below the minimum falls back to the default: off
+    ({"hard_stop_after": {"identical_call": 4}}, 4),
+    ({"identical_call_halt_after": 3}, 3),  # flat legacy key
+])
+def test_identical_call_halt_threshold_is_opt_in(mapping, expected):
+    assert ToolCallGuardrailConfig.from_mapping(mapping).identical_call_halt_after == expected
+
+
+def test_identical_call_streak_halts_the_next_identical_call_when_configured():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(identical_call_halt_after=3))
+    args = {"command": "hermes config get memory.provider"}
+    for i in range(1, 4):
+        assert controller.before_call("terminal", args).allows_execution, f"halted early at {i}"
+        controller.after_call("terminal", args, "local\n", failed=False)
+        assert controller.observe_call("terminal", args, "local\n", failed=False).steer is None, f"steered early at {i}"
+
+    halt = controller.before_call("terminal", args)
+    assert halt.action == "halt" and not halt.allows_execution
+    assert halt.code == "identical_call_streak_halt"
+    assert halt.tool_name == "terminal" and halt.count == 3
+    assert controller.halt_decision is halt
+    # A refused call is never observed, so every further attempt is refused the same way.
+    assert controller.before_call("terminal", args).code == "identical_call_streak_halt"
+
+
+def test_identical_call_streak_halt_never_fires_unconfigured_for_pollers_or_on_a_broken_streak():
+    off = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=2))
+    args = {"command": "ls"}
+    for _ in range(6):
+        off.after_call("terminal", args, "a\nb\n", failed=False)
+        off.observe_call("terminal", args, "a\nb\n", failed=False)
+    assert off.before_call("terminal", args).allows_execution and off.halt_decision is None  # steer-only default
+
+    on = ToolCallGuardrailController(ToolCallGuardrailConfig(identical_call_halt_after=2))
+    poll = {"action": "poll", "session_id": "p1"}
+    for _ in range(4):
+        on.observe_call("process_manage", poll, "running", failed=False)
+    assert on.before_call("process_manage", poll).allows_execution  # an unchanged poll is legitimate waiting
+    for _ in range(4):
+        on.observe_call("mcp__ci__get_result", {"job": "j1"}, "running", failed=False)
+    assert on.before_call("mcp__ci__get_result", {"job": "j1"}).allows_execution
+    # A changed result is not a replay: the streak restarts from one.
+    for i in range(4):
+        on.observe_call("terminal", args, f"t{i}", failed=False)
+    assert on.before_call("terminal", args).allows_execution and on.halt_decision is None
 
 
 @pytest.mark.parametrize("tool_name, args", [
