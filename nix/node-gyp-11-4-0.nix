@@ -28,7 +28,7 @@ let
       ln -s ${./node-gyp-11-4-0-package-lock.json} package-lock.json
     '';
 
-    npmDepsHash = "sha256-RGgFXli1VGxwselvaGBy1jPqXcqkcp+CJVUgUazXkK8=";
+    npmDepsHash = "sha256-PYO/OBI+7Vl4V4Fxq95lRWJ+lZP+VFRTmHVxEH24YWo=";
 
     npmDepsFetcherVersion = 2;
 
