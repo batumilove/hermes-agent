@@ -268,6 +268,9 @@ class GatewayShutdownBudgetMixin:
             deferred_count=getattr(self, "_active_deferred_agent_worker_count", lambda: 0)
         )
         ctx.started_at = time.monotonic()
+        self._shutdown_signal_to_stop_lag_s = GatewayShutdownBudgetMixin._signal_to_stop_lag_s(
+            ctx, getattr(self, "_shutdown_signal_received_monotonic", None)
+        )
         ctx.shutdown_deadline = asyncio.get_running_loop().time() + _effective_watchdog_leash(self)
         # The outer bootstrap still owns cron, housekeeping and MCP after stop().
         self._shutdown_tail_deadline = ctx.shutdown_deadline
@@ -277,6 +280,12 @@ class GatewayShutdownBudgetMixin:
         ctx.cleanup_deadline = min(ctx.teardown_deadline, ctx.shutdown_deadline - self._SHUTDOWN_TAIL_RESERVE_S)
         self._shutdown_cleanup_deadline = ctx.cleanup_deadline
         self._shutdown_work_attribution = self._shutdown_work_attribution_snapshot()
+        if getattr(self, "_systemd_stop_budget_source", None) == "generated":
+            logger.warning(
+                "Shutdown using the generated systemd stop budget of %.0fs: the live "
+                "TimeoutStopSec was unavailable at startup.",
+                getattr(self, "_systemd_timeout_stop_s", 0.0),
+            )
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             arm_shutdown_watchdog(
                 _effective_watchdog_leash(self), done_event=_watchdog_done,
@@ -509,9 +518,24 @@ class GatewayShutdownBudgetMixin:
             "active_api_runs": counts.get("api", 0),
             "restart_drain_timeout": self._restart_drain_timeout,
             "launchd_exit_timeout_s": getattr(self, "_launchd_exit_timeout_s", None),
+            "systemd_stop_budget_s": getattr(self, "_systemd_timeout_stop_s", None),
+            "systemd_stop_budget_source": getattr(self, "_systemd_stop_budget_source", "unknown"),
             "active_deferred_agent_workers": counts.get("deferred", 0),
             "phase_elapsed_s": ctx.elapsed(),
+            "signal_to_stop_lag_s": getattr(self, "_shutdown_signal_to_stop_lag_s", None),
         }
+
+    @staticmethod
+    def _signal_to_stop_lag_s(ctx: Any, signal_received: Optional[float]) -> Optional[float]:
+        """Seconds from the signal handler's first line to ``stop()`` starting.
+
+        The watchdog snapshot runs at the end of the leash; measuring there would fold the
+        whole teardown into the lag and hide a loop that was blocked before the stop began.
+        """
+        started_at = getattr(ctx, "started_at", None)
+        if signal_received is None or started_at is None:
+            return None
+        return max(0.0, started_at - signal_received)
 
     @staticmethod
     def _stop_pool(executor) -> list:

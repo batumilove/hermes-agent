@@ -5,6 +5,7 @@ import re
 import sqlite3
 from typing import Sequence
 
+from persistence.authority.vocabulary import STEERING
 from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
@@ -176,6 +177,10 @@ def local_policy_target_expr(value_col: str = 'value') -> str:
     return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
 
 
+# Keep the index predicate and hourly mark query identical, including the
+# literal steering outcome. A bound parameter can prevent partial index use.
+UNSETTLED_ADMISSION_SQL = f"status!='terminal' OR outcome={_sql_literal(STEERING)}"
+
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
@@ -336,6 +341,8 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
+CREATE INDEX IF NOT EXISTS session_admissions_unsettled
+    ON session_admissions(seq) WHERE {UNSETTLED_ADMISSION_SQL};
 CREATE INDEX IF NOT EXISTS session_admissions_pending
     ON session_admissions(target_session_id, status, seq);
 -- Cron run history finds a job's unified-runtime runs by the scheduler principal's request ids
