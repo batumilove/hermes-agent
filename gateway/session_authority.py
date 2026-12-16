@@ -1916,6 +1916,18 @@ def backfill_compression_created_sources(store):
     return stamped
 
 
+def _log_continuity_metrics(persistence) -> None:
+    """The store's continuity checkpoints in aggregate, for the acceptance measurements read off the boot log."""
+    import logging
+    from persistence.authority.checkpoints import CheckpointMetrics
+
+    metrics: CheckpointMetrics = persistence.checkpoints.metrics()
+    logging.getLogger(__name__).info(
+        "Continuity checkpoints: %d plans (%d active, %d exhausted), %d steps (%d recovered, %d recorded, %d open), "
+        "%d attempts, %d artifact bytes", metrics.plans, metrics.active, metrics.exhausted, metrics.steps,
+        metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts, metrics.artifact_bytes)
+
+
 async def _continuity_at_boot(step, *args) -> None:
     """One continuity step at boot (the resume pass, the retention prune): off the loop, and a refusal or failure of
     the store is logged and never holds up boot — the checkpoint authority is beside the ledger, never in front of it."""
@@ -1954,6 +1966,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
     await _continuity_at_boot(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
+    await _continuity_at_boot(_log_continuity_metrics, persistence)  # the acceptance counters, once per boot
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
