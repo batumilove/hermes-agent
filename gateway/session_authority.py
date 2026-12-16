@@ -230,6 +230,7 @@ class SessionAuthority:
         self.retired = False
         self._classic_evict_at = {}  # route -> last leaked/reaped-slot eviction check (monotonic)
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
+        self.claims = {}  # session id -> (admission_id, generation) of the claim in progress: its continuity plan's key
         self._loop = None
         self._stopping = False
         self._pending_retry_tasks = set()
@@ -1617,6 +1618,7 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
+                self.claims[ref.session_id] = (row['admission_id'], row['generation'])
                 from gateway.session_automation import admission_display
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
@@ -1753,6 +1755,7 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
+                    self.claims.pop(ref.session_id, None)
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
@@ -1930,10 +1933,15 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     epoch = await persistence.aio.runtime.begin_epoch(instance_id=instance_id)
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
+    # Every lost turn's plan advances over its verified evidence (completed children become artifacts) before any
+    # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step.
+    from gateway.session_continuity import resume_recovered_plans, set_dispatch_hook
+    await asyncio.to_thread(resume_recovered_plans, persistence, epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
+    await asyncio.to_thread(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
@@ -1943,6 +1951,9 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
     authority._loop = asyncio.get_running_loop()
+    # A child this owner dispatches under a live claim joins that claim's continuity plan (classic turns; the
+    # hook reads the authority's claim map on the dispatch thread and never vetoes a committed delegation).
+    set_dispatch_hook(store_key, persistence, epoch, authority.claims)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

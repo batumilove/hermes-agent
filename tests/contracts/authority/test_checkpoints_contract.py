@@ -1,0 +1,226 @@
+"""Contract suite for ``CheckpointRepository``.
+
+Runs against every registered backend: the reference proves the contract through its in-memory rows over the shared
+authority state; SQLite proves the same contract through its real transactions. The backend-specific cases (a
+process killed mid-turn, concurrent resumers, rollback, the clock inside the write) live with the SQLite suite
+(``tests/persistence_sqlite/authority/test_checkpoints_*``).
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from persistence import (
+    AuthorityEpoch,
+    AuthorityRefusal,
+    FenceStale,
+    ProfileScope,
+    SessionId,
+    StaleFenceKind,
+    UnknownExecution,
+)
+from persistence.authority.checkpoints import CheckpointStep, ResumeOutcome
+from persistence.authority.coordination import OwnerStamp
+from persistence.conversation.sessions import NewSession
+
+from tests.contracts.conftest import require_capability
+
+SESSION = SessionId("sess-checkpoint")
+PRINCIPAL = "principal-a"
+NOW = 1_800_000_000.0
+CHILD_RESULT = {"answer": "verified"}
+
+
+def _require(backend) -> None:
+    require_capability(backend, "durable_admissions")
+
+
+def _seed(backend, scope: ProfileScope, instance: str = "owner") -> tuple[AuthorityEpoch, SessionId]:
+    store = backend.open(scope)
+    store.sessions.create(NewSession(session_id=SESSION, source="contract"))
+    return AuthorityEpoch(store.runtime.begin_epoch(instance_id=instance)), SESSION
+
+
+def _claim(backend, scope, epoch: int):
+    store = backend.open(scope)
+    store.admissions.admit(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION, request_id="req-1", payload={"input": "hello"})
+    return store.admissions.claim(epoch=epoch, session_id=SESSION)
+
+
+def _complete_child(store, delegation_id: str, state: str = "completed", result=None) -> None:
+    store.coordination.record_delegation_dispatch(
+        delegation_id=delegation_id, origin_session=f"agent:main:telegram:dm:1:{SESSION}", origin_ui_session_id="",
+        parent_session_id=SESSION, dispatched_at=NOW, owner=OwnerStamp(pid=1, started_at=1), task={}, origin_session_id=SESSION)
+    if state is not None:
+        store.coordination.record_delegation_completion(delegation_id=delegation_id, state=state, completed_at=NOW, event={},
+                                                        result=result if result is not None else CHILD_RESULT)
+
+
+def _resume(store, claimed, epoch, readbacks=None, now=NOW):
+    return store.checkpoints.resume(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                    readbacks=readbacks, now=now)
+
+
+# ── the lost claim ────────────────────────────────────────────────────────────
+
+
+def test_register_record_and_resume_over_a_lost_claim(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    steps = [CheckpointStep("read", "inventory"), CheckpointStep("child", "d-1"), CheckpointStep("effect", "PR-407", "b" * 64)]
+    import hashlib
+
+    steps[2] = CheckpointStep("effect", "PR-407", hashlib.sha256(b"merged").hexdigest())
+    plan, created = store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                               steps=steps, expires_at=NOW + 3600, now=NOW)
+    assert created and plan.scope == SESSION and plan.producer == "owner" and plan.steps == tuple(steps)
+    recorded = store.checkpoints.record(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                        step=0, value=b"items", now=NOW)
+    assert (recorded.state, recorded.digest) == ("recorded", hashlib.sha256(b"items").hexdigest())
+    _complete_child(store, "d-1")
+    # The owner is lost: a new epoch fences the claim, and the plan resumes over its verified evidence.
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("progress", 0, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("progress", 1, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("hold", 2, "awaiting_readback")
+    assert _resume(store, claimed, next_epoch, readbacks={2: b"merged"}) == ResumeOutcome("progress", 2, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("ready", None, None)
+    artifacts = store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation)
+    assert [(a.step, a.kind, a.name, a.value) for a in artifacts] == [
+        (0, "read", "inventory", b"items"), (1, "child", "d-1", json.dumps(CHILD_RESULT).encode()), (2, "effect", "PR-407", b"merged")]
+    # The admission never moved: the person's barrier stands until their resolution.
+    assert store.admissions.get(admission_id=claimed.admission_id).status == "unknown"
+    with pytest.raises(UnknownExecution):
+        store.admissions.claim(epoch=next_epoch, session_id=SESSION)
+
+
+def test_a_lost_claim_without_a_plan_is_untouched(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("hold", None, "no_plan")
+    assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is None
+    assert store.admissions.get(admission_id=claimed.admission_id).status == "unknown"
+
+
+def test_failed_child_remediation_is_bounded(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("child", "review-1")], expires_at=NOW + 3600, now=NOW)
+    _complete_child(store, "review-1", state="error", result={"error": "provider timeout"})
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("hold", 0, "failed")
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("exhausted", 0, "attempts")
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("exhausted", 0, "attempts")
+    assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation).exhausted
+
+
+# ── the live owner ────────────────────────────────────────────────────────────
+
+
+def test_extend_appends_children_and_the_provenance_follows(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    plan, _ = store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                         steps=[CheckpointStep("child", "d-1")], expires_at=NOW + 3600, now=NOW)
+    grown = store.checkpoints.extend(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                     steps=[CheckpointStep("child", "d-2")], now=NOW)
+    assert [step.name for step in grown.steps] == ["d-1", "d-2"] and grown.provenance != plan.provenance
+    assert store.checkpoints.extend(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                    steps=[CheckpointStep("child", "d-2")], now=NOW) == grown  # the retry replays
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.extend(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                 steps=[CheckpointStep("effect", "late", "0" * 64)], now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "kind")
+
+
+def test_fail_exhausts_and_record_refuses_after_the_bound(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("child", "d-1")], expires_at=NOW + 3600, now=NOW)
+    _complete_child(store, "d-1", state=None)  # running
+    assert store.checkpoints.fail(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, step=0, now=NOW).exhausted is False
+    assert store.checkpoints.fail(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, step=0, now=NOW).exhausted is True
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.record(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, step=0, now=NOW)
+    assert (exc.value.reason, exc.value.field, exc.value.detail) == ("admission_conflict", "plan", "exhausted")
+    assert _resume(store, claimed, epoch) == ResumeOutcome("exhausted", 0, "attempts")
+
+
+def test_revoked_and_expired_plans_hold(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("read", "a")], expires_at=NOW + 3600, now=NOW)
+    revoked = store.checkpoints.revoke(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, now=NOW)
+    assert revoked.active is False and _resume(store, claimed, epoch) == ResumeOutcome("hold", None, "inactive")
+    store.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, outcome="completed")
+    store.admissions.admit(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION, request_id="req-2", payload={"input": "again"})
+    later = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    store.checkpoints.register(epoch=epoch, admission_id=later.admission_id, generation=later.generation,
+                               steps=[CheckpointStep("read", "b")], expires_at=NOW + 10, now=NOW)
+    assert _resume(store, later, epoch) == ResumeOutcome("hold", 0, "unrecorded")  # live until it expires
+    assert _resume(store, later, epoch, now=NOW + 11) == ResumeOutcome("hold", None, "expired")
+
+
+def test_prune_drops_terminal_plans_past_retention_only(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("read", "a")], expires_at=NOW + 3600, now=NOW)
+    store.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, outcome="completed")
+    assert store.checkpoints.prune(now=NOW + 6 * 86400) == 0
+    assert store.checkpoints.prune(now=NOW + 30 * 86400) == 1
+    assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is None
+
+
+# ── the boundaries ────────────────────────────────────────────────────────────
+
+
+def test_malformed_plans_and_fences_are_refused(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    call = dict(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, expires_at=NOW + 3600, now=NOW)
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.register(steps=[], **call)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "steps")
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.register(steps=[CheckpointStep("effect", "e", None)], **call)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "digest")
+    with pytest.raises(FenceStale) as exc:
+        store.checkpoints.register(steps=[CheckpointStep("read", "a")], **{**call, "epoch": epoch + 1})
+    assert exc.value.kind is StaleFenceKind.STALE_EPOCH
+    with pytest.raises(FenceStale) as exc:
+        store.checkpoints.register(steps=[CheckpointStep("read", "a")], **{**call, "generation": claimed.generation + 1})
+    assert exc.value.kind is StaleFenceKind.STALE_GENERATION
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.plan(admission_id="", owner_epoch=epoch, generation=claimed.generation)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "admission_id")
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.resume(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation, readbacks=[(0, b"x")], now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "readbacks")
+    assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is None

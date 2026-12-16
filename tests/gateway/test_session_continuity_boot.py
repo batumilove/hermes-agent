@@ -1,0 +1,71 @@
+"""Boot recovery runs the continuity pass: a lost turn's plan is advanced before any admission settles, the owner
+registers its dispatch hook for the profile, and nothing of the admission moves."""
+
+import asyncio
+import contextlib
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from tests.fixtures.storage_seed import seed_session
+
+
+def _lost_turn_with_a_completed_child(store, session_id, delegation_id, epoch):
+    """Claim a turn on ``session_id`` under ``epoch``, register its plan with one child step, complete the child."""
+    from persistence.authority.checkpoints import CheckpointStep
+    from persistence.authority.coordination import OwnerStamp
+
+    store.admissions.admit(epoch=epoch, principal_id="p", session_id=session_id, request_id="req-1", payload={"text": "hi"})
+    claimed = store.admissions.claim(epoch=epoch, session_id=session_id)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("child", delegation_id)], expires_at=time.time() + 3600)
+    store.coordination.record_delegation_dispatch(
+        delegation_id=delegation_id, origin_session="agent:main:telegram:dm:1:s", origin_ui_session_id="",
+        parent_session_id=session_id, dispatched_at=1.0, owner=OwnerStamp(pid=1, started_at=1), task={},
+        origin_session_id=session_id)
+    store.coordination.record_delegation_completion(
+        delegation_id=delegation_id, state="completed", completed_at=2.0, event={}, result={"answer": "done"})
+    return claimed
+
+
+def test_boot_advances_a_lost_turns_plan_before_anything_settles_and_registers_the_hook(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    async def scenario():
+        from gateway import session_continuity
+        from gateway.config import GatewayConfig
+        from gateway.run import GatewayRunner
+        from gateway.session_authority import initialize_session_authority
+        from gateway.session_continuity import set_dispatch_hook
+        from persistence import UnknownExecution
+
+        runner = GatewayRunner(GatewayConfig())
+        try:
+            first = await initialize_session_authority(runner, profile_id="default", instance_id="first")
+            store = first.persistence
+            seed_session(store, "s", "cli")
+            claimed = _lost_turn_with_a_completed_child(store, "s", "d-1", first.epoch)
+            # The first owner is lost: a new owner boots on the same store and runs the real boot recovery.
+            second = await initialize_session_authority(runner, profile_id="default", instance_id="second")
+            assert second.epoch > first.epoch
+            assert second.persistence.admissions.get(admission_id=claimed.admission_id).status == "unknown"
+            # The plan advanced over its verified evidence before anything settled: the child's result is an artifact.
+            artifacts = store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=first.epoch,
+                                                    generation=claimed.generation)
+            assert [(a.kind, a.name, a.value) for a in artifacts] == [("child", "d-1", json.dumps({"answer": "done"}).encode())]
+            # The barrier is the person's still, and the owner registered its dispatch hook for this profile.
+            with pytest.raises(UnknownExecution):
+                second.persistence.admissions.claim(epoch=second.epoch, session_id="s")
+            assert session_continuity._owners[store.scope.hermes_home_key][2] is second.claims
+            # A claim the owner stamps is in its claim map for the hook, in the same step as its execution stamp.
+            live = SimpleNamespace(event_stream=SimpleNamespace(lock=contextlib.nullcontext(), publish=lambda *a, **k: None),
+                                   held_requests=set())
+            monkeypatch.setattr(second, "_publish_pending", lambda ref: None)
+            second._stamp_claim(SimpleNamespace(session_id="s"), live, {"admission_id": claimed.admission_id, "generation": 7,
+                                                                        "payload": {"text": "hi"}})
+            assert second.claims == {"s": (claimed.admission_id, 7)}
+        finally:
+            set_dispatch_hook(None)
+
+    asyncio.run(scenario())
