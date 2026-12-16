@@ -626,3 +626,21 @@ async def test_bootstrap_waits_share_the_remaining_stop_budget(monkeypatch):
     watcher.join.assert_called_once_with(timeout=0)
     close.assert_awaited_once()
     assert 0 <= close.await_args.kwargs["timeout"] <= 3.0
+
+
+@pytest.mark.asyncio
+async def test_post_response_worker_gets_stop_before_runtime_release_and_join(monkeypatch):
+    runner, _adapter = make_restart_runner()
+    _configure_fast_forced_shutdown(runner, monkeypatch, {})
+    events = []
+    runner._post_response_controller = SimpleNamespace(
+        request_stop=lambda: events.append("stop"),
+        shutdown=lambda timeout: events.append("join") or True,
+    )
+
+    async def release(self, ctx):
+        events.append("release")
+
+    monkeypatch.setattr(gateway_run.GatewayRunner, "_stop_release_runtime_state", release)
+    await _run_stop(runner)
+    assert events == ["stop", "release", "join"]

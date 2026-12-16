@@ -5,6 +5,26 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: bounded-profile-shutdown
+  kind: core
+  rationale: Stop profile polling before the final writer join and restrict the idle ACP sweep
+    to receipts targeting open ACP sessions so shutdown cost stays bounded across profiles.
+  paths:
+  - gateway/post_response.py
+  - gateway/run_shutdown_budget.py
+  - gateway/session_acp_lifecycle.py
+  - persistence/authority/bindings.py
+  - persistence/sqlite/authority/_local.py
+  - persistence/sqlite/authority/bindings.py
+  - tests/contracts/_reference/authority/bindings.py
+  - tests/contracts/authority/test_bindings_contract.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/gateway/test_shutdown_aggregate_budget_contract.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_shutdown_aggregate_budget_contract.py tests/gateway/test_shutdown_settle_leash.py
+  - scripts/run_tests.sh tests/contracts/authority/test_bindings_contract.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream limits shutdown scans to open ACP targets and stops worker polling before the join.
 - id: gateway-webhook-drain-acp-settlement
   kind: core
   rationale: Flush buffered webhooks before handler withdrawal and refuse new deliveries during

@@ -97,9 +97,9 @@ class SQLiteSessionBindingRepository:
         with refused():
             return _local.binding_record(_local.local_receipt(self._store.holder(), session_id))
 
-    def local_session_ids(self) -> list[SessionId]:
+    def local_session_ids(self, *, open_source: str | None = None) -> list[SessionId]:
         with refused():
-            return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder())]
+            return [SessionId(sid) for sid in _local.local_session_ids(self._store.holder(), open_source=open_source)]
 
     def list_lineages(self) -> list[LocalLineage]:
         with refused():

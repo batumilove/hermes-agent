@@ -84,7 +84,7 @@ async def end_idle_acp_sessions(authority):
                 continue
         return out
 
-    ids = await tracked_write(authority, bindings.local_session_ids)
+    ids = await tracked_write(authority, lambda: bindings.local_session_ids(open_source="acp"))
     ended = 0
     # Keep cancellation from leaving a whole profile scan behind in the worker.
     for offset in range(0, len(ids), 32):

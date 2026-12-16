@@ -54,7 +54,7 @@ async def test_acp_shutdown_uses_workers_and_skips_scan_when_out_of_time(budget)
 
     receipt = SimpleNamespace(policy={"source": "acp"}, entry={"session_id": "target"})
     bindings = SimpleNamespace(
-        local_session_ids=lambda: record("list", ["local"]),
+        local_session_ids=lambda *, open_source: record(open_source, ["local"]),
         receipt=lambda sid: record("read", receipt),
         end_idle=lambda **kw: record(kw["target_id"], 1),
     )
@@ -63,5 +63,25 @@ async def test_acp_shutdown_uses_workers_and_skips_scan_when_out_of_time(budget)
         runner=runner, sessions={}, epoch=1, persistence=SimpleNamespace(bindings=bindings),
     )
     await settle_gateway_runtime(runner, budget=budget)
-    expected = [("list", False), ("read", False), ("target", False)] if budget is None else []
+    expected = [("acp", False), ("read", False), ("target", False)] if budget is None else []
     assert calls == [*expected, ("revoke", True)]
+
+
+@pytest.mark.asyncio
+async def test_acp_sweep_leaves_viewed_and_non_acp_receipts_alone():
+    from gateway.session_acp_lifecycle import end_idle_acp_sessions
+
+    ended = []
+    bindings = SimpleNamespace(
+        local_session_ids=lambda *, open_source: ["viewed", "other", "idle"],
+        receipt=lambda sid: SimpleNamespace(
+            policy={"source": "cli" if sid == "other" else "acp"}, entry={"session_id": sid + "-target"},
+        ),
+        end_idle=lambda **kw: ended.append((kw["session_id"], kw["target_id"])) or 1,
+    )
+    authority = SimpleNamespace(
+        runner=SimpleNamespace(), epoch=1, persistence=SimpleNamespace(bindings=bindings),
+        sessions={"viewed": SimpleNamespace(subscribers={"viewer"})},
+    )
+    assert await end_idle_acp_sessions(authority) == 1
+    assert ended == [("idle", "idle-target")]
