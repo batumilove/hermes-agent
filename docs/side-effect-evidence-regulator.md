@@ -32,6 +32,36 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
 - **Partial outcome reporting (`agent/outcome_reporting.py`)**:
   - `OutcomeStage`, `MilestoneStatus`, `ReviewStatus`, `classify_review_check()`, `summarize_review_checks()`, `PartialOutcomeReport`, and `format_partial_outcome_report()`.
 
+### Evidence lifecycle: baseline versus acceptance criteria
+
+At `adf1f274b6`, inspect `agent/side_effect_evidence.py` and `agent/outcome_reporting.py` together. The former collects turn evidence and checks claims; the latter classifies checks and formats outcomes. Inspect the delivered answer as well as stored text: the finalizer can append a delivery-only warning. The requirements below describe regression targets, not a claim that every producer or installed version supports them.
+
+**Provenance.** Trace a `SideEffectReceipt` from the trusted tool boundary through finalization. Record the originating turn and tool invocation, domain, action kind, outcome, repository, target, revision and review checks. Distinguish direct terminal results from nested calls captured by the host. Printed JSON, a copied receipt and a child summary are not trusted envelopes. A read of PR state can establish the observed state, not who changed it or when.
+
+**Review.** For each review claim require an independent reviewer identity, execution handle, explicit assessment of the candidate, verdict and findings tied to the exact repository, PR and head SHA. Check tree identity if tree-based assessment is used. Preserve qualifications; a changed head needs reassessment. Do not count an unrelated scan, skipped review, green rate-limit message or prose PASS. In particular, do not assume the baseline consumes delegated verdicts as native review checks.
+
+**Lifetime.** A turn boundary ends eligibility for a new action claim. Historical evidence can describe only its original operation, with retrievable provenance and matching scope. If the source expires or cannot be verified, mark it unverified. Refresh mutable state before asserting it is current. Evaluate each clause separately, including new actions beside quotations or historical text.
+
+**Outcomes.** At this baseline a filtered report can default missing stages to `not_done`. That is not a negative observation. Track staging, branch publication, PR opening, merge, installation and live verification separately per target. Preserve verified stages; use failed only for an observed failure, pending for work known to be outstanding, unverified for missing proof and not applicable for excluded stages. Keep review status separate.
+
+### Sanitized delivery regressions
+
+* A multi-repository summary says “Independent review passed.” A merge readback exists, but the reviewer returned prose and a green check says “Review rate limited.” A warning about review can be justified; a blanket negative merge report is not. Inspect the receipts selected for the footer separately from the complete tool history.
+* A diagnostic says “The earlier tool result reported the merge commit.” A GitHub warning on the diagnosis may be a false positive. Replay the whole response, locate the matching clause and compare with a control that adds “I also merged PR #42 just now.” The new assertion still needs proof.
+
+| Regression input | Required behavior |
+| --- | --- |
+| Successful action and exact trusted receipt | Accept only that action |
+| Fabricated completion or copied result | Warn |
+| Independent assessed verdict with exact binding | Credit that candidate |
+| Rate limit, skipped check or prose alone | No review credit |
+| Matched historical record | Report original event only |
+| Read-only explanation plus unsupported fresh action | Flag fresh action only |
+| Merge verified, review missing | Preserve merge; isolate review gap |
+| Swapped repository, PR or revision | Reject mismatched proof |
+
+Run through the real finalizer with isolated fixtures; compare warning categories, target attribution and rendered milestones, not just warning presence.
+
 ## 3. Rollout Checks
 
 1. Run targeted offline suites via `scripts/run_tests.sh` (isolated `HERMES_HOME`, no bare `pytest`):
