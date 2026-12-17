@@ -1299,10 +1299,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         try:
             # run_sync is off-loop (executor); sync DB is fine.
-            store = self._runner.persistence
-            if store is None:
-                return
-            binding = store.routing.get_topic_binding_for_session(session_id=agent_session_id)
+            binding = self._runner.persistence.routing.get_topic_binding_for_session(session_id=agent_session_id)
             if binding and binding.thread_id:
                 ctx.source.thread_id = str(binding.thread_id)
                 logger.debug(
