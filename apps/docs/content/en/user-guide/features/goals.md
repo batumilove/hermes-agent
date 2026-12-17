@@ -316,7 +316,7 @@ The most common stuck-loop shape is an agent that keeps asserting the goal is do
 - **Add the missing criterion.** If partway through you realize the goal was under-specified, `/goal add <criterion>` folds it into the judge prompt without a restart.
 - **Stop and edit.** `/goal pause` (or `/stop`) ends the current turn; `/goal clear` or a new `/goal <text>` resets. `/goal resume` resets the counter — reach for it only after you have changed the goal, added a gate, or fixed the environment, since an unchanged stuck loop will resume stuck.
 
-There is **no automatic empty-response/unsupported-completion breaker in this build.** The loop re-judges every turn until the budget, a gate, a judge pause, or you stop it. Counting and auto-pausing on a run of empty or non-progressing turns is under separate development and is not implemented here; do not rely on it. Until then, the turn budget plus the pause/resume/clear controls are the guardrails.
+There is **no automatic empty-response/unsupported-completion breaker in this build.** The loop re-judges every turn until the budget, a gate, a judge pause, or you stop it. The turn budget plus the pause/resume/clear controls are the guardrails.
 
 ## Regression acceptance matrix (developer guidance)
 

@@ -175,7 +175,7 @@ The post-turn judge (`judge_goal` in `hermes_cli/goals/manager.py`) is prompt-bo
 - `_parse_judge_response` is fail-open: empty or non-JSON output becomes `continue` with `parse_failed=True`; an unrecognized `verdict` also becomes `continue`; a `wait` with no target is downgraded to `continue`. Transport/client errors (`transport_failed=True`) also fail open to `continue`.
 - Evidence honesty is enforced in `JUDGE_SYSTEM_PROMPT` prose, not verified independently: the judge is told never to return `DONE` for partial progress, unshown checks, or transport failures, and to require concrete evidence — but it trusts the response text.
 - Failure counters are separate: `consecutive_parse_failures` (cap `DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES` = 3) and `consecutive_transport_failures` (cap `DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES` = 5) auto-pause with a config hint. The turn budget (`goals.max_turns`) is the hard backstop. `_JUDGE_RESPONSE_SNIPPET_CHARS`, `DEFAULT_JUDGE_MAX_TOKENS` (4096) and the caps are the current tuning surface.
-- There is **no empty-response / unsupported-completion breaker in the current engine.** A run of turns whose final answer is empty, or whose text keeps asserting completion without converging, is re-judged every turn until the budget, a gate, a judge pause, or a user stop. A breaker that counts consecutive empty responses and auto-pauses is under development on a separate branch and is not part of this tree — do not document or rely on it as implemented.
+- There is **no empty-response / unsupported-completion breaker in the current engine.** A run of turns whose final answer is empty, or whose text keeps asserting completion without converging, is re-judged every turn until the budget, a gate, a judge pause, or a user stop. The turn budget (`goals.max_turns`), quality gates, and the pause/resume/clear controls are the backstops.
 
 #### Regression acceptance matrix for goal-loop changes
 
@@ -197,7 +197,7 @@ Any change to the judge, its prompts, or its inputs must keep the loop's observa
 | 12 | `/goal <new text>` mid-run | stale verdict marked `superseded`, never overwrites the replacement. |
 | 13 | `unknown` admission / non-completed terminal / stranded Telegram obligation | auto-pause with an actionable notice; no silent resume. |
 
-Rows 1–5 pin the judge contract; 6–8 the deterministic layers around it; 9–13 durability and priority. Run the touched rows plus 6 and 13 for any "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is a separate check: the shared handler decides state, so assert the same decision reaches each surface's status line. The user-facing walkthrough of these behaviors lives in [Persistent Goals](../../user-guide/features/goals.md).
+Rows 1–5 pin the judge contract; 6–8 the deterministic layers around it; 9–13 durability and priority. Run the touched rows plus 6 and 13 for any "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is a separate check: the shared handler decides state, so assert the same decision reaches each surface's status line. The user-facing walkthrough of these behaviors lives in [Persistent Goals](../user-guide/features/goals.md).
 
 ## Shared authority local slash commands
 
