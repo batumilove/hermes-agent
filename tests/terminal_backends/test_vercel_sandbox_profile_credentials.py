@@ -112,9 +112,11 @@ def test_every_request_of_a_routed_sandbox_uses_its_profiles_credentials(wire, p
         assert {r.method for r in turn if r.path.endswith("/stop")} == {"POST"}  # cleanup reached the SDK
 
 
-def test_a_recreated_sandbox_rereads_the_profiles_credentials(wire, profiles):
+def test_a_recreated_sandbox_rereads_the_profiles_credentials(wire, profiles, request):
     with _scope(profiles("B")):
         env = vercel_sandbox.VercelSandboxEnvironment(persistent_filesystem=False)
+    # Stop before the next test installs its wire, even if a later assertion fails.
+    request.addfinalizer(env.cleanup)
     with _scope(profiles("B-rotated")):
         env._ensure_sandbox_ready()
     assert [(r.token, r.project) for r in _creates(wire.requests)] == [("vtok-B", "prj_B"),
@@ -173,7 +175,7 @@ def test_backend_selection_agrees_with_the_constructor_for_a_routed_profile(wire
     with _scope(profiles("B", dotenv)):
         assert _check_vercel({"vercel_runtime": "", "container_disk": 51200}) is usable
         if usable:
-            vercel_sandbox.VercelSandboxEnvironment(persistent_filesystem=False)
+            vercel_sandbox.VercelSandboxEnvironment(persistent_filesystem=False).cleanup()
         else:
             with pytest.raises(ValueError, match=_REFUSAL):
                 vercel_sandbox.VercelSandboxEnvironment(persistent_filesystem=False)
