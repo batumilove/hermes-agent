@@ -22,6 +22,7 @@ _RECEIPT = ".npm-security-overlay.json"
 _REVIEWED_BUNDLES = {"5.0.9", "5.0.10", "5.0.11", "5.0.12"}
 UNDICI_FLOOR = "6.29.1"
 UNDICI_OVERLAY_URL = f"https://registry.npmjs.org/undici/-/undici-{UNDICI_FLOOR}.tgz"
+TAR_OVERLAY_URL = "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,18 @@ _OVERLAYS = (
 )
 
 
+_TAR = _Overlay("tar", "8.0.2", TAR_OVERLAY_URL, frozenset({"7.5.22"}),
+                ("dist/commonjs/server/index.min.js",))
+_TAR_ADAPTER = Path(__file__).with_name("npm-tar.cjs")
+
+
+def overlay_urls(version: str) -> list[str]:
+    """Return only the repairs needed by the selected npm bundle."""
+    if version == "12.2.2":
+        return [TAR_OVERLAY_URL]
+    return [OVERLAY_URL, UNDICI_OVERLAY_URL]
+
+
 def _metadata(directory: Path, name: str, version: str | None = None) -> dict:
     if directory.is_symlink() or is_junction(directory) or (directory / "package.json").is_symlink():
         raise InstallError("npm", f"{name} package metadata must be a regular file")
@@ -73,7 +86,7 @@ def _validate_payload(directory: Path, overlay: _Overlay) -> None:
 
 def unpack_overlay(archive: Path, staged: Path) -> bool:
     """Dispatch the extra locked archive without invoking npm or lifecycle scripts."""
-    overlay = next((item for item in _OVERLAYS if archive.name == item.filename), None)
+    overlay = next((item for item in (*_OVERLAYS, _TAR) if archive.name == item.filename), None)
     if overlay is None:
         if re.fullmatch(r"npm-\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?\.tgz", archive.name):
             return False
@@ -97,11 +110,51 @@ def apply_overlay(staged: Path, version: str, target: str) -> None:
     _metadata(root, "npm", version)
     for overlay in _OVERLAYS:
         _replace_dependency(staged, root, overlay)
+    if version == "12.2.2":
+        _install_tar(staged, root)
     if (staged / _PAYLOAD).exists():
         retry_held((staged / _PAYLOAD).rmdir)
     (staged / _RECEIPT).write_text(json.dumps({
-        "npm_version": version, "overlays": [overlay.receipt() for overlay in _OVERLAYS],
+        "npm_version": version, "overlays": _receipts(version),
     }, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _receipts(version: str) -> list[dict[str, str]]:
+    overlays = (*_OVERLAYS, _TAR) if version == "12.2.2" else _OVERLAYS
+    return [overlay.receipt() for overlay in overlays]
+
+
+def _verify_tar(root: Path) -> None:
+    dest = root / "node_modules/tar"
+    engine = dest / "engine"
+    adapter = dest / "index.js"
+    if (dest.is_symlink() or is_junction(dest) or adapter.is_symlink()
+            or not adapter.is_file() or adapter.read_bytes() != _TAR_ADAPTER.read_bytes()):
+        raise InstallError("npm", "invalid npm tar adapter")
+    _validate_payload(engine, _TAR)
+    if list(root.glob("node_modules/**/tar/package.json")):
+        raise InstallError("npm", "unexpected additional bundled tar")
+
+
+def _install_tar(staged: Path, root: Path) -> None:
+    # npm 12.2.2 uses the tar 7 stream API. Stage the standalone tar 8
+    # engine with a Node stream adapter before PM records the tree digest.
+    incoming = staged / _PAYLOAD / "tar/package"
+    if not incoming.exists():
+        _verify_tar(root)
+        return
+    dest = root / "node_modules/tar"
+    if _metadata(dest, "tar").get("version") not in _TAR.reviewed:
+        raise InstallError("npm", "unreviewed bundled tar version")
+    _validate_payload(incoming, _TAR)
+    if _metadata(incoming, "tar").get("dependencies"):
+        raise InstallError("npm", "expected a standalone tar engine")
+    retry_held(lambda: remove_tree(dest))
+    dest.mkdir()
+    retry_held(lambda: incoming.rename(dest / "engine"))
+    retry_held(incoming.parent.rmdir)
+    (dest / "index.js").write_bytes(_TAR_ADAPTER.read_bytes())
+    _verify_tar(root)
 
 
 def _replace_dependency(staged: Path, root: Path, overlay: _Overlay) -> None:
@@ -135,10 +188,12 @@ def verify_overlay(entry: Path, target: str) -> str:
         receipt = json.loads((entry / _RECEIPT).read_text(encoding="utf-8-sig"))
         if (not isinstance(receipt, dict) or not isinstance(receipt.get("npm_version"), str)
                 or not receipt["npm_version"]
-                or receipt.get("overlays") != [overlay.receipt() for overlay in _OVERLAYS]):
+                or receipt.get("overlays") != _receipts(receipt["npm_version"])):
             return "npm security overlay receipt is missing or unsupported"
         root = _npm_root(entry, target)
         _metadata(root, "npm", receipt.get("npm_version"))
+        if receipt["npm_version"] == "12.2.2":
+            _verify_tar(root)
         for overlay in _OVERLAYS:
             _validate_payload(root / "node_modules" / overlay.name, overlay)
             if sorted(root.glob(f"node_modules/**/{overlay.name}/package.json")) != [root / "node_modules" / overlay.name / "package.json"]:

@@ -956,6 +956,7 @@ patches:
     workflow permissions, cover every tracked dependency lockfile in OSV, and reject equivalent unapproved
     global npm install syntax in CI and Docker dependency installs. PM pins and verifies a reviewed brace-expansion
     and Undici overlays before publishing npm; Nix consumes the same artifacts and verifier. PM
+    replaces npm 12.2.2’s bundled tar with a pinned standalone tar 8 engine and stream adapter, and
     removes Node's redundant npm bundle and Python's unused pip/bootstrap payload before recording
     store digests, while preserving distlib launcher generation. Image metadata derives its version
     from authenticated release/import provenance rather than the development placeholder.
@@ -972,6 +973,9 @@ patches:
   - .github/workflows/osv-scanner.yml
   - Dockerfile
   - .github/workflows/deploy-compose.yml
+  - agent/redact_secret_sources.py
+  - pm/lock.json
+  - pm/npm-tar.cjs
   - tests/scripts/test_js_tests_workflow.py
   - tests/scripts/test_osv_scanner_workflow.py
   - scripts/ci/osv_scan_inputs.py
