@@ -48,9 +48,9 @@ _PLAIN_WORD_OR_HOST_RE = re.compile(r"[A-Za-z][a-z]*|[a-z0-9-]+(?:\.[a-z0-9-]+)+
 
 # Line-oriented output (``env | sort``, ``grep -v key``, ``sed -n 2,4p`` of a key file) splits a PEM
 # body from its armor and from the rest of the value, so only the exact line is left to recognise.
-# Only a PEM-armored value contributes lines, and only lines of bare base64 material: a line of a
-# service-account JSON (``"type": "service_account",``) or a short trailer would become an unanchored
-# scrub of ordinary text. Body lines are 64 (PEM) or 70 (OpenSSH) chars; the last one can be ~20.
+# Only a PEM-armored value contributes lines, and only lines of bare base64 material: scrubbing JSON
+# metadata or a short trailer in isolation could redact ordinary text.
+# Body lines are 64 (PEM) or 70 (OpenSSH) chars; the last one can be ~20.
 _PEM_ARMOR = "-----BEGIN "
 _SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
