@@ -1180,6 +1180,29 @@ class TestBlockedVerdict:
         assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
         assert stored.pending_continuation is None and stored.last_verdict is None
 
+    def test_first_visible_resume_includes_continuation_and_context(self, hermes_home):
+        """A worker reading the first active row must be able to resume after a crash."""
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("atomic-clear")
+        save = mgr._save
+        observed = []
+
+        def read_after_commit():
+            result = save()
+            observed.append(load_goal(mgr.session_id))
+            return result
+
+        with patch.object(mgr, "_save", side_effect=read_after_commit), patch(
+            "hermes_cli.goals.manager.judge_goal", return_value=("done", "approved", False, None, False)
+        ):
+            decision = mgr.evaluate_after_turn("Approved.")
+
+        first = next(row for row in observed if row.status == "active")
+        assert first.pending_continuation is not None
+        assert first.pending_continuation.prompt == decision["continuation_prompt"]
+        assert first.resume_context == "Approved."
+
     def test_a_cleared_blocker_shows_the_clearing_response_to_one_judge_call(self, hermes_home):
         """The resuming turn tends to be a bare confirmation; its judge sees what the clearing turn produced
         exactly once, so a deliverable written in the reply turn is not judged as missing (#389948 live
