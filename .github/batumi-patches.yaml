@@ -3664,11 +3664,14 @@ patches:
     workspace lock at 7.8.6 and the 5.x consumer at 5.7.3; the docs site and the WhatsApp bridge pin
     7.8.6 through their package.json overrides; the Nix node-gyp closure pins it in
     node-gyp-overrides.json together with the matching direct-dependency rewrite npm requires.
+    The direct workspace pins (root, apps/desktop, tests-js and ui-tui/packages/hermes-ink) declare
+    7.8.6 as well, so the floor survives removal of the override.
     Both fixed releases were older than the 14-day release-age window, so no exemption was added.
     security-lock-floors.test.ts records the per-major floors for the npm lockfiles.
   paths:
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
+  - ui-tui/packages/hermes-ink/package.json
   - nix/pnpm-deps-hash
   - apps/docs/package.json
   - apps/docs/package-lock.json
