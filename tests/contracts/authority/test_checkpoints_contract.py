@@ -244,6 +244,21 @@ def test_metrics_count_plans_steps_and_artifacts(backend, scope_a):
     assert (metrics.plans, metrics.active, metrics.exhausted, metrics.steps) == (1, 1, 0, 2)
     assert (metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts) == (2, 0, 0, 0)
     assert metrics.artifact_bytes == len(b"items") + len(json.dumps(CHILD_RESULT).encode())
+    # A failed attempt on a live plan is counted, and the bound shows: no counter is a constant.
+    other = SessionId("sess-checkpoint-other")  # the first session's FIFO is still fenced by the person's barrier
+    store.sessions.create(NewSession(session_id=other, source="contract"))
+    store.admissions.admit(epoch=next_epoch, principal_id=PRINCIPAL, session_id=other, request_id="req-2", payload={"input": "again"})
+    later = store.admissions.claim(epoch=next_epoch, session_id=other)
+    store.checkpoints.register(epoch=next_epoch, admission_id=later.admission_id, generation=later.generation,
+                               steps=[CheckpointStep("child", "d-9")], expires_at=NOW + 3600, now=NOW)
+    store.coordination.record_delegation_dispatch(
+        delegation_id="d-9", origin_session="agent:main:telegram:dm:1:x", origin_ui_session_id="", parent_session_id=other,
+        dispatched_at=NOW, owner=OwnerStamp(pid=1, started_at=1), task={}, origin_session_id=other)  # still running
+    store.checkpoints.fail(epoch=next_epoch, admission_id=later.admission_id, generation=later.generation, step=0, now=NOW)
+    store.checkpoints.fail(epoch=next_epoch, admission_id=later.admission_id, generation=later.generation, step=0, now=NOW)
+    spent = store.checkpoints.metrics()
+    assert (spent.plans, spent.exhausted, spent.open_steps, spent.attempts) == (2, 1, 1, 2)
+    assert spent.recovered_steps == 2 and spent.active == 2
 
 
 def test_the_epoch_fences_before_any_plan_is_looked_up(backend, scope_a):
