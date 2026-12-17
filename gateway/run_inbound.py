@@ -205,6 +205,9 @@ class GatewayInboundMixin(
             logger.info("Dropping Slack message from configured ignored channel %s", _chat_id)
             return None
 
+        if not is_internal and await self._hm_refuse_inbox_event(event, source):
+            return None
+
         # An admission the authority is executing is already ordered by its durable FIFO; parking it
         # here would settle the row with no turn and replay the input outside it (GW-2).
         from gateway.session_ingress import executing_admission
@@ -243,7 +246,10 @@ class GatewayInboundMixin(
                 # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
                 # answering one mid-cooldown is outbound traffic.
                 pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
-                quarantined = await self._hm_quarantine_unauthorized(event, source)
+                # Recheck after hooks in case authorization or the source changed.
+                if self._quarantine_inbox_enabled(source.platform, source):
+                    await self._hm_store_refused_dm(event, source)
+                    return None
                 behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
                 if behavior == "pair":
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
@@ -252,10 +258,7 @@ class GatewayInboundMixin(
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                     await self._hm_send_unauthorized_decline(source)
                 elif pairable_dm:
-                    if quarantined:
-                        await self._hm_report_quarantined_dm(source, quarantined["tag"])
-                    else:
-                        await self._hm_report_ignored_dm(source)
+                    await self._hm_report_ignored_dm(source)
                 else:
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)
                 return None
