@@ -692,6 +692,8 @@ gateway:
     owner_hint_env: "fügen Sie die ID zu {env_var} in {home}/.env hinzu und starten Sie das Gateway neu"
     owner_hint_generic: "fügen Sie die ID zur Liste erlaubter Benutzer dieser Plattform hinzu und starten Sie das Gateway neu"
     owner_notice: "Eine Nachricht des unbekannten {platform}-Benutzers {who} wurde verworfen. Falls das Sie oder jemand sind, dem Sie vertrauen, {allowlist}; oder setzen Sie `unauthorized_dm_behavior: pair` für {platform} in {home}/config.yaml, damit unbekannte Absender einen Kopplungscode erhalten, den Sie mit `hermes pairing approve {platform} <code>` genehmigen können."
+  quarantine:
+    owner_notice: "Eine Nachricht von einem unbekannten Absender auf {platform} wurde unter Quarantäne gestellt (Tag {tag}). Es wurde nichts ausgeführt und keine Antwort gesendet. Prüfen mit `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} von {total})"
   clarify:

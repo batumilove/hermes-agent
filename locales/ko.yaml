@@ -692,6 +692,8 @@ gateway:
     owner_hint_env: "{home}/.env의 {env_var}에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_hint_generic: "이 플랫폼의 허용 사용자 목록에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_notice: "인식되지 않은 {platform} 사용자 {who}의 메시지를 버렸어요. 본인이거나 신뢰하는 사람이라면 {allowlist}. 또는 {home}/config.yaml에서 {platform}에 `unauthorized_dm_behavior: pair`를 설정하면 알 수 없는 발신자가 페어링 코드를 받고, `hermes pairing approve {platform} <code>`로 승인할 수 있어요."
+  quarantine:
+    owner_notice: "{platform}에서 알 수 없는 발신자가 보낸 메시지를 격리했습니다(태그 {tag}). 아무것도 실행하지 않았고 답장도 보내지 않았습니다. `hermes quarantine list` 명령으로 확인하세요."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:
