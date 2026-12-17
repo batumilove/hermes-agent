@@ -118,7 +118,7 @@ class GatewayInboundQuarantineMixin:
 
     async def _hm_refuse_inbox_event(self, event: MessageEvent, source: SessionSource) -> bool:
         """Keep refused content out of startup replay and pre-dispatch plugins."""
-        if (event.metadata or {}).get("inbox_refused") is True:
+        if (getattr(event, "metadata", None) or {}).get("inbox_refused") is True:
             await self._hm_store_refused_dm(event, source)
             return True
         if not source.platform or not self._quarantine_inbox_enabled(source.platform, source):
@@ -148,7 +148,7 @@ class GatewayInboundQuarantineMixin:
                 sender_name=neutralize_untrusted_inline_text(source.user_name or "", max_chars=_MAX_SENDER_NAME_CHARS),
                 chat_type=str(source.chat_type or "dm"), message_type=event.message_type.value,
                 text=event.text or "", media=list(zip(event.media_urls, types, names)),
-                message_id=event.message_id, refused_media=bool((event.metadata or {}).get("inbox_media_refused")))
+                message_id=event.message_id, refused_media=bool((getattr(event, "metadata", None) or {}).get("inbox_media_refused")))
         except Exception:  # health: allow BLE001 -- fail closed without logging exception text containing private paths or sender data
             logger.warning("Quarantine inbox could not store a refused %s message from sender %s", platform, tag)
             return
