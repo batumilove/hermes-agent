@@ -3747,6 +3747,7 @@ patches:
     stay the ledger's. The in-memory reference implements the same contract so the suites cover both backends.
   paths:
   - agent/continuity_attempts.py
+  - agent/continuity_effects.py
   - agent/continuity_reads.py
   - agent/subagents/background.py
   - agent/tool_executor.py
@@ -3776,12 +3777,13 @@ patches:
   - tests/persistence_sqlite/authority/test_checkpoints_authority.py
   - tests/persistence_sqlite/authority/test_checkpoints_resume.py
   - tests/persistence_sqlite/authority/test_continuity_attempts.py
+  - tests/persistence_sqlite/authority/test_continuity_effects.py
   - tests/persistence_sqlite/authority/test_continuity_reads.py
   - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - tests/tools/mcp/test_mcp_trust_and_capabilities.py
   - contributors/emails/t3-code@hermes.local
   tests:
-  - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
+  - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_effects.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
   - scripts/run_tests.sh tests/tools/mcp/test_mcp_trust_and_capabilities.py
   - scripts/run_tests.sh tests/gateway/test_session_continuity_boot.py tests/gateway/test_session_continuity_context.py tests/gateway/test_session_worker_continuity.py

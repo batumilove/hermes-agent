@@ -4,6 +4,7 @@ No admission's status moves here: a lost person's turn stays ``unknown`` until t
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -11,7 +12,8 @@ from collections import Counter
 from typing import Any, Callable, Mapping
 
 from persistence.authority.checkpoints import (
-    CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, Artifact, CheckpointRecord, CheckpointStep)
+    CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES, Artifact, CheckpointRecord,
+    CheckpointStep)
 from persistence.core.errors import AuthorityRefusal
 
 __all__ = [
@@ -20,6 +22,7 @@ __all__ = [
     "child_dispatched",
     "clear_dispatch_hook",
     "continuity_at_boot",
+    "file_readbacks",
     "log_continuity_metrics",
     "recovered_artifacts",
     "resume_admission_plan",
@@ -146,6 +149,48 @@ def resume_recovered_plans(store, epoch: int, now: float | None = None,
     return dict(counts)
 
 
+def file_readbacks(record, plan: CheckpointRecord, *, root: str | None = None) -> dict[int, bytes] | None:
+    """The authoritative readback for the plan's ``write_file`` effects: the bytes each named on-disk target holds now,
+    as the file tools' own writer would have left the declared content (line endings and a byte-order mark aside),
+    keyed by step index; ``None`` when the plan declares none. A target that is missing, unreadable, oversized or not
+    absolute on this host (a container's, a user's device) is simply not presented, so its step holds. The reader
+    vouches for nothing: it presents the disk, and the resume reconciles only a digest that equals the declared one."""
+    import os
+
+    from agent.continuity_effects import EFFECT_PREFIX
+
+    readbacks: dict[int, bytes] = {}
+    for index, step in enumerate(plan.steps):
+        if step.kind != "effect" or not step.name.startswith(EFFECT_PREFIX):
+            continue
+        target = step.name[len(EFFECT_PREFIX):]
+        if not os.path.isabs(target):
+            continue
+        try:
+            if os.path.getsize(target) > CHECKPOINT_VALUE_MAX_BYTES:
+                continue
+            with open(target, "rb") as handle:
+                raw = handle.read()
+        except OSError:
+            continue
+        readbacks[index] = _as_declared(raw, step.digest)
+    return readbacks or None
+
+
+def _as_declared(raw: bytes, digest: str | None) -> bytes:
+    """The file's bytes as the declared content: the raw bytes when their SHA-256 is the declared digest, else the
+    writer's normalisations of them in turn (a byte-order mark dropped, CRLF as LF, both) when one of those matches —
+    so a write the writer re-encoded reconciles as the content the caller meant to leave. None matching: the raw bytes,
+    and the resume counts the mismatch as an attempt."""
+    if digest is None:
+        return raw
+    candidates = [raw, raw.lstrip(b"\xef\xbb\xbf"), raw.replace(b"\r\n", b"\n"), raw.lstrip(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")]
+    for candidate in candidates:
+        if hashlib.sha256(candidate).hexdigest() == digest:
+            return candidate
+    return raw
+
+
 def _unattended_flags(records) -> dict[str, bool]:
     """Which of the ``unknown`` records no person submitted (``gateway.session_unattended_unknown.is_unattended``);
     a record that cannot be read as an admission row counts as a person's."""
@@ -196,14 +241,14 @@ def log_continuity_metrics(persistence) -> None:
                 metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts, metrics.artifact_bytes)
 
 
-async def continuity_at_boot(step, *args) -> None:
+async def continuity_at_boot(step, *args, **kwargs) -> None:
     """One continuity step at boot (the resume pass, the retention prune, the metrics log): off the loop, and a
     refusal or failure of the store is logged and never holds up boot — the checkpoint authority is beside the
     ledger, never in front of it."""
     import asyncio
 
     try:
-        await asyncio.to_thread(step, *args)
+        await asyncio.to_thread(step, *args, **kwargs)
     except Exception:  # health: allow BLE001 -- boot goes on; the next boot retries
         logger.warning("Continuity step %s failed at boot", getattr(step, "__name__", "prune"), exc_info=True)
 
