@@ -3691,14 +3691,19 @@ patches:
   rationale: Keep a quarantined copy of a message the allowlist refused, behind a per-platform
     config key that defaults off, so Hermes' own WhatsApp number can receive mail from anyone
     without giving the sender authority over the assistant. The copy is written at the gateway's
-    existing refusal point (gateway/run_inbound.py's deny branch) before the existing drop; it never
+    early admission gate before pre-dispatch hooks; it never
     enters a session, a model turn or a tool, and the owner reads it only with `hermes quarantine`.
     Sender JIDs stay in a 0700/0600 SQLite store under the authorizing profile's home; the log
     line and the once-per-sender home-channel notice carry an opaque tag instead of the JID and
     display name. Media is copied under a per-file cap and a global byte budget or recorded with
     the reason it was not; retention, a row cap and a per-sender stored limit bound the store.
-    Allowlist, `*`, dm_policy and unauthorized_dm_behavior semantics are unchanged.
+    Authorization and intake policies are unchanged. Inbox mode suppresses sender replies,
+    defers WhatsApp media and quote caching until authorization, and discards refused groups.
   paths:
+  - plugins/platforms/whatsapp/adapter.py
+  - scripts/whatsapp-bridge/bridge.js
+  - scripts/whatsapp-bridge/bridge_helpers.js
+  - scripts/whatsapp-bridge/quarantine.test.mjs
   - gateway/quarantine_inbox.py
   - gateway/run_inbound.py
   - gateway/run_inbound_unauthorized.py
@@ -3712,6 +3717,7 @@ patches:
   - tests/hermes_cli/quarantine/__init__.py
   - tests/hermes_cli/quarantine/test_quarantine_cli.py
   tests:
+  - node --test scripts/whatsapp-bridge/quarantine.test.mjs
   - scripts/run_tests.sh tests/gateway/quarantine_inbox/test_quarantine_inbox.py tests/hermes_cli/quarantine/test_quarantine_cli.py
   retirement: Remove when upstream ships an equivalent quarantined store for refused senders with
     the same no-model-turn guarantee, PII redaction and bounded media retention.
