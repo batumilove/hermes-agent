@@ -632,11 +632,12 @@ def load_goal(session_id: str) -> Optional[GoalState]:
         return None
     db = _get_session_db()
     if db is None:
+        logger.info("goal %s: load failed: no session store (home lookup returned none)", session_id)
         return None
     try:
         raw = db.state_meta.get(_meta_key(session_id))
     except Exception as exc:
-        logger.debug("GoalManager: get_meta failed: %s", exc)
+        logger.info("goal %s: load failed: get_meta: %s", session_id, exc)
         return None
     if not raw:
         return None
@@ -1676,6 +1677,9 @@ class GoalManager:
         if current is not None and (current.created_at, current.goal, current.status, current.paused_reason) == snapshot:
             return False
         self._state, self.superseded = current, True
+        logger.info("goal %s: verdict dropped — the stored goal differs from the one judged: judged=%r stored=%r",
+                    self.session_id, snapshot,
+                    None if current is None else (current.created_at, current.goal, current.status, current.paused_reason))
         return True
 
     def check_blocker(self, last_response: str = "", *, count_miss: bool = True) -> dict[str, Any]:
@@ -1714,6 +1718,7 @@ class GoalManager:
                              "⏸ Still waiting on you — the check could not run (the judge did not answer); "
                              "reply again or /goal resume.")
         with self.unless_replaced():
+            logger.info("goal %s: applying blocker verdict %s", self.session_id, verdict)
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify,
                                                count_miss=count_miss, cleared_response=last_response)
 
