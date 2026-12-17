@@ -246,3 +246,38 @@ def test_already_fixed_bundle_publishes_without_overlay_archives(stage_setup):
     before = tree_digest(entry)
     apply_overlay(entry, _NPM_VERSION, "linux-x64")
     assert tree_digest(entry) == before
+
+
+@pytest.mark.parametrize("target", ["linux-x64", "win32-x64"])
+def test_npm_tar_overlay_replaces_bundled_engine_and_verifies_adapter(tmp_path, target):
+    from pm.npm_security_overlay import apply_overlay, unpack_overlay, verify_overlay
+
+    staged = tmp_path / "staged"
+    parent = staged if target.startswith("win32") else staged / "lib"
+    root = parent / "node_modules/npm"
+    root.mkdir(parents=True)
+    (root / "package.json").write_text(json.dumps({"name": "npm", "version": "12.2.2"}))
+    for name, files in (("brace-expansion", _overlay_files()), ("undici", _undici_overlay_files())):
+        for relative, value in files.items():
+            path = root / "node_modules" / name / relative.removeprefix("package/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value) if isinstance(value, dict) else value)
+    dest = root / "node_modules/tar"
+    dest.mkdir()
+    (dest / "package.json").write_text(json.dumps({"name": "tar", "version": "7.5.22"}))
+    (dest / "old.js").write_text("old")
+    archive = tmp_path / "tar-8.0.2.tgz"
+    archive.write_bytes(_tar({
+        "package/package.json": {"name": "tar", "version": "8.0.2"},
+        "package/dist/commonjs/server/index.min.js": "module.exports = {};",
+    }))
+    assert unpack_overlay(archive, staged)
+    apply_overlay(staged, "12.2.2", target)
+    assert not (dest / "old.js").exists()
+    assert json.loads((dest / "engine/package.json").read_text())["version"] == "8.0.2"
+    assert verify_overlay(staged, target) == ""
+    before = tree_digest(staged)
+    apply_overlay(staged, "12.2.2", target)
+    assert tree_digest(staged) == before
+    (dest / "index.js").write_text("modified")
+    assert verify_overlay(staged, target)

@@ -49,6 +49,7 @@ import {
   buildLocationPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
+  createDeferredMedia,
   createQuotedMediaCache,
   deliveryStatusEvent,
   extractBridgeEvent,
@@ -295,6 +296,8 @@ const logger = pino({ level: 'warn' });
 // Message queue for polling
 const messageQueue = [];
 const MAX_QUEUE_SIZE = 100;
+const deferredMedia = process.env.WHATSAPP_DEFER_INBOUND_MEDIA === 'true'
+  ? createDeferredMedia(MAX_QUEUE_SIZE * 2) : null;
 
 // Track recently sent message IDs.  Two purposes:
 //   1. Prevent echo-back loops with media in self-chat mode.
@@ -878,6 +881,11 @@ async function startSocket() {
         senderNumber,
         botIds,
         isGroup,
+        deferredMedia,
+        rememberApproved: (payload) => {
+          messageStore.remember(msg);
+          quotedMediaCache.remember(chatId, msg.key.id, payload);
+        },
         downloadMedia: async (mediaMsg) => downloadMediaMessage(mediaMsg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }),
         cacheDirs: {
           image: IMAGE_CACHE_DIR,
@@ -903,7 +911,7 @@ async function startSocket() {
 
       // Skip empty messages (but not a bare quote-reply whose own text/media
       // is empty when the quoted message resolved to cached media).
-      if (!event.body && !event.hasMedia && !event.quotedMediaUrls.length) {
+      if (!event.body && !event.hasMedia && !event.quotedMediaUrls.length && !(deferredMedia && event.quotedMessageId)) {
         emitDebugEvent({
           stage: 'ignored',
           reason: 'empty',
@@ -913,16 +921,12 @@ async function startSocket() {
         continue;
       }
 
-      messageStore.remember(msg);
-      // Remember this message's already-downloaded media/text so a later
-      // reply to it (even uncaptioned media) can resolve the original
-      // content instead of seeing only a stripped-down quoted-message stub.
-      quotedMediaCache.remember(chatId, msg.key.id, {
-        body: event.body,
-        hasMedia: event.hasMedia,
-        mediaType: event.mediaType,
-        mediaUrls: event.mediaUrls,
-      });
+      if (!deferredMedia) {
+        messageStore.remember(msg);
+        quotedMediaCache.remember(chatId, msg.key.id, {
+          body: event.body, hasMedia: event.hasMedia, mediaType: event.mediaType, mediaUrls: event.mediaUrls,
+        });
+      }
       messageQueue.push(event);
       emitDebugEvent({
         stage: 'queued',
@@ -992,6 +996,17 @@ app.get('/auth-proof', (req, res) => {
 // after the gate so an unauthenticated caller cannot drive the body parser.
 app.use(createBridgeAuthMiddleware(BRIDGE_TOKEN));
 app.use(express.json());
+
+// Only an opaque one-shot reference is accepted, never a URL or filesystem path.
+app.post('/inbound-media', async (req, res) => {
+  const load = deferredMedia?.take(req.body?.id);
+  if (!load) return res.sendStatus(404);
+  try {
+    res.json(await load());
+  } catch {
+    res.sendStatus(502);
+  }
+});
 
 // Poll for new messages (long-poll style)
 app.get('/messages', (req, res) => {
