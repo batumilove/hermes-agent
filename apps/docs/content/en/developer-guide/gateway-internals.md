@@ -167,6 +167,38 @@ A stored `pending_continuation` is therefore not the same thing as an admitted t
 
 A goal stall test should hold and release delivery with events rather than fixed sleeps, and assert which turn ran and how many times. Include a replaced goal, human text arriving during the retry backoff, and an interruption between the judge writing state and the dispatch. Restart recovery that replays the same deterministic `request_id` is what prevents a double execution, so a test that resumes by issuing a new request proves nothing.
 
+#### Judge inputs and evidence limits
+
+The post-turn judge (`judge_goal` in `hermes_cli/goals/manager.py`) is prompt-bounded, and its verdict is a decision, not proof of execution:
+
+- Inputs are the goal (truncated to 2000 chars), the last final response (truncated to `_JUDGE_RESPONSE_SNIPPET_CHARS` = 4000 chars), a rendered background-process block for this session's own running `terminal(background=true)` sessions (`_render_background_block`), a live-delegation count, and the wall clock. The contract or subgoal block is added when set (`JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE` / `..._WITH_SUBGOALS_TEMPLATE`). The full transcript, tool outputs the agent did not surface, and on-disk state are not inputs.
+- `_parse_judge_response` is fail-open: empty or non-JSON output becomes `continue` with `parse_failed=True`; an unrecognized `verdict` also becomes `continue`; a `wait` with no target is downgraded to `continue`. Transport/client errors (`transport_failed=True`) also fail open to `continue`.
+- Evidence honesty is enforced in `JUDGE_SYSTEM_PROMPT` prose, not verified independently: the judge is told never to return `DONE` for partial progress, unshown checks, or transport failures, and to require concrete evidence — but it trusts the response text.
+- Failure counters are separate: `consecutive_parse_failures` (cap `DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES` = 3) and `consecutive_transport_failures` (cap `DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES` = 5) auto-pause with a config hint. The turn budget (`goals.max_turns`) is the hard backstop. `_JUDGE_RESPONSE_SNIPPET_CHARS`, `DEFAULT_JUDGE_MAX_TOKENS` (4096) and the caps are the current tuning surface.
+- There is **no empty-response / unsupported-completion breaker in the current engine.** A run of turns whose final answer is empty, or whose text keeps asserting completion without converging, is re-judged every turn until the budget, a gate, a judge pause, or a user stop. A breaker that counts consecutive empty responses and auto-pauses is under development on a separate branch and is not part of this tree — do not document or rely on it as implemented.
+
+#### Regression acceptance matrix for goal-loop changes
+
+Any change to the judge, its prompts, or its inputs must keep the loop's observable contract. Assert the decision dict (`status`, `should_continue`, `verdict`, and the presence/value of `continuation_prompt`), not internal call shapes; drive delivery with events, not fixed sleeps.
+
+| # | Scenario | Expect |
+|---|---|---|
+| 1 | Judge `done` | `status=done`, no continuation, no `pending_continuation`. |
+| 2 | Judge `continue`, budget left | one continuation, `turns_used+1`, deterministic `goal-cont:` identity. |
+| 3 | Budget exhausted on `continue` | `status=paused` (budget reason), no continuation. |
+| 4 | Judge `blocked` | `status=paused` (`judged unachievable`); a reply does not restart it. |
+| 5 | Judge `needs_user` | `status=paused` (`waiting on you`); bounded idle checks then hold. |
+| 6 | Judge error / garbage | fail open to `continue`; parse vs transport counters independent; pause only at their caps. |
+| 7 | Failing gate | judge not called; gate tail is the continuation prompt; bounded retries then pause. |
+| 8 | Frozen path edited | gate fails without running; restore re-enables; retry counted. |
+| 9 | `wait` / `/goal wait` | parks with no turn burned; releases on trigger or 30-min cap; pause/resume/clear drop it. |
+| 10 | Real user message during backoff | user turn wins; continuation yields; judge runs on the user turn. |
+| 11 | Interrupt between state write and dispatch | restart replays the same `request_id`; turn runs exactly once. |
+| 12 | `/goal <new text>` mid-run | stale verdict marked `superseded`, never overwrites the replacement. |
+| 13 | `unknown` admission / non-completed terminal / stranded Telegram obligation | auto-pause with an actionable notice; no silent resume. |
+
+Rows 1–5 pin the judge contract; 6–8 the deterministic layers around it; 9–13 durability and priority. Run the touched rows plus 6 and 13 for any "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is a separate check: the shared handler decides state, so assert the same decision reaches each surface's status line. The user-facing walkthrough of these behaviors lives in [Persistent Goals](../../user-guide/features/goals.md).
+
 ## Shared authority local slash commands
 
 Authenticated local sessions accept `slash.exec({session_id, command})` and
