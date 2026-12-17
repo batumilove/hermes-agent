@@ -220,6 +220,14 @@ class CheckpointRepository(Protocol):
         """
         ...
 
+    def declare_effect(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep,
+                       now: float | None = None) -> CheckpointRecord:
+        """Declare an ``effect`` step, with the digest of the state it means to leave, on the live claim's plan before it runs.
+
+        The one way an effect joins a plan after registration (``extend`` refuses effects; the digest is committed from the caller's intent, never from the effect's own report). The ``extend`` fence and rules otherwise: active, unexpired, unexhausted, no repeated ``(kind, name)``, within :data:`CHECKPOINT_PLAN_MAX_STEPS`, the provenance recomputed; a step that is not an ``effect`` or carries no digest is ``invalid_params`` (field ``kind``/``digest``); the exact retry (the plan already holding it with that digest) replays without a write, another digest for the same name is ``admission_conflict`` (field ``digest``).
+        """
+        ...
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         """Count the live owner's failed attempt at the next open ``step`` (every earlier ``child`` or ``effect`` step recorded or recovered, ``admission_conflict`` field ``step``; a step already recorded or recovered likewise): one more on its row, the plan ``exhausted`` once the count reaches its bound; past the bound, or on an inactive or expired plan (``admission_conflict``, field ``plan``), nothing is written. Past the bound the record answers as it is."""
         ...

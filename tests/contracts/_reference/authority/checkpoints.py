@@ -330,6 +330,42 @@ class InMemoryCheckpointRepository:
                         "updated_at": clock}
         return _step_record(plan, index, table[index])
 
+    def declare_effect(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep,
+                       now: float | None = None) -> CheckpointRecord:
+        if not isinstance(step, CheckpointStep) or step.kind != "effect":
+            raise AuthorityRefusal("invalid_params", field="kind")
+        if not step.digest:
+            raise AuthorityRefusal("invalid_params", field="digest")
+        validate_steps([step])
+        _admission_id(admission_id)
+        clock = _clock(now)
+        authority = self._state().snapshot
+        row = self._live_claim(authority, epoch, admission_id, generation)
+        plan = self._plan(admission_id, row["owner_epoch"], generation)
+        if plan is None:
+            raise AuthorityRefusal("not_found", field="plan")
+        if not plan["active"]:
+            raise _conflict("plan", "inactive")
+        if plan["exhausted"]:
+            raise _conflict("plan", "exhausted")
+        if plan["expires_at"] <= clock:
+            raise _conflict("plan", "expired")
+        planned = decode_steps(json.dumps(plan["steps"]))
+        if planned is None:
+            raise _conflict("plan", "provenance")
+        for existing in planned:
+            if (existing.kind, existing.name) == (step.kind, step.name):
+                if existing.digest != step.digest:
+                    raise _conflict("digest")
+                return _record(plan)
+        if len(planned) >= CHECKPOINT_PLAN_MAX_STEPS:
+            raise AuthorityRefusal("invalid_params", field="steps")
+        plan["steps"] = plan["steps"] + [[step.kind, step.name, step.digest]]
+        plan["provenance"] = plan_provenance(admission_id=admission_id, owner_epoch=plan["owner_epoch"], generation=generation,
+                                             scope=plan["scope"], steps=planned + (step,), max_attempts=plan["max_attempts"],
+                                             expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
+        return _record(plan)
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         _admission_id(admission_id)
         if type(step) is not int or step < 0:
