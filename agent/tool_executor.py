@@ -1077,6 +1077,9 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
             _safe_callback(agent.tool_progress_callback, "Tool progress", "tool.started", function_name, preview, display_args)
     _safe_callback(agent.tool_start_callback, "Tool start", tool_call_id, function_name, display_args)
 
+    if function_name == "write_file":
+        from agent.continuity_effects import effect_declared  # health: allow PLC0415 -- best-effort, before the write runs
+        effect_declared(agent, function_name, function_args, effective_task_id)  # declared from the content it means to leave
     if not agent._checkpoint_mgr.enabled or function_args.get("device") == "user":
         return  # (a device="user" edit lands on the user's computer: no snapshot of this machine's tree)
     with contextlib.suppress(Exception):

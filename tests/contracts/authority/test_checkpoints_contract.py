@@ -319,3 +319,56 @@ def test_a_read_joins_and_records_behind_an_open_child_in_one_write(backend, sco
     assert _resume(store, claimed, next_epoch) == ResumeOutcome("ready", None, None)
     assert [(a.kind, a.value) for a in store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation)] == [
         ("child", json.dumps(CHILD_RESULT).encode()), ("read", b"contents")]
+
+
+def test_an_effect_is_declared_before_it_runs_with_the_digest_of_the_state_it_means_to_leave(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("child", "d-1")], expires_at=NOW + 3600, now=NOW)
+    _complete_child(store, "d-1")
+    # Declared from the caller's intent (the content it is about to write), never from the effect's own report.
+    write = CheckpointStep("effect", "write_file:/repo/notes.md", hashlib.sha256(b"# notes\n").hexdigest())
+    plan = store.checkpoints.declare_effect(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                            step=write, now=NOW)
+    assert [s.name for s in plan.steps] == ["d-1", write.name]
+    # The exact retry replays; the same name with another digest conflicts; a read or a digestless step is invalid.
+    with counted(store) as counts:
+        assert store.checkpoints.declare_effect(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                                step=write, now=NOW) == plan
+    assert counts["write"] == 0
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.declare_effect(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                         step=CheckpointStep("effect", write.name, "0" * 64), now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "digest")
+    for bad, field in ((CheckpointStep("read", "r", "0" * 64), "kind"), (CheckpointStep("effect", "e", None), "digest")):
+        with pytest.raises(AuthorityRefusal) as exc:
+            store.checkpoints.declare_effect(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                             step=bad, now=NOW)
+        assert (exc.value.reason, exc.value.field) == ("invalid_params", field)
+    # Lost with the owner: the effect waits for an authoritative readback and is reconciled only by a match.
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("progress", 0, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("hold", 1, "awaiting_readback")
+    assert _resume(store, claimed, next_epoch, readbacks={1: b"edited since"}) == ResumeOutcome("hold", 1, "failed")
+    assert _resume(store, claimed, next_epoch, readbacks={1: b"# notes\n"}) == ResumeOutcome("progress", 1, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("ready", None, None)
+    assert [(a.kind, a.value) for a in store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation)] == [
+        ("child", json.dumps(CHILD_RESULT).encode()), ("effect", b"# notes\n")]
+
+
+def counted(store):
+    """The SQLite backend's write counter for the handle's store; the reference has no transactions to count."""
+    from contextlib import nullcontext
+
+    try:
+        from tests.persistence_sqlite.authority._support import counted_transactions
+    except ImportError:
+        return nullcontext({"write": 0})
+    try:
+        return counted_transactions(store.holder())
+    except AttributeError:
+        return nullcontext({"write": 0})
