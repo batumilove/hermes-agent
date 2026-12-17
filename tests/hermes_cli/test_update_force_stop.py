@@ -65,6 +65,19 @@ def test_force_stop_names_what_it_interrupted(monkeypatch, tmp_path, capsys, no_
             proc.kill()
 
 
+@pytest.mark.parametrize(("kind", "expected"), [("systemd", 90), ("launchd", 12), (None, 12)])
+def test_force_stop_allows_systemd_time_for_sigterm_teardown(monkeypatch, tmp_path, no_record, kind, expected):
+    waits = []
+    entry = {"pid": 2 ** 22 + 7, "home": str(tmp_path), "kind": kind, "ct": None}
+    monkeypatch.setattr(force_stop, "_live_work", lambda entry: [])
+    monkeypatch.setattr(force_stop, "_ask_force_stop", lambda entry: True)
+    monkeypatch.setattr(posix_pause, "_stop_at_once", lambda entry: None)
+    monkeypatch.setattr(posix_pause, "_wait_gone", lambda pids, timeout, born: waits.append(timeout))
+    monkeypatch.setattr(force_stop, "_kill", lambda entry: pytest.fail("normal teardown was interrupted"))
+    force_stop.force_stop_gateways({}, [entry])
+    assert waits == [expected]
+
+
 def test_force_kills_the_unit_when_its_stop_job_outlives_the_gateway(monkeypatch, tmp_path, no_record):
     """The gateway exits but its unit's stop job hangs on another process: the force deadline
     still kills the unit and waits for the job, instead of reporting failure (and rolling back)."""

@@ -78,6 +78,28 @@ hard-exits right after and the emitter is asynchronous, so the record would
 never leave; the next boot's `previous_exit` carries it. `memory_pressure`
 reads `unknown` when the heartbeat is older than 150 s.
 
+## Verifying a user-visible reply
+
+Report the following observations separately. The last two require
+evidence outside the gateway health export.
+
+| Layer | Evidence to check |
+|---|---|
+| Process | Service state, PID, invocation ID and restart history |
+| Event loop and storage | Fresh heartbeat for that PID, a responsive control socket, database health and recent write delays |
+| Connector | Platform state and an inbound event for the affected profile and topic |
+| Inference | Attempt and retry timings, the provider that answered and a completed response |
+| Delivery | Send or edit acknowledgment and a final reply visible in the originating topic |
+
+Use one turn and a common time zone. Keep session and destination IDs in
+private diagnostics. Never add them to exported metric labels.
+
+For a suspected freeze, compare pressure counters over the same process
+lifetime. Capture stacks before exit where permitted. A periodic check
+can miss a restart between ticks, and an exit code alone cannot identify
+which watchdog fired. Check the service journal even when the diagnostic
+collector reports success.
+
 ## Enabling
 
 The optional [external provider telemetry plugin](https://github.com/batumilove/hermes-provider-telemetry)

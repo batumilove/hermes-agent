@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
+from gateway.run_exit_backstop import record_systemd_stop
 from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 
@@ -185,7 +186,7 @@ def _start_gateway_configure_logging(verbosity: Optional[int]) -> None:
     _best_effort(_sync_skills)
 
     # Centralized logging (agent.log INFO+, errors.log WARNING+, gateway.log gateway-only); idempotent.
-    from hermes_logging import setup_logging, _safe_stderr
+    from hermes_logging import setup_logging, _safe_stderr, _AsyncStderrHandler
     setup_logging(hermes_home=_hermes_home, mode="gateway")
 
     def _security_audit() -> None:
@@ -203,10 +204,12 @@ def _start_gateway_configure_logging(verbosity: Optional[int]) -> None:
     # Optional stderr handler from -v/-q: None (quiet) = none; 0 = WARNING; 1 = INFO; 2+ = DEBUG.
     if verbosity is not None:
         _stderr_level = {0: logging.WARNING, 1: logging.INFO}.get(verbosity, logging.DEBUG)
-        _stderr_handler = logging.StreamHandler(_safe_stderr())
+        _stderr_handler = _AsyncStderrHandler(_safe_stderr())
         _stderr_handler.setLevel(_stderr_level)
         _stderr_handler.setFormatter(_gateway_stderr_formatter())
         root = logging.getLogger()
+        # A supervisor's stderr pipe may stall; never hold its handler lock
+        # on the gateway event loop (or on a conversation worker).
         root.addHandler(_stderr_handler)
         if _stderr_level < root.level:  # so DEBUG records can reach the handler
             root.setLevel(_stderr_level)
@@ -218,6 +221,15 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     planned_stop_seen = [False]
 
     def shutdown_signal_handler(received_signal=None):
+        # First Python-visible signal time. A later signal cannot reset the stop clock.
+        now = time.monotonic()
+        if getattr(runner, "_shutdown_signal_received_monotonic", None) is None:
+            runner._shutdown_signal_received_monotonic = now
+        if received_signal == signal.SIGTERM:
+            if getattr(runner, "_systemd_sigterm_monotonic", None) is None:
+                runner._systemd_sigterm_monotonic = now
+            record_systemd_stop(runner)
+
         # Planned --replace takeover (sibling marked this PID): exit 0 so systemd won't revive us.
         def _takeover() -> bool:
             from gateway.status import consume_takeover_marker_for_self
@@ -602,7 +614,6 @@ def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_p
     from cron.scheduler_thread import SupervisedTickerThread
     cron_thread = SupervisedTickerThread(
         cron_provider.start, args=(cron_stop,), kwargs=cron_start_kwargs, stop_event=cron_stop)
-    runner._cron_thread = cron_thread
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
     return cron_thread

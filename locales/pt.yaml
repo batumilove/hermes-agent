@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ Sessão"
       action_always: "✅ Sempre"
       action_deny: "❌ Negar"
+      topic_failed: "A aprovação não está disponível. Verifique o tópico original e as configurações de resposta. Este cartão não permite autorizar nenhuma ação."
       toast_invalid_data: "Dados de aprovação inválidos."
       toast_already_resolved: "Esta aprovação já foi resolvida."
       resolved_once: "✅ Aprovado uma vez"

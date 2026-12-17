@@ -28,6 +28,7 @@ from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
+    resolve_systemd_timeout_stop_sec,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -100,6 +101,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
+        _restart_drain_timeout: float
         session_store: SessionStore
         def _loop_freeze_hard_deadline_s(self) -> Optional[float]: ...
         async def _persist_active_agents_async(self) -> None: ...
@@ -451,37 +453,36 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         if db_path is None and callable(getattr(
                 getattr(self, "_post_response_controller", None), "_round_robin_db_paths", None)):
             return await self._redeliver_registered_databases(platform, profile, relay_adapter=relay_adapter)
-        claimed = []
         try:
-            try:
-                from gateway.delivery_ledger import ledger_enabled
-                if not await run_sync_in_detached_daemon_thread(ledger_enabled):
-                    return 0
-                claimed = await self._claim_runtime_delivery_rows(
-                    platform, profile, db_path, relay_reconnected=relay_adapter is not None)
-            except Exception:
-                logger.debug(
-                    "runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True,
-                )
+            from gateway.delivery_ledger import ledger_enabled
+            if not await run_sync_in_detached_daemon_thread(ledger_enabled):
                 return 0
-            if not claimed:
-                return 0
-            # Clear before any send so the reconnect path cannot both redeliver AND resume the same turn.
+            claimed = await self._claim_runtime_delivery_rows(
+                platform, profile, db_path, relay_reconnected=relay_adapter is not None)
+        except Exception:
+            logger.debug(
+                "runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True,
+            )
+            return 0
+        if not claimed:
+            return 0
+        try:
+            # Clear before any send so reconnect cannot both redeliver and resume the same turn.
             sendable = await self._clear_resume_pending_for_claimed_obligations(claimed, require_success=True)
             sendable_ids = {row["obligation_id"] for row in sendable}
-            for row in claimed:
+            for row in list(claimed):
                 if row["obligation_id"] not in sendable_ids:
-                    await self._release_runtime_claim_quiet(
+                    # Transfer custody to the shielded release, not two competing DB writes.
+                    claimed.remove(row)
+                    await self._finish_runtime_claim_cleanup(self._release_runtime_claim_quiet(
                         row["obligation_id"], "failed to release runtime delivery claim %s",
-                        error=row.get("last_error") or "send_path_degraded",
-                        **({"db_path": row["db_path"]} if row.get("db_path") is not None else {}),
-                    )
-            return await self._redeliver_claimed_obligations(sendable, relay_adapter=relay_adapter)
+                        error=row.get("last_error") or "send_path_degraded", db_path=row.get("db_path"),
+                    ))
+            # The sender removes each row from this same list before starting I/O.
+            return await self._redeliver_claimed_obligations(claimed, relay_adapter=relay_adapter)
         except asyncio.CancelledError:
             if claimed:
-                rollback = self._retain_background_task(asyncio.create_task(
-                    self._rollback_delivery_claims(claimed)))
-                await asyncio.shield(rollback)
+                await self._finish_runtime_claim_cleanup(self._rollback_delivery_claims(claimed))
             raise
 
     def _resume_pending_candidates(self, platform=None) -> Optional[list]:
@@ -708,7 +709,8 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                     record_crash_left_reply,
                     obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
+                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile,
+                    turn_token=token)
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered
@@ -917,14 +919,32 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     def _start_log_systemd_timing_alignment(self) -> None:
         """Warn when systemd's TimeoutStopSec does not cover the drain window (a unit file from before
         an upgrade may encode the old default, so SIGKILL hits mid-drain). Never raises."""
+        _cron_drain_timeout = getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT)
+        # Publish the generated unit's budget before the live probe: on a loaded host the probe can
+        # be slow or fail, and without a budget the shutdown watchdog is armed at drain+grace (120s
+        # for a 60s drain) while systemd SIGKILLs at the generated unit's 90s TimeoutStopSec.
+        if os.environ.get("INVOCATION_ID") and getattr(self, "_systemd_timeout_stop_s", None) is None:
+            self._systemd_timeout_stop_s = float(
+                resolve_systemd_timeout_stop_sec(self._restart_drain_timeout, _cron_drain_timeout)
+            )
+            self._systemd_stop_budget_source = "generated"
         with _log_suppressed(logging.DEBUG, "check_systemd_timing_alignment failed: %s"):
             from gateway.shutdown_forensics import check_systemd_timing_alignment
             _alignment = check_systemd_timing_alignment(
                 self._restart_drain_timeout,
-                getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
+                _cron_drain_timeout,
             )
             if _alignment is not None:
                 self._systemd_timeout_stop_s = _alignment["timeout_stop_sec"]
+                self._systemd_stop_budget_source = "live"
+            elif getattr(self, "_systemd_stop_budget_source", None) == "generated":
+                logger.warning(
+                    "Could not read the live systemd TimeoutStopSec; using the generated unit's "
+                    "%.0fs stop budget for shutdown. Verify TimeoutStopSec on the active unit.",
+                    self._systemd_timeout_stop_s,
+                )
+            elif getattr(self, "_systemd_timeout_stop_s", None) is None:
+                self._systemd_stop_budget_source = "unknown"
             if _alignment is not None and _alignment.get("mismatch"):
                 logger.warning(
                     "Stale systemd unit detected: %s has TimeoutStopSec=%.0fs but drain_timeout=%.0fs "

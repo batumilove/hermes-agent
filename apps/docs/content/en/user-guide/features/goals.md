@@ -210,7 +210,7 @@ After every turn, Hermes calls an auxiliary model with:
 - The agent's most recent final response (last ~4 KB of text)
 - A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
-The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete, when the final deliverable is clearly produced. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
+The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete with concrete evidence that the final deliverable was produced. Partial progress (remaining steps or plans to finish next), unavailable/unverified evidence (skipped or unshown checks), and transport/tool failures (timeouts, rate limits, 5xx/connection errors) are never marked `done`. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
 
 - **`needs_user`** — the agent is waiting on something only you can do or answer (sign in over VNC, paste a key, pick an option). The goal pauses with `⏸ Goal waiting on you`, and the status line reads `⏸ Goal (waiting on you — resumes when you reply that it is done, or /goal resume, N/M turns — <blocker>)`. Each reply you send afterwards gets one judge call asking whether the blocker is cleared. In the classic CLI the goal also checks on its own about 2, 5 and 10 minutes later: each check is one short goal turn (`⟳ Checking whether the blocker is cleared (1/3)…`) in which the agent tests the blocker with its tools (say, tries the sign-in) and takes no other action, and the judge reads its report. Those turns count against the goal's turn budget, and one that fails or is interrupted counts as a check that didn't find the blocker cleared. When a check finds the blocker cleared you see `▶ Blocker cleared, resuming the goal.` and the goal carries on with its turn budget where it left off. After three automatic checks that don't find it cleared, it stops checking and holds until `/goal resume` (the status line switches to `/goal resume to continue`). In the classic CLI only those timed check turns count toward the three; in the TUI, Desktop and messaging platforms, which have no timed checks, each reply's check counts instead.
 - **`blocked`** — the goal is **unachievable** as stated (impossible, out of scope). It pauses with `🚫 Goal judged unachievable — paused` and stays paused until you `/goal resume` or replace it with `/goal <text>`: replying never restarts it.
@@ -219,7 +219,7 @@ Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`.
 
 ### Fail-open semantics
 
-If the judge errors (network blip, malformed response, unavailable aux client), Hermes treats the verdict as `continue` — a broken judge never wedges progress. The **turn budget** is the real backstop.
+If the judge errors (network blip, malformed response, unavailable aux client), Hermes treats the verdict as `continue` — a broken judge never wedges progress. Consecutive parse failures and consecutive transport/client-availability failures (including an unavailable auxiliary client import) are tracked separately and auto-pause the goal with a configuration hint so a broken judge cannot burn the full turn budget. The **turn budget** remains the hard backstop.
 
 ### Turn budget
 
@@ -243,9 +243,22 @@ While an agent is already running, `/goal status`, `/goal pause`, `/goal clear`,
 
 A continuation prompt is not a reply to the message that set the goal, so on platforms that quote a reply target (Telegram) its progress bubbles and final reply are posted to the chat/topic without quoting that original message. Only your own messages are answered as replies.
 
-### Persistence
+### When an active goal stops replying
+
+`active` describes the saved goal, not a running worker. A judge verdict of `continue` is not proof that another turn started. On messaging gateways the next turn can still be waiting behind delivery or session bookkeeping after you see the previous answer.
+
+If you see “This session is finishing its previous response”, check `/goal status` in the original conversation. Check the last result before repeating any instruction with side effects, and do not create a second goal just to wake the first. A status notice asking you to inspect and `/goal resume` means the gateway paused the goal on purpose because the outcome was uncertain. That is different from a silent stall.
+
+The stalled-goal audit is a library, not a command: there is no `hermes goal audit` or `hermes goal recover` subcommand. It takes two live samples and refuses recovery on any ambiguity, and a viewer probe alone cannot see adapter queues, so it reports a dry-run candidate rather than a recoverable goal. Treat an audit result as a lead for an operator, not as a resume button.
+
+### Persistence and durable continuation
 
 Goal state lives in the session store's `state_meta` keyed by `goal:<session_id>`. That means `/resume` picks up right where you left off — set a goal, close your laptop, come back tomorrow, `/resume`, and the goal is still standing exactly as you left it (active, paused, or done).
+
+On the gateway, whenever the judge (or a failing quality gate) requests another turn, Hermes atomically persists a `pending_continuation` handoff inside `GoalState` with a deterministic identity (`goal-cont:<session_id>:<created_at>:<turns_used>[:r<round>]`) and dispatches it through the session authority's durable FIFO (`admit_route_wake`) when available:
+
+- **Survives restarts without double execution**: if the gateway restarts after the judge writes state, the recovery watcher replays the same deterministic `request_id` (yielding to any buffered human input and respecting post-response delivery barriers).
+- **Fail-closed on ambiguity**: if an admitted continuation lands in `unknown` status after an interruption/crash, ends with a non-completed terminal outcome, hits a stranded Telegram delivery obligation, or exhausts bounded exponential-backoff retries, the goal auto-pauses and posts an actionable status notice so you can inspect and `/goal resume`.
 
 ### Prompt cache
 

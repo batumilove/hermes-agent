@@ -57,7 +57,7 @@ def retry_missing_thread(
     return None, {"message_thread_id": None}, True, retried_thread_not_found
 
 
-async def send_control_with_thread_fallback(adapter, **kwargs):
+async def send_control_with_thread_fallback(adapter, *, approval=None, **kwargs):
     """Control sends retain their one-retry policy and keep private anchored bindings intact."""
     from plugins.platforms.telegram.adapter import _await_with_thread_deadline, _TEXT_SEND_DEADLINE, logger
 
@@ -70,6 +70,10 @@ async def send_control_with_thread_fallback(adapter, **kwargs):
     except Exception as error:
         if not (message_thread_id is not None and adapter._is_bad_request_error(error) and adapter._is_thread_not_found_error(error)):
             raise
+        if approval is not None:
+            if not _private_reply_anchor(kwargs.get("chat_id"), kwargs.get("reply_to_message_id"), kwargs):
+                raise  # an approval may lose the thread only if the anchor still routes it
+            approval.anchor_only = True
         logger.warning(
             "[%s] Thread %s not found for control message, retrying without message_thread_id", adapter.name, message_thread_id)
         if not _private_reply_anchor(kwargs.get("chat_id"), kwargs.get("reply_to_message_id"), kwargs):

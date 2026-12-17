@@ -893,7 +893,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Send the approval request from the agent thread: the adapter's interactive button
         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
-        from gateway.run_turn_runner_approval_settle import register_timeout_notice
+        from gateway.run_turn_runner_approval_settle import register_timeout_notice, watch_late_card
         from gateway.run_turn_runner_approval_text import approval_text_prompt
         ctx = self._ctx
         adapter = ctx._status_adapter
@@ -912,6 +912,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
+            outcome = None
             try:
                 fut = self._schedule(
                     adapter.send_exec_approval(
@@ -924,19 +925,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if fut is None:
                     raise RuntimeError("send_exec_approval: loop unavailable")
                 outcome = _approval_send_outcome(fut, timeout=15)
+                result = _settled_result(fut, outcome)
+                raw = getattr(result, "raw_response", None)
+                if outcome == "failed" and isinstance(raw, dict) and raw.get("no_fallback") is True:
+                    raise _ExecApprovalDeclined("Approval destination could not be verified. No text fallback.")
                 if outcome == "sent":
-                    # Delivery receipt (#138133): an acked card was the one silent outcome. The destination is the
-                    # REQUESTED one: an adapter's stale-thread fallback may land it elsewhere (logged there). Never the command text.
-                    logger.info("Exec approval card delivered (message_id=%s, request_id=%s, session=%s, requested_chat=%s, requested_thread=%s)",
-                                getattr(fut.result(timeout=0), "message_id", None), approval_data.get("request_id"),
-                                ctx.session_key, ctx._status_chat_id, (ctx._status_thread_metadata or {}).get("thread_id"))
-                    # Without this, a card whose timer runs out keeps live buttons and nobody
-                    # learns the command did NOT run (only the TUI registered a settle hook).
-                    register_timeout_notice(
-                        self, approval_data, command=cmd,
-                        card_message_id=getattr(fut.result(timeout=0), "message_id", None))
+                    # A transport acknowledgement says nothing about whether a human saw the card.
+                    card_id = getattr(result, "message_id", None)
+                    logger.info("Exec approval card acknowledged (message_id=%s, request_id=%s, placement=%s)",
+                                card_id, approval_data.get("request_id"),
+                                raw.get("placement", "unknown") if isinstance(raw, dict) else "unknown")
+                    register_timeout_notice(self, approval_data, command=cmd, card_message_id=card_id)
                     return
                 if outcome == "ambiguous":
+                    watch_late_card(self, approval_data, fut)
                     # Timeout ≠ failure: the card may have posted with a late ack. The prompt
                     # registration stays alive so a tap still resolves; re-sending made duplicate
                     # cards + orphaned "/approve: nothing pending".
@@ -978,7 +980,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # the destination the connector just refused.
                 raise
             except Exception as e:
-                logger.warning("Button-based approval failed, falling back to text: %s", e)
+                if outcome in ("sent", "ambiguous"):
+                    logger.warning("Approval receipt processing failed after send, suppressing duplicate")
+                    return
+                logger.warning("Button-based approval failed, falling back to text: %s", type(e).__name__)
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
         msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),

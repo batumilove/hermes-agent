@@ -179,3 +179,25 @@ def test_a_session_deleted_inside_the_horizon_is_left_to_retirement(store, owner
     retired = _stored(store, gone)
     assert _compact(store, clock, T0 + RETRY_HORIZON_S + 1) == 1
     assert _stored(store, gone) == retired and _is_compact(store, kept)
+
+
+def test_hourly_mark_work_does_not_scale_with_settled_history(store, owner, clock):
+    holder, epoch = owner
+    _settle(store, holder, epoch, "live", "seed")
+
+    def measure(conn):
+        conn.executemany(
+            "INSERT INTO session_admissions(admission_id,request_id,principal_id,target_session_id,"
+            "lineage_json,payload_json,payload_digest,intent,status,outcome) "
+            "VALUES(?,?,'api','live','{}','{}','digest','queue','terminal','completed')",
+            [(f"id-{i}", f"request-{i}") for i in range(4000)])
+        calls = []
+        conn.set_progress_handler(lambda: calls.append(1), 100)
+        try:
+            assert _settled_results.compact_settled_results(conn) == 0
+        finally:
+            conn.set_progress_handler(None, 0)
+        return len(calls)
+
+    # Even one VM instruction per historical row would exceed this budget.
+    assert holder._execute_write(measure) < 40

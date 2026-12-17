@@ -67,7 +67,14 @@ class GatewayGoalCommandsMixin:
         if result.clear_pending:
             self._clear_goal_continuations(event, result.clear_pending)
         if result.prompt:
-            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff)
+            # A resume continuation is a goal turn like the judge's own: it carries the goal identity so
+            # the admission gate re-checks it and defers it behind an unfinished response finalization
+            # instead of answering "please resend shortly" and dropping it (#389948).
+            state = mgr.state if not result.kickoff else None
+            origin = ((mgr.session_id, state.created_at, state.turns_used, state.round)
+                      if state is not None and state.status == "active" else None)
+            self._enqueue_goal_turn(event, result.prompt, label="command enqueue", kickoff=result.kickoff,
+                                    origin=origin)
         return result.output
 
     def _clear_goal_continuations(self, event: MessageEvent, verb: str) -> None:
@@ -79,14 +86,17 @@ class GatewayGoalCommandsMixin:
             logger.debug("goal %s: pending continuation cleanup failed: %s", verb, exc)
 
     def _enqueue_goal_turn(
-        self, event: MessageEvent, text: str, *, label: str, kickoff: bool
+        self, event: MessageEvent, text: str, *, label: str, kickoff: bool,
+        origin: tuple[str, float, int, int] | None = None,
     ) -> None:
         """Enqueue *text* as the next turn through the adapter FIFO (the post-turn judge's path).
 
         A kickoff keeps the triggering message id / channel prompt / bound skills; a resume
         continuation carries none. Best-effort: failures only logged. A local ``slash.exec`` returns
         the turn to the client as its ``send`` directive instead (the client submits it with its own
-        input id).
+        input id). ``origin`` (``(session_id, created_at, turns_used, round)``) marks a resume continuation as
+        a goal turn: the admission gate re-checks that identity and defers the turn behind an
+        unfinished response finalization, like the judge's own continuations.
         """
         from gateway.session_command_sink import active_sink
         if (sink := active_sink()) is not None:
@@ -113,6 +123,8 @@ class GatewayGoalCommandsMixin:
                     media_text_inlined=list(event.media_text_inlined) if media else [],
                     media_filenames=list(event.media_filenames) if media else [],
                 )
+                if origin is not None:
+                    turn._goal_origin = origin
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)

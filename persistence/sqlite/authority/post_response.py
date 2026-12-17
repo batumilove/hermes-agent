@@ -152,6 +152,7 @@ class SessionPostResponseMixin:
         session_lineage: Optional[str] = None,
         adapter_profile: Optional[str] = None,
         routing_metadata: Optional[dict[str, Any]] = None,
+        turn_token: Optional[str] = None,
     ) -> FinalDeliveryBarrier:
         """Atomically persist a final-delivery receipt and ordered actions.
 
@@ -197,7 +198,7 @@ class SessionPostResponseMixin:
             # identity hit. Returning success for a changed final response
             # would falsely tell the caller that its barrier is durable.
             existing = conn.execute(
-                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile, routing_metadata
+                """SELECT session_key, platform, chat_id, thread_id, content, adapter_profile, turn_token, routing_metadata
                    FROM delivery_obligations WHERE obligation_id=?""",
                 (obligation_id,),
             ).fetchone()
@@ -208,6 +209,7 @@ class SessionPostResponseMixin:
                 str(thread_id) if thread_id is not None else None,
                 str(content),
                 adapter_profile,
+                str(turn_token) if turn_token else None,
             )
             if existing is not None:
                 if tuple(existing)[:-1] != expected_obligation or json.loads(existing[-1] or "{}") != (routing_metadata or {}):
@@ -261,8 +263,8 @@ class SessionPostResponseMixin:
                 """INSERT INTO delivery_obligations
                    (obligation_id, session_key, platform, chat_id, thread_id,
                     content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile, routing_metadata)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?)""",
+                    owner_pid, owner_started_at, adapter_profile, routing_metadata, turn_token)
+                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     obligation_id,
                     session_identifier,
@@ -276,6 +278,7 @@ class SessionPostResponseMixin:
                     owner_started_at,
                     adapter_profile,
                     json.dumps(routing_metadata, sort_keys=True) if routing_metadata else None,
+                    str(turn_token) if turn_token else None,
                 ),
             )
             for ordinal, action_key, action_kind, payload_json in action_rows:
@@ -326,6 +329,22 @@ class SessionPostResponseMixin:
                 (session_key_hash, lineage_hash),
             ).fetchone()
         return row is not None
+
+    def stranded_telegram_obligation_id(self, session_key: str, session_lineage: str) -> Optional[str]:
+        """Return one exact blocked receipt for operator correlation, without changing it."""
+        with self._post_response_read() as conn:
+            row = conn.execute(
+                """SELECT d.obligation_id FROM gateway_post_response_actions AS a
+                   JOIN delivery_obligations AS d ON d.obligation_id=a.obligation_id
+                   WHERE (a.session_key_hash=? OR a.session_lineage_hash=?)
+                     AND a.action_kind='finalize_turn' AND a.state='pending'
+                     AND d.platform='telegram' AND d.state='abandoned'
+                     AND d.last_error IN ('send_path_degraded', 'operator_retry_outcome_uncertain',
+                                          'recovery_send_cancelled')
+                   ORDER BY d.created_at, d.obligation_id LIMIT 1""",
+                (SessionPostResponseMixin._post_response_hash(session_key), SessionPostResponseMixin._post_response_hash(session_lineage)),
+            ).fetchone()
+        return str(row[0]) if row is not None else None
 
     def mark_final_delivery_attempting(self, obligation_id: str) -> bool:
         """Prove the exact precommitted obligation crossed the send boundary."""
@@ -442,6 +461,19 @@ class SessionPostResponseMixin:
                 "post-response %s scan saturated bounded cap (%d)", label, self._POST_RESPONSE_SCAN_CAP
             )
 
+    def _list_ready_post_response_actions(
+        self, *, limit: int, now: float, label: str
+    ) -> list[PostResponseAction]:
+        ready: list[PostResponseAction] = []
+
+        def _offer(row: sqlite3.Row) -> bool:
+            ready.append(self._post_response_action_from_row(row))
+            return True
+
+        with self._post_response_read() as conn:
+            self._scan_ready_actions(conn, now, limit, label, _offer)
+        return ready
+
     def list_ready_post_response_actions(
         self, *, limit: int = 20, now: Optional[float] = None
     ) -> list[PostResponseAction]:
@@ -450,16 +482,7 @@ class SessionPostResponseMixin:
         limit = max(0, min(int(limit), 100))
         if not limit:
             return []
-
-        ready: list[PostResponseAction] = []
-
-        def _offer(row: sqlite3.Row) -> bool:
-            ready.append(self._post_response_action_from_row(row))
-            return True
-
-        with self._post_response_read() as conn:
-            self._scan_ready_actions(conn, now, limit, "ready", _offer)
-        return ready
+        return self._list_ready_post_response_actions(limit=limit, now=now, label="ready")
 
     def claim_ready_post_response_actions(
         self,
@@ -474,6 +497,12 @@ class SessionPostResponseMixin:
         if not limit:
             return []
         max_attempts = max(1, int(max_attempts))
+        # The worker polls every registered store once a second. A read-only peek keeps an idle
+        # pass off the writer: BEGIN IMMEDIATE there counted as a write (periodic WAL checkpoints)
+        # and contended with the store's live turn writes. The claim's own CAS settles any race
+        # with a claimant that took the row between the peek and the write.
+        if not self._list_ready_post_response_actions(limit=1, now=now, label="claim"):
+            return []
         owner_pid, owner_started_at = self._post_response_owner_stamp()
 
         def _do(conn):

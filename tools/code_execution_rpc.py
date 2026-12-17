@@ -16,6 +16,7 @@ import threading
 import time
 
 from agent.session_worktrees import note_nested_tool_call
+from agent.side_effect_evidence import record_nested_tool_evidence
 from agent.thread_scoped_output import thread_scoped_silence
 from tools import calls as tool_calls
 from tools.builtin.files.tracking import programmatic_file_read
@@ -33,6 +34,7 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
+    record_nested_tool_evidence(tool_name, tool_args, result)
     return result
 
 

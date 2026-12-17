@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from session_rules.automation import DEFAULT_MAX_TURNS
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon, rpc, websocket
 
 
@@ -212,7 +213,7 @@ def test_local_goal_kickoff_is_judged_and_continued_by_the_gateway(tmp_path):
         peer.shutdown()
         peer.server_close()
         thread.join(timeout=5)
-    assert out['status'].startswith('✓ Goal done (2/250 turns)'), out['status']
+    assert out['status'].startswith(f'✓ Goal done (2/{DEFAULT_MAX_TURNS} turns)'), out['status']
     users = [m['content'] for m in out['messages'] if m.get('role') == 'user']
     assert users[0] == 'write the probe' and 'standing goal' in users[1], users
     with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:

@@ -1,9 +1,7 @@
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
-Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
-reached lazily via ``_ra()`` so ``run_agent._set_interrupt`` patches still work. Every
-call's identity travels as a ``_ToolCallRef``; both executors end in the same
-observe → commit → project pipeline so the tool-result wire shape is produced once.
+Both executors carry a ``_ToolCallRef`` through observe → commit → project.
+Resolve ``run_agent`` lazily via ``_ra()`` so patches to ``_set_interrupt`` still work.
 """
 
 from __future__ import annotations
@@ -33,12 +31,10 @@ from agent.display import (
     _detect_tool_failure,
 )
 from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
-from agent.side_effect_evidence import tool_result_succeeded
+from agent import side_effect_evidence as evidence
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
-from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
-from agent import plugin_live_notes, session_worktrees
-from agent import turn_tool_tally
+from agent import plugin_live_notes, session_worktrees, turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
@@ -52,7 +48,7 @@ from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
-from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
+from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary, coalesce_tool_call_id
 from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
 from tools.results import (
@@ -472,6 +468,7 @@ class _ManagedToolResult:
     blocked: bool
     dispatched: bool
     evidence_succeeded: bool = False
+    evidence_receipts: tuple[dict[str, Any], ...] = ()
     guardrail_warning: Any = None
     data_use: frozenset[str] = frozenset()
 
@@ -820,16 +817,18 @@ def _run_agent_tool_execution_middleware(
             state.dispatched = True
             state.blocked = False
             state.args = final_args
-        raw_result = _dispatch_authorized_once(
-            agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
-            execute=execute, scope_block=scope_block, display_index=display_index,
-            begin_execution=begin_execution, authorization_gate=authorization_gate,
-            emit_tool_start=emit_tool_start,
-        )
+        turn_id = getattr(agent, "_current_turn_id", None)
+        with evidence.recording_nested_evidence(turn_id=turn_id) as nested_receipts:
+            raw_result = _dispatch_authorized_once(
+                agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
+                execute=execute, scope_block=scope_block, display_index=display_index,
+                begin_execution=begin_execution, authorization_gate=authorization_gate,
+                emit_tool_start=emit_tool_start,
+            )
         raw_failed, _ = _detect_tool_failure(function_name, raw_result)
-        state.evidence_succeeded = bool(
-            not state.blocked and not raw_failed and tool_result_succeeded(function_name, raw_result)
-        )
+        state.evidence_succeeded = bool(not state.blocked and not raw_failed and evidence.tool_result_succeeded(function_name, raw_result))
+        state.evidence_receipts = evidence.capture_tool_evidence_receipts(
+            function_name, final_args, raw_result, nested_receipts, succeeded=state.evidence_succeeded, blocked=state.blocked, turn_id=turn_id)
         return raw_result
 
     from agent.terminal_approval_batch import bind_prepared_dispatch
@@ -1121,6 +1120,7 @@ def _commit_tool_result(
     effect_disposition,
     observed: bool = False,
     evidence_succeeded: bool = False,
+    evidence_receipts: tuple[dict[str, Any], ...] = (),
     guardrail_warning: Any = None,
     data_use: frozenset[str] = frozenset(),
     error_preview: Callable[[Any], Any] = lambda result: result,
@@ -1195,11 +1195,10 @@ def _commit_tool_result(
         else:
             persisted_result += subdir_hints
 
-    # Multimodal dicts become an OpenAI-style content list; text-only servers get a
-    # string-safe fallback so a rejected image result never poisons history.
+    # Fall back to text when the active model cannot accept image results.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
     tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
-    tool_message["_side_effect_evidence_succeeded"] = evidence_succeeded is True and not blocked
+    evidence.attach_tool_evidence(tool_message, evidence_succeeded, evidence_receipts, blocked=blocked)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
     lsp_deferred.forward_to_agent(agent)
@@ -1295,6 +1294,7 @@ class _ToolOutcome:
     is_error: bool
     blocked: bool
     evidence_succeeded: bool = False
+    evidence_receipts: tuple[dict[str, Any], ...] = ()
     guardrail_warning: Any = None
     data_use: frozenset[str] = frozenset()
 
@@ -1390,6 +1390,7 @@ class _ConcurrentBatch:
         start = time.time()
         blocked = dispatched = False
         evidence_succeeded = False
+        evidence_receipts: tuple[dict[str, Any], ...] = ()
         guardrail_warning = None
         data_use: frozenset[str] = frozenset()
         try:
@@ -1413,6 +1414,7 @@ class _ConcurrentBatch:
             result, ref.args, ref.trace = managed.result, managed.args, managed.middleware_trace
             blocked, dispatched = managed.blocked, managed.dispatched
             evidence_succeeded = managed.evidence_succeeded
+            evidence_receipts = getattr(managed, "evidence_receipts", ())
             guardrail_warning = managed.guardrail_warning
             data_use = managed.data_use
         except _BatchAbandoned:
@@ -1439,7 +1441,7 @@ class _ConcurrentBatch:
             logger.info(
                 "tool %s completed (%.2fs, %d chars)", ref.name, duration, result_chars
             )
-        return _ToolOutcome(ref, result, duration, is_error, blocked, evidence_succeeded, guardrail_warning, data_use)
+        return _ToolOutcome(ref, result, duration, is_error, blocked, evidence_succeeded, evidence_receipts, guardrail_warning, data_use)
 
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
@@ -1611,6 +1613,7 @@ def _append_batch_results(agent, messages: list, effective_task_id: str, batch: 
             budget=budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
             effect_disposition=effect_disposition, observed=r is not None,
             evidence_succeeded=r.evidence_succeeded if r is not None else False,
+            evidence_receipts=r.evidence_receipts if r is not None else (),
             guardrail_warning=r.guardrail_warning if r is not None else None,
             data_use=r.data_use if r else frozenset(),
             error_preview=lambda res: _multimodal_text_summary(res)[:200],
@@ -1868,6 +1871,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
         effect_disposition="unknown" if _execution_timed_out else None, observed=True,
         evidence_succeeded=getattr(managed, "evidence_succeeded", False) is True and not _execution_timed_out,
+        evidence_receipts=() if _execution_timed_out else getattr(managed, "evidence_receipts", ()),
         guardrail_warning=getattr(managed, "guardrail_warning", None),
         data_use=managed.data_use,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,

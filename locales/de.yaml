@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ Sitzung"
       action_always: "✅ Dauerhaft"
       action_deny: "❌ Ablehnen"
+      topic_failed: "Genehmigung nicht möglich. Prüfe das ursprüngliche Thema und die zugehörigen Antworteinstellungen. Mit dieser Karte kannst du nichts genehmigen."
       toast_invalid_data: "Ungültige Genehmigungsdaten."
       toast_already_resolved: "Diese Genehmigung wurde bereits beantwortet."
       resolved_once: "✅ Einmalig genehmigt"
