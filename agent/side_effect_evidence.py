@@ -1323,6 +1323,8 @@ def _missing_independent_review_evidence(
             prior = [m for m in messages[:boundary] if m.get("role") == "tool"]
             _, candidates = _collect_turn_evidence(prior, turn_id=operation)
         pairs = _extract_claimed_github_pairs(scope)
+        # The final fragment is the same-sentence prefix, or the preceding
+        # sentence when the review claim starts a new one.
         preceding = _SENTENCE_SPLIT_RE.split(cleaned_response[:match.start()].strip())
         previous = preceding[-1] if preceding else ""
         if not historical and _ALL_MERGED_RE.search(previous) and not _HISTORICAL_CLAIM_RE.search(previous.lower()):

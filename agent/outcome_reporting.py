@@ -105,6 +105,15 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
         for key in ("name", "context", "title", "summary", "description", "output", "findings")
     )
 
+    # A completed negative review can itself discuss rate limiting or audits.
+    if conclusion in {"CHANGES_REQUESTED", "FAIL"} or check.get("verdict") == "FAIL":
+        return ReviewCheckClassification(
+            name=name,
+            status=ReviewStatus.CHANGES_REQUESTED,
+            is_independent_review=False,
+            reason="review explicitly requested changes",
+        )
+
     if _RATE_LIMIT_RE.search(blob):
         return ReviewCheckClassification(
             name=name,
@@ -129,7 +138,7 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
             reason="review check is still pending",
         )
 
-    if conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "CHANGES_REQUESTED"} or (
+    if conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"} or (
         _CHANGES_REQUESTED_RE.search(blob) and conclusion not in _SUCCESS_STATES
     ):
         return ReviewCheckClassification(
@@ -256,7 +265,7 @@ def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcom
             continue
         if action == "pr_auto_merge_disabled" and stages[OutcomeStage.MERGED] == MilestoneStatus.PENDING:
             stages[OutcomeStage.MERGED] = MilestoneStatus.UNKNOWN
-        if action == "pr_auto_merge_config" and stages[OutcomeStage.MERGED] == MilestoneStatus.UNKNOWN:
+        if action == "pr_auto_merge_config" and stages[OutcomeStage.MERGED] != MilestoneStatus.DONE:
             stages[OutcomeStage.MERGED] = MilestoneStatus.PENDING
         state = str(getattr(rec, "state", "") or "").upper()
         target = getattr(rec, "target", None)
