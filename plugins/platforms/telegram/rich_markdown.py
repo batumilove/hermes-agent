@@ -290,7 +290,11 @@ def rich_normalize_linebreaks(text: str) -> str:
         return text
     out: list[str] = []
     pos = 0
-    for m in _RICH_PROTECTED_REGION_RE.finditer(text):
+    # A table needs a pipe and a fence opener needs a following newline. Avoid
+    # searching every suffix of a long final line of unclosed backtick runs.
+    possible_region = "|" in text or text.find("```", 0, text.rfind("\n")) >= 0
+    regions = _RICH_PROTECTED_REGION_RE.finditer(text) if possible_region else ()
+    for m in regions:
         out.append(re.sub(r'(?<!\n)\n(?!\n)', '  \n', _rich_separate_ordered_lists(text[pos:m.start()])))
         out.append(m.group(0))  # protected region kept verbatim
         pos = m.end()
