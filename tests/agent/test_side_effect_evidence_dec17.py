@@ -240,6 +240,9 @@ def test_child_to_parent_delivery():
         )
         reviews.append(delegate(json.dumps(dict(report, repo=repo)), [target, patch]))
     views = merged_views()
+    views[0]["_side_effect_evidence_receipts"][0]["review_checks"].append(
+        dict(name="CodeRabbit", conclusion="SUCCESS")
+    )
     assert not footer(
         views + reviews[:3], combined, turn_id="SessionX:TaskABC:d924da88"
     )
@@ -410,3 +413,40 @@ def test_merge_timestamp_without_state_survives_delivery():
     assert "independent_review" in warning
     assert "- merged: done" in warning
     assert "not_done" not in warning
+
+
+def test_conflicting_review_observations_are_scoped_to_one_run():
+    from agent.outcome_reporting import ReviewStatus, summarize_review_checks
+
+    green = dict(name="CodeRabbit", conclusion="SUCCESS", databaseId=123)
+    limited = dict(green, summary="Review rate limited")
+    claim = "Independent review passed for org/a#1 at head " + "a" * 40 + "."
+    for first, second in ((green, limited), (limited, green)):
+        messages = [merged_views()[0], merged_views()[0]]
+        for message, check in zip(messages, (first, second)):
+            message["_side_effect_evidence_receipts"][0]["review_checks"] = [check]
+        warning = footer(messages, claim, turn_id="SessionX:TaskABC:d924da88")
+        assert "independent_review" in warning
+        assert "rate limited" in warning
+        assert "- merged: done" in warning
+        assert "independent review passed" not in warning.lower()
+
+    for other in (
+        dict(green, databaseId=124),
+        dict(name="Code Review", conclusion="SUCCESS"),
+    ):
+        assert (
+            summarize_review_checks([limited, other])
+            == ReviewStatus.INDEPENDENT_APPROVED
+        )
+    for observation in (
+        dict(green, databaseId=None),
+        dict(green, databaseId=None, id="CR_node123"),
+        dict(green, databaseId=None, id=123),
+        dict(green, databaseId="123"),
+        dict(green, name="CodeRabbit Review"),
+    ):
+        assert (
+            summarize_review_checks([limited, observation])
+            == ReviewStatus.NOT_REVIEWED_RATE_LIMITED
+        )
