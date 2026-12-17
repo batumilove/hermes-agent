@@ -298,41 +298,47 @@ auxiliary:
 
 The judge call is small (~200 output tokens) and runs once per turn, so a cheap fast model is usually the right call.
 
-## Example walkthrough
+## What an active goal does and does not prove
 
-```
-You: /goal Create four files ~/.hermes/cache/scratch/note_{1..4}.txt, one per turn, each containing its number as text
+An active goal is a saved intention, not a running worker, and the loop's guarantees are narrower than "the goal is being worked on":
 
-  ⊙ Goal set (20-turn budget): Create four files ~/.hermes/cache/scratch/note_{1..4}.txt, one per turn, each containing its number as text
+- **The judge sees a bounded slice.** It gets the goal text (capped at ~2000 chars), the last ~4 KB of the agent's final response, any `wait_on_*` background-process block, any live-delegation count, and the current time. It does not see the full transcript, tool outputs the agent did not summarize, or files on disk. A verdict is only as good as what the response text surfaces.
+- **A verdict is a decision, not proof of execution.** `continue` means "a next step looks available," not "a turn is now running." On the gateway the continuation still has to be admitted and delivered, so there is a window where state has moved but no turn has started.
+- **Evidence honesty is enforced in the prompt, not verified independently.** The judge is told never to accept partial progress, unshown checks, or transport failures as `done`, and to require concrete evidence — but it trusts the agent's own report. A response that misstates what it ran can still be judged `done`.
+- **Fail-open is deliberate.** A judge error becomes `continue`; the turn budget, not the judge, is the hard stop. A missing or unreachable judge degrades to "keep going," never to "silently done."
 
-Hermes: Creating ~/.hermes/cache/scratch/note_1.txt now.
-  💻 echo "1" > ~/.hermes/cache/scratch/note_1.txt   (0.1s)
-  I've created ~/.hermes/cache/scratch/note_1.txt with the content "1". I'll continue with the remaining files on the next turn as you specified.
+### When the loop can spin on an unsupported completion
 
-  ↻ Continuing toward goal (1/20): Only 1 of 4 files has been created; 3 files remain.
+The most common stuck-loop shape is an agent that keeps asserting the goal is done (or is impossible) in prose the judge reads as inconclusive, so the loop re-prompts without converging. Practically:
 
-Hermes: [Continuing toward your standing goal]
-  💻 echo "2" > ~/.hermes/cache/scratch/note_2.txt   (0.1s)
-  Created ~/.hermes/cache/scratch/note_2.txt. Two more to go.
+- **Re-set the goal more precisely.** Wrap the acceptance test into a contract (`/goal draft …`, or inline `verify:`/`constraints:`/`boundaries:`/`stop when:` lines) so the judge has a concrete, checkable criterion instead of a vibe. Tighten it iteratively with `/goal show`.
+- **Make "done" mechanical.** Add a quality gate (`/goal gate add <command>`, optionally `--freeze`) so a deterministic command, not prose, gates completion.
+- **Add the missing criterion.** If partway through you realize the goal was under-specified, `/goal add <criterion>` folds it into the judge prompt without a restart.
+- **Stop and edit.** `/goal pause` (or `/stop`) ends the current turn; `/goal clear` or a new `/goal <text>` resets. `/goal resume` resets the counter — reach for it only after you have changed the goal, added a gate, or fixed the environment, since an unchanged stuck loop will resume stuck.
 
-  ↻ Continuing toward goal (2/20): 2 of 4 files created; 2 remain.
+There is **no automatic empty-response/unsupported-completion breaker in this build.** The loop re-judges every turn until the budget, a gate, a judge pause, or you stop it. Counting and auto-pausing on a run of empty or non-progressing turns is under separate development and is not implemented here; do not rely on it. Until then, the turn budget plus the pause/resume/clear controls are the guardrails.
 
-Hermes: [Continuing toward your standing goal]
-  💻 echo "3" > ~/.hermes/cache/scratch/note_3.txt   (0.1s)
-  Created ~/.hermes/cache/scratch/note_3.txt.
+## Regression acceptance matrix (developer guidance)
 
-  ↻ Continuing toward goal (3/20): 3 of 4 files created; 1 remains.
+When you change the goal loop, its judge prompts, or its prompts' inputs, keep the change honest with a focused matrix. Each row is a behavior contract, not a source-reading check; assert the observable decision, not an internal call shape. Prefer events over fixed sleeps, and assert *which* turn ran and *how many times*.
 
-Hermes: [Continuing toward your standing goal]
-  💻 echo "4" > ~/.hermes/cache/scratch/note_4.txt   (0.1s)
-  All four files have been created: ~/.hermes/cache/scratch/note_1.txt through ~/.hermes/cache/scratch/note_4.txt, each containing its number.
+| # | Scenario | Set up | Expect |
+|---|---|---|---|
+| 1 | True completion | Judge returns `done` | Verdict `done`, status `done`, no continuation enqueued. |
+| 2 | Partial progress | Judge returns `continue`, budget left | One continuation enqueued, `turns_used` incremented, deterministic `goal-cont:` identity. |
+| 3 | Budget exhausted | `max_turns` reached on a `continue` | Status `paused` with the budget reason; no further continuation. |
+| 4 | Unachievable | Judge returns `blocked` | Status `paused` (`judged unachievable`); a plain reply does not restart it; `/goal resume` does. |
+| 5 | Needs user | Judge returns `needs_user` | Status `paused` (`waiting on you`); the timed/idle re-checks are bounded (3), then it holds until resume. |
+| 6 | Judge error fails open | Aux client raises / returns garbage | Verdict `continue`; consecutive parse/transport counters tracked separately; auto-pause at their caps, not before. |
+| 7 | Failing gate short-circuits | A gate exits non-zero | Judge is not called; gate output is the continuation prompt; retries bounded, then auto-pause. |
+| 8 | Frozen input tampering | A `--freeze` path is edited | Gate fails without running; restoring it re-enables the gate; retry counted. |
+| 9 | Wait barrier | Judge returns `wait` / `/goal wait <pid>` | Loop parks with no turn burned; releases on the process's own trigger or the 30-min cap; pause/resume/clear drop it. |
+| 10 | Human always preempts | Deliver a real user message during retry backoff | The user turn runs first; the queued continuation yields; the judge runs on the user turn's response. |
+| 11 | Restart recovery is idempotent | Interrupt between the judge writing state and dispatch | Restart replays the same `request_id`; the turn runs exactly once, never twice. |
+| 12 | Replaced goal wins | `/goal <new text>` mid-run (or a stale slow judge) | The stale verdict never overwrites the replacement (`superseded`). |
+| 13 | Ambiguity fails closed | `unknown` admission / non-completed terminal / stranded Telegram obligation | Goal auto-pauses with an actionable notice; not silently resumed. |
 
-  ✓ Goal achieved: All four files were created with the specified content, completing the goal.
-
-You: _
-```
-
-Four turns, one `/goal` invocation, zero "keep going" prompts from you.
+Guidance: rows 1–5 pin the judge verdict contract; 6–8 pin the deterministic layers around it; 9–13 pin durability and priority. For any behavior change, run the rows you touch plus the fail-open rows (6, 13), which are the ones most cheaply broken by a "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is its own check: the shared handler decides state, so assert the same decision reaches each surface's status line.
 
 ## When the judge gets it wrong
 
