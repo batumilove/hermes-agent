@@ -55,6 +55,13 @@ _TAR = _Overlay("tar", "8.0.2", TAR_OVERLAY_URL, frozenset({"7.5.22"}),
 _TAR_ADAPTER = Path(__file__).with_name("npm-tar.cjs")
 
 
+def overlay_urls(version: str) -> list[str]:
+    """Return only the repairs needed by the selected npm bundle."""
+    if version == "12.2.2":
+        return [TAR_OVERLAY_URL]
+    return [OVERLAY_URL, UNDICI_OVERLAY_URL]
+
+
 def _metadata(directory: Path, name: str, version: str | None = None) -> dict:
     if directory.is_symlink() or is_junction(directory) or (directory / "package.json").is_symlink():
         raise InstallError("npm", f"{name} package metadata must be a regular file")
