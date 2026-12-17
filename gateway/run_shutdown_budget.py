@@ -269,6 +269,8 @@ class GatewayShutdownBudgetMixin:
         )
         ctx.started_at = time.monotonic()
         ctx.shutdown_deadline = asyncio.get_running_loop().time() + _effective_watchdog_leash(self)
+        # The outer bootstrap still owns cron, housekeeping and MCP after stop().
+        self._shutdown_tail_deadline = ctx.shutdown_deadline
         attribution_reserve = max(4 * self._DRAIN_ATTRIBUTION_WRITE_TIMEOUT_S,
                                   self._SHUTDOWN_TERMINAL_ATTRIBUTION_RESERVE_S)
         ctx.teardown_deadline = ctx.shutdown_deadline - attribution_reserve

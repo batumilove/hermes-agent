@@ -401,3 +401,26 @@ async def test_failure_exit_still_stops_cron_housekeeping_and_mcp(monkeypatch, s
     for thread in threads + [watcher]:
         thread.join(timeout=2)
         assert not thread.is_alive()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_tail_never_restarts_spent_cron_budget(monkeypatch):
+    import threading
+    from gateway.run_bootstrap import _start_gateway_shutdown_tail
+
+    runner = MagicMock(should_exit_with_failure=False, exit_code=None, _restart_via_service=False,
+                       _shutdown_tail_deadline=asyncio.get_running_loop().time() + 0.2)
+    waits = []
+    async def observe(thread, timeout):
+        waits.append(timeout)
+        return False
+    monkeypatch.setattr(gateway_run, "_await_thread_exit", observe)
+    monkeypatch.setattr(gateway_run, "_stop_cron_provider", lambda provider: None)
+    monkeypatch.setattr("hermes_cli.nous_auth_keepalive.stop_nous_auth_keepalive", lambda: None)
+    monkeypatch.setattr(gateway_run, "_shutdown_mcp_servers_nonblocking", AsyncMock())
+    watcher = MagicMock()
+    await _start_gateway_shutdown_tail(
+        runner, None, threading.Event(), None, None, None, threading.Event(), watcher, [False])
+    assert waits == [0, 0]
+    assert watcher.join.call_args.kwargs["timeout"] <= 0.2
+    assert gateway_run._shutdown_mcp_servers_nonblocking.await_args.kwargs["timeout"] <= 0.2

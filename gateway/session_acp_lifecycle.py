@@ -67,7 +67,34 @@ async def reopen_if_reattached(authority, session_id, ended):
     return ended
 
 
-def end_idle_acp_sessions(authority):
-    """Gateway shutdown: every ACP session nobody is viewing, attached this run or not."""
-    ids = authority_persistence(authority).bindings.local_session_ids()
-    return sum(end_idle_acp_session(authority, sid) for sid in ids)
+async def end_idle_acp_sessions(authority):
+    """Keep blocking receipt reads and end stamps off the gateway loop."""
+    from gateway.session_runtime_workers import tracked_write
+
+    bindings = authority_persistence(authority).bindings
+    def candidates(batch):
+        out = []
+        for sid in batch:
+            try:
+                receipt = bindings.receipt(sid)
+                if receipt.policy.get('source') == 'acp':
+                    out.append((sid, receipt.entry['session_id']))
+            except (AuthorityRefusal, KeyError, TypeError):
+                continue
+        return out
+
+    ids = await tracked_write(authority, bindings.local_session_ids)
+    ended = 0
+    # Keep cancellation from leaving a whole profile scan behind in the worker.
+    for offset in range(0, len(ids), 32):
+        batch = ids[offset:offset + 32]
+        for sid, target in await tracked_write(authority, lambda batch=batch: candidates(batch)):
+            live = authority.sessions.get(sid)
+            if live is not None and live.subscribers:
+                continue
+            try:
+                ended += bool(await tracked_write(authority, lambda sid=sid, target=target: bindings.end_idle(
+                    epoch=authority.epoch, session_id=sid, target_id=target, reason=ACP_END_REASON)))
+            except AuthorityRefusal:
+                continue
+    return ended
