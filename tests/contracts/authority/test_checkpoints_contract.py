@@ -180,7 +180,7 @@ def test_revoked_and_expired_plans_hold(backend, scope_a):
     later = store.admissions.claim(epoch=epoch, session_id=SESSION)
     store.checkpoints.register(epoch=epoch, admission_id=later.admission_id, generation=later.generation,
                                steps=[CheckpointStep("read", "b")], expires_at=NOW + 10, now=NOW)
-    assert _resume(store, later, epoch) == ResumeOutcome("hold", 0, "unrecorded")  # live until it expires
+    assert _resume(store, later, epoch) == ResumeOutcome("ready", None, None)  # live: a read nobody recorded is passed over
     assert _resume(store, later, epoch, now=NOW + 11) == ResumeOutcome("hold", None, "expired")
 
 

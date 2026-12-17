@@ -187,10 +187,11 @@ def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded
         return store.checkpoints.record(**(dict(epoch=EPOCH, admission_id=admission_id, generation=generation, step=step,
                                                 value=value, now=NOW) | changes))
 
-    # Out of order, against a pinned digest, or too large: refused with nothing written.
+    # A child's checkpoint waits for the children before it (the ledger answers for the read before it: a read's
+    # value is its own and never holds the step behind it), and a wrong or too large value is refused.
     with pytest.raises(AuthorityRefusal) as exc:
         record(1)
-    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "step")
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
     with pytest.raises(AuthorityRefusal) as exc:
         record(0, b"other")
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "digest")
@@ -311,9 +312,9 @@ def test_fail_counts_attempts_per_step_and_exhausts_at_the_bound(seeded):
 
 
 def test_fail_takes_only_the_next_open_step(seeded):
-    _path, store, claimed = seeded(_one_claim_with_plan([read_step("a"), read_step("b")]))
+    _path, store, claimed = seeded(_one_claim_with_plan([child_step("d-1"), child_step("d-2")]))
     admission_id, generation = claimed["admission_id"], claimed["generation"]
-    # Step one with step zero untouched is not the next open step.
+    # Step one with the child before it untouched is not the next open step (a read before it would not block it).
     with pytest.raises(AuthorityRefusal) as exc:
         store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, now=NOW)
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "step")
@@ -363,8 +364,9 @@ def test_extend_appends_to_the_live_plan_and_the_resume_crosses_the_new_steps(se
         outcomes.append(outcome)
         if outcome.status != "progress":
             break
-    assert outcomes == [ResumeOutcome("progress", 0, None), ResumeOutcome("progress", 1, None),
-                        ResumeOutcome("hold", 2, "unrecorded")]
+    # The read nobody recorded is lost, not redone and not a bar: the plan is ready without it.
+    assert outcomes == [ResumeOutcome("progress", 0, None), ResumeOutcome("progress", 1, None), ResumeOutcome("ready", None, None)]
+    assert [a.kind for a in store.checkpoints.artifacts(admission_id=admission_id, owner_epoch=EPOCH, generation=generation)] == ["child", "child"]
     # An edited appended step no longer carries the plan's provenance.
     import sqlite3
     with sqlite3.connect(path) as conn:

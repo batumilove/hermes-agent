@@ -125,9 +125,14 @@ class InMemoryCheckpointRepository:
     def _step(self, admission_id: str, owner_epoch: int, generation: int, step: int) -> dict[str, Any] | None:
         return self._steps().get((admission_id, owner_epoch, generation), {}).get(step)
 
-    def _recorded_before(self, admission_id: str, owner_epoch: int, generation: int, step: int) -> int:
-        return sum(1 for index, state in self._steps().get((admission_id, owner_epoch, generation), {}).items()
-                   if index < step and state["state"] != "open")
+    def _open_before(self, admission_id: str, owner_epoch: int, generation: int, planned, step: int) -> int | None:
+        """The first ``child`` or ``effect`` step before ``step`` still open, else ``None``: the ordering rule is
+        theirs; a ``read``'s value is its own."""
+        table = self._steps().get((admission_id, owner_epoch, generation), {})
+        for index in range(step):
+            if planned[index].kind != "read" and (table.get(index) or {}).get("state") in (None, "open"):
+                return index
+        return None
 
     def _bound(self, row, scope: str) -> bool:
         """The delegation's session is the plan's scope or descends from it through the compression lineage."""
@@ -240,7 +245,7 @@ class InMemoryCheckpointRepository:
             if stored != state["value"]:
                 raise _conflict("value")
             return plan, state, None
-        if self._recorded_before(admission_id, plan["owner_epoch"], generation, step) != step:
+        if kind != "read" and self._open_before(admission_id, plan["owner_epoch"], generation, planned, step) is not None:
             raise _conflict("step")
         return plan, state, kind
 
@@ -295,13 +300,14 @@ class InMemoryCheckpointRepository:
             return _record(plan)
         if plan["expires_at"] <= clock:
             raise _conflict("plan", "expired")
-        if step >= len(plan["steps"]):
+        planned = decode_steps(json.dumps(plan["steps"])) or ()
+        if step >= len(planned):
             raise AuthorityRefusal("invalid_params", field="step")
         table = self._steps().setdefault((admission_id, plan["owner_epoch"], generation), {})
         state = table.get(step)
         if state is not None and state["state"] != "open":
             raise _conflict("step")
-        if self._recorded_before(admission_id, plan["owner_epoch"], generation, step) != step:
+        if self._open_before(admission_id, plan["owner_epoch"], generation, planned, step) is not None:
             raise _conflict("step")
         attempts = (state["attempts"] if state else 0) + 1
         table[step] = {"step": step, "state": "open", "value": None, "digest": None, "attempts": attempts, "updated_at": clock}
@@ -366,7 +372,8 @@ class InMemoryCheckpointRepository:
             return ResumeOutcome("hold", None, "inactive")
         table = self._steps().setdefault((admission_id, plan["owner_epoch"], generation), {})
         if plan["exhausted"]:
-            first_open = next((i for i in range(len(steps)) if (table.get(i) or {}).get("state") != "recovered"), None)
+            first_open = next((i for i, step in enumerate(steps) if step.kind != "read"
+                               and (table.get(i) or {}).get("state") != "recovered"), None)
             return ResumeOutcome("exhausted", first_open, "attempts")
         if plan["expires_at"] <= clock:
             return ResumeOutcome("hold", None, "expired")
@@ -380,7 +387,7 @@ class InMemoryCheckpointRepository:
                 state.update(state="recovered", updated_at=clock)
                 return ResumeOutcome("progress", index, None)
             if step.kind == "read":
-                return ResumeOutcome("hold", index, "unrecorded")
+                continue  # a read nobody recorded is lost, never redone here and never a bar for the steps behind it
             if step.kind == "child":
                 ledger = self._ledger().get(step.name)
                 if ledger is None or ledger["state"] == "running" or not self._bound(ledger, plan["scope"]):

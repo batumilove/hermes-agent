@@ -50,14 +50,14 @@ def _steps(store, claimed):
 
 
 def _plan_with_a_completed_child(seeded, seam):
-    """A claimed session whose plan holds one child, completed on the ledger and recorded by its owner: the plan a
-    read can join. The owner is registered under the home key a read resolves for the agent's thread."""
+    """A claimed session whose plan holds one child, completed on the ledger and still open for its owner (the live
+    path never records a child itself: boot recovery does): the plan a read joins. The owner is registered under the
+    home key a read resolves for the agent's thread."""
     from gateway.session_continuity import child_dispatched
 
     path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
     child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-1"))
     dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
-    store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"], step=0)
     seam(hermes_home_key(get_hermes_home()), store, EPOCH, _claims(claimed))
     return path, store, claimed
 
@@ -90,7 +90,7 @@ def test_the_same_call_replays_one_step_and_another_call_appends_in_order(seeded
     with counted_transactions(store.holder()) as counts:
         assert read_returned(AGENT, "read_file", PATH_ARGS, "first") == "recorded"
     assert counts["write"] == 0
-    recorded = [(0, "recorded", CHILD_BYTES), (1, "recorded", b"first"), (2, "recorded", b"second")]
+    recorded = [(1, "recorded", b"first"), (2, "recorded", b"second")]  # the child before them stays open for boot recovery
     assert [(step.kind, step.name) for step in _steps(store, claimed)] == [
         ("child", "d-1"), ("read", _name("read_file", PATH_ARGS)), ("read", _name("read_file", OTHER_ARGS))]
     assert rows(path, "SELECT step, state, value FROM checkpoint_steps ORDER BY step") == recorded
@@ -99,33 +99,34 @@ def test_the_same_call_replays_one_step_and_another_call_appends_in_order(seeded
     assert rows(path, "SELECT step, state, value FROM checkpoint_steps ORDER BY step") == recorded
 
 
-def test_a_read_behind_a_still_running_child_is_not_recorded_and_nothing_breaks(seeded, seam, caplog):
+def test_a_read_while_a_child_runs_is_recorded_and_boot_recovers_the_whole_plan(seeded, seam, backend, scope_a):
+    """Dispatch, read while the child runs, dispatch again, lose the owner: boot recovery recovers every step."""
     from agent.continuity_reads import read_returned
-    from gateway.session_continuity import child_dispatched
+    from gateway.session_continuity import child_dispatched, resume_recovered_plans
 
     path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
     child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-1"))  # the plan; d-1 still runs
     dispatch(store, "d-1", state="running")
     seam(hermes_home_key(get_hermes_home()), store, EPOCH, _claims(claimed))
     before = dump(path, ("session_admissions", "async_delegations"))
-    with caplog.at_level("INFO"):
-        assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") is None
-    assert "Continuity read" in caplog.text  # logged, never raised
-    # The step took its place in the plan in order, but nothing is recorded for it while the child is open.
-    assert [step.name for step in _steps(store, claimed)] == ["d-1", _name("read_file", PATH_ARGS)]
-    assert rows(path, "SELECT step, state FROM checkpoint_steps") == []
-    assert dump(path, ("session_admissions", "async_delegations")) == before
-    # Repeating the call neither grows the plan nor records anything, and a sibling child still joins it.
-    assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") is None
-    assert [step.name for step in _steps(store, claimed)] == ["d-1", _name("read_file", PATH_ARGS)]
-    assert child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-2")) == "extended"
-    assert store.admissions.get(admission_id=claimed["admission_id"]).status == "started"
-    # Once the owner records the child, the same call fills the step the plan already holds for it.
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
-    store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"], step=0)
+    # A read's value is its own: it is recorded at once behind the open child, and nothing else moved.
     assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") == "recorded"
-    assert rows(path, "SELECT step, state, value FROM checkpoint_steps WHERE step<=1 ORDER BY step") == [
-        (0, "recorded", CHILD_BYTES), (1, "recorded", b"contents")]
+    assert rows(path, "SELECT step, state, value FROM checkpoint_steps") == [(1, "recorded", b"contents")]
+    assert dump(path, ("session_admissions", "async_delegations")) == before
+    assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") == "recorded"  # the same call replays
+    assert child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-2")) == "extended"
+    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    dispatch(store, "d-2", state="completed", result={"answer": "second"})
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    assert resume_recovered_plans(store, epoch) == {"progress": 3, "ready": 1}
+    assert [(a.kind, a.name, a.value) for a in _artifacts(store, claimed)] == [
+        ("child", "d-1", CHILD_BYTES), ("read", _name("read_file", PATH_ARGS), b"contents"),
+        ("child", "d-2", json.dumps({"answer": "second"}).encode())]
+
+
+def _artifacts(store, claimed):
+    return store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])
 
 
 def test_no_plan_no_owner_or_no_live_claim_records_nothing(seeded, seam, backend, scope_a):
@@ -173,7 +174,7 @@ def test_an_oversized_or_non_text_result_is_skipped(seeded, seam, caplog):
             assert read_returned(AGENT, "web_search", {"query": "continuity"}, result) is None
     assert "Continuity read" in caplog.text
     assert [step.name for step in _steps(store, claimed)] == ["d-1"]  # nothing joined the plan
-    assert rows(path, "SELECT step, state FROM checkpoint_steps") == [(0, "recorded")]
+    assert rows(path, "SELECT step, state FROM checkpoint_steps") == []  # nothing recorded: the child stays open, the read skipped
     # The limit itself is carried: at most CHECKPOINT_VALUE_MAX_BYTES.
     assert read_returned(AGENT, "read_file", PATH_ARGS, "x" * LIMIT) == "recorded"
     assert rows(path, "SELECT step, LENGTH(value) FROM checkpoint_steps WHERE step=1") == [(1, LIMIT)]

@@ -300,8 +300,8 @@ def test_provider_timeouts_exhaust_the_live_owners_plan_and_stop_resume(seeded):
     assert first.exhausted is False
     second = store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, now=NOW)
     assert second.exhausted is True
-    # The live owner's resume stops at the bound (its first unverified step); its claim is untouched.
-    assert resume(store, claimed) == ResumeOutcome("exhausted", 0, "attempts")
+    # The live owner's resume stops at the bound (its first unverified child: the read before it is passed over); its claim is untouched.
+    assert resume(store, claimed) == ResumeOutcome("exhausted", 1, "attempts")
     assert store.admissions.get(admission_id=admission_id).status == "started"
     # Past the bound a fail counts no third attempt.
     assert store.checkpoints.fail(epoch=EPOCH, admission_id=admission_id, generation=generation, step=1, now=NOW).exhausted
@@ -528,18 +528,23 @@ def test_tampered_plan_is_held(seeded):
     assert _steps(path) == [(0, "recorded")]
 
 
-def test_an_unrecorded_read_cannot_be_resumed(seeded, backend, scope_a):
+def test_an_unrecorded_read_is_lost_not_redone_and_never_bars_the_children_behind_it(seeded, backend, scope_a):
     def seed(db, epoch):
         claimed = claimed_with_follower(db, epoch, follower=False)
-        register_plan(db, claimed, [read_step("inventory")])
+        register_plan(db, claimed, [read_step("inventory"), child_step("d-1"), read_step("orders"), child_step("d-2")])
+        dispatch(db.store, "d-1", state="completed", result=CHILD_RESULT)
+        dispatch(db.store, "d-2", state="completed", result={"answer": "second"})
         return claimed
 
     path, store, claimed = seeded(seed)
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    before = dump(path, EVERY_TABLE)
-    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "unrecorded")
-    assert dump(path, EVERY_TABLE) == before
+    # The reads nobody recorded hold nothing: each child behind them is recovered, and the plan is ready without them.
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 1, None)
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("progress", 3, None)
+    assert resume(store, claimed, epoch=epoch) == ResumeOutcome("ready", None, None)
+    assert [(a.step, a.kind) for a in artifacts_of(store, claimed)] == [(1, "child"), (3, "child")]
+    assert _steps(path) == [(1, "recovered"), (3, "recovered")]
 
 
 def test_a_started_claim_of_another_owner_is_left_alone(seeded, backend, scope_a):

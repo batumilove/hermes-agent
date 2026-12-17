@@ -109,10 +109,15 @@ def _steps(conn, admission_id: str, owner_epoch: int, generation: int) -> dict[i
         f"SELECT * FROM checkpoint_steps WHERE {_PLAN_KEY}", (admission_id, owner_epoch, generation))}
 
 
-def _recorded_before(conn, admission_id: str, owner_epoch: int, generation: int, step: int) -> int:
-    """How many of the steps before ``step`` are recorded or recovered (a step never touched has no row)."""
-    return conn.execute(f"SELECT COUNT(*) FROM checkpoint_steps WHERE {_PLAN_KEY} AND step<? AND state!='open'",
-                        (admission_id, owner_epoch, generation, step)).fetchone()[0]
+def _open_before(states, planned, step: int) -> int | None:
+    """The first ``child`` or ``effect`` step before ``step`` still open (a step never touched has no row), else
+    ``None``: the ordering rule is theirs, and only a ``child`` or ``effect`` answers it. A ``read``'s value is its
+    own, so a read neither waits for what stands before it nor holds anything behind it."""
+    for index in range(step):
+        state = states.get(index)
+        if planned[index].kind != "read" and (state is None or state["state"] == "open"):
+            return index
+    return None
 
 
 def _record(plan) -> CheckpointRecord | None:
@@ -236,7 +241,8 @@ def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks,
     owner_epoch, scope = plan["owner_epoch"], plan["scope"]
     states = _steps(conn, admission_id, owner_epoch, generation)
     if plan["exhausted"]:
-        first_open = next((i for i in range(len(steps)) if i not in states or states[i]["state"] != "recovered"), None)
+        first_open = next((i for i, step in enumerate(steps) if step.kind != "read"
+                           and (i not in states or states[i]["state"] != "recovered")), None)
         return ResumeOutcome("exhausted", first_open, "attempts"), None
     if plan["expires_at"] <= now:
         return ResumeOutcome("hold", None, "expired"), None
@@ -249,7 +255,7 @@ def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks,
                 continue
             return ResumeOutcome("progress", index, None), ("recover", index, owner_epoch, state["value"], state["digest"])
         if step.kind == "read":
-            return ResumeOutcome("hold", index, "unrecorded"), None
+            continue  # a read nobody recorded is lost, never redone here and never a bar for the steps behind it
         if step.kind == "child":
             ledger = conn.execute(_LEDGER_SQL, (step.name,)).fetchone()
             if ledger is None or ledger["state"] == "running" or not _bound(conn, ledger, scope):
@@ -366,7 +372,7 @@ class SQLiteCheckpointRepository:
                 if stored != state["value"]:
                     raise _conflict("value")
                 return plan, state, None
-            if _recorded_before(conn, admission_id, plan["owner_epoch"], generation, step) != step:
+            if kind != "read" and _open_before(_steps(conn, admission_id, plan["owner_epoch"], generation), planned, step) is not None:
                 raise _conflict("step")
             return plan, state, kind
 
@@ -484,12 +490,13 @@ class SQLiteCheckpointRepository:
                 return plan, None
             if plan["expires_at"] <= clock:
                 raise _conflict("plan", "expired")
-            if step >= len(decode_steps(plan["steps_json"]) or ()):
+            planned = decode_steps(plan["steps_json"]) or ()
+            if step >= len(planned):
                 raise AuthorityRefusal("invalid_params", field="step")
             state = _step(conn, admission_id, plan["owner_epoch"], generation, step)
             if state is not None and state["state"] != "open":
                 raise _conflict("step")
-            if _recorded_before(conn, admission_id, plan["owner_epoch"], generation, step) != step:
+            if _open_before(_steps(conn, admission_id, plan["owner_epoch"], generation), planned, step) is not None:
                 raise _conflict("step")
             return plan, state
 
