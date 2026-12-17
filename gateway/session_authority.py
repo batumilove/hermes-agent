@@ -47,6 +47,14 @@ native_write_started = ContextVar('native_write_started', default=False)
 messaging_admission = ContextVar('messaging_admission', default=None)
 
 
+def _claim_map(authority):
+    """The authority's live claim map (session id -> ``(admission_id, generation)``) for the continuity seam. A test's
+    partial authority that carries none (the drain is driven on fakes that set ``executing`` by hand) answers a
+    throwaway map; an empty map is still the authority's own, never a throwaway."""
+    claims = getattr(authority, 'claims', None)
+    return {} if claims is None else claims
+
+
 def admission_row(record):
     """The admission row dict of *record* (None stays None) that the drain, the settlement and the
     producers read; a claim's row keeps its ``transcript_mark``."""
@@ -1614,12 +1622,6 @@ class SessionAuthority:
             except STORE_FAILURES:
                 await asyncio.sleep(1.0)
 
-    def _claim_map(self):
-        """The authority's live claim map (session id -> ``(admission_id, generation)``) for the continuity seam; a
-        test's partial authority that carries none answers a throwaway map, as ``executing`` is set on such fakes by hand."""
-        claims = getattr(self, 'claims', None)  # an empty map is still the authority's own: never a throwaway
-        return {} if claims is None else claims
-
     def _stamp_claim(self, ref, live, row):
         """The claim's execution stamp, in the same tracked task as its commit: no observer (or
         retirement's join) ever sees a committed claim that no execution stamp names."""
@@ -1629,7 +1631,7 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
-                self._claim_map()[ref.session_id] = (row['admission_id'], row['generation'])
+                _claim_map(self)[ref.session_id] = (row['admission_id'], row['generation'])
                 from gateway.session_automation import admission_display
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
@@ -1766,7 +1768,7 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
-                    self._claim_map().pop(ref.session_id, None)
+                    _claim_map(self).pop(ref.session_id, None)
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
