@@ -704,6 +704,8 @@ gateway:
     owner_hint_env: "add hozzá az azonosítót a {env_var} változóhoz a {home}/.env fájlban, és indítsd újra az átjárót"
     owner_hint_generic: "add hozzá az azonosítót a platform engedélyezett felhasználóinak listájához, és indítsd újra az átjárót"
     owner_notice: "Eldobtam egy ismeretlen {platform} felhasználó ({who}) üzenetét. Ha te vagy az, vagy valaki, akiben megbízol, {allowlist}; vagy állítsd be az `unauthorized_dm_behavior: pair` értéket a(z) {platform} platformhoz a {home}/config.yaml fájlban, hogy az ismeretlen feladók párosítókódot kapjanak, amit a `hermes pairing approve {platform} <code>` paranccsal hagyhatsz jóvá."
+  quarantine:
+    owner_notice: "Karanténba került egy ismeretlen feladó üzenete a(z) {platform} platformon (címke: {tag}). Semmi sem futott le, és nem ment ki válasz. Ellenőrzéshez használd ezt a parancsot: `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:

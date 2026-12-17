@@ -694,6 +694,8 @@ gateway:
     owner_hint_env: "adicione o ID a {env_var} em {home}/.env e reinicie o gateway"
     owner_hint_generic: "adicione o ID à lista de usuários permitidos desta plataforma e reinicie o gateway"
     owner_notice: "Mensagem descartada do usuário {platform} não reconhecido {who}. Se for você ou alguém de confiança, {allowlist}; ou defina `unauthorized_dm_behavior: pair` para {platform} em {home}/config.yaml para que remetentes desconhecidos recebam um código de pareamento que você pode aprovar com `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Uma mensagem de um remetente desconhecido em {platform} foi colocada em quarentena (etiqueta {tag}). Nada foi executado e nenhuma resposta foi enviada. Para revisá-la, use `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} de {total})"
   clarify:

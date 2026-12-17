@@ -694,6 +694,8 @@ gateway:
     owner_hint_env: "kimliği {home}/.env içindeki {env_var} değişkenine ekleyip gateway'i yeniden başlatın"
     owner_hint_generic: "kimliği bu platformun izinli kullanıcılar listesine ekleyip gateway'i yeniden başlatın"
     owner_notice: "Tanınmayan {platform} kullanıcısı {who} tarafından gönderilen bir mesaj yoksayıldı. Bu sizseniz veya güvendiğiniz biriyse {allowlist}; ya da bilinmeyen göndericilerin `hermes pairing approve {platform} <code>` ile onaylayabileceğiniz bir eşleştirme kodu alması için {home}/config.yaml içinde {platform} için `unauthorized_dm_behavior: pair` ayarlayın."
+  quarantine:
+    owner_notice: "{platform} üzerinde tanınmayan bir göndericiden gelen mesaj karantinaya alındı (etiket: {tag}). Hiçbir şey çalıştırılmadı ve yanıt gönderilmedi. İncelemek için `hermes quarantine list` komutunu kullanın."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:

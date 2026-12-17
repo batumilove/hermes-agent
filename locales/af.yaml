@@ -694,6 +694,8 @@ gateway:
     owner_hint_env: "voeg die ID by {env_var} in {home}/.env en herbegin die gateway"
     owner_hint_generic: "voeg die ID by hierdie platform se toegelate-gebruikerslys en herbegin die gateway"
     owner_notice: "'n Boodskap van onbekende {platform}-gebruiker {who} is laat val. As dit jy is of iemand wat jy vertrou, {allowlist}; of stel `unauthorized_dm_behavior: pair` vir {platform} in {home}/config.yaml sodat onbekende senders 'n koppelkode ontvang wat jy met `hermes pairing approve {platform} <code>` kan goedkeur."
+  quarantine:
+    owner_notice: "’n Boodskap van ’n onbekende afsender op {platform} is in kwarantyn geplaas (etiket {tag}). Niks is uitgevoer nie en geen antwoord is gestuur nie. Hersien met `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} van {total})"
   clarify:

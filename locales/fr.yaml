@@ -800,6 +800,8 @@ gateway:
     owner_hint_env: "ajoutez l'ID à {env_var} dans {home}/.env et redémarrez le gateway"
     owner_hint_generic: "ajoutez l'ID à la liste des utilisateurs autorisés de cette plateforme et redémarrez le gateway"
     owner_notice: "Message ignoré d'un utilisateur {platform} non reconnu : {who}. Si c'est vous ou une personne de confiance, {allowlist} ; ou définissez `unauthorized_dm_behavior: pair` pour {platform} dans {home}/config.yaml afin que les expéditeurs inconnus reçoivent un code d'appairage que vous pourrez approuver avec `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Un message provenant d’un expéditeur inconnu sur {platform} a été mis en quarantaine (étiquette {tag}). Rien n’a été exécuté et aucune réponse n’a été envoyée. Pour le consulter, utilisez `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} sur {total})"
   clarify:

@@ -700,6 +700,9 @@ gateway:
     owner_hint_generic: "add the ID to this platform's allowed-users list and restart the gateway"
     owner_notice: "Dropped a message from unrecognized {platform} user {who}. If that is you or someone you trust, {allowlist}; or set `unauthorized_dm_behavior: pair` for {platform} in {home}/config.yaml so unknown senders receive a pairing code you can approve with `hermes pairing approve {platform} <code>`."
 
+  quarantine:
+    owner_notice: "Quarantined a message from an unrecognized {platform} sender (tag {tag}). Nothing was run or replied. Review with `hermes quarantine list`."
+
   picker:
     page_info: " ({start}–{end} of {total})"
 

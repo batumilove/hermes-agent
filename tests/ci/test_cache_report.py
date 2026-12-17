@@ -79,3 +79,17 @@ def test_bytes_kib_range() -> None:
     assert _bytes(1023) == "1,023 B"
     assert _bytes(-1023, signed=True) == "-1,023 B"
     assert _bytes(None) == "unknown"
+
+
+def test_render_cache_html_with_null_and_step_job_urls() -> None:
+    from scripts.ci.cache_report import render_cache_html
+
+    def entry(index, job_url):
+        return {"job": "build", "name": "Cache linux", "identity": f"Cache linux #{index}",
+                "step_number": 4, "job_url": job_url, "restore_status": "miss",
+                "restore_warnings": [], "warnings": []}
+
+    html = render_cache_html(
+        {"cache_data": {"entries": [entry(1, None), entry(2, "https://example.com/jobs/7")]}}, None)
+    assert "<td>unavailable</td>" in html
+    assert '<a href="https://example.com/jobs/7#step:4:1">view step</a>' in html
