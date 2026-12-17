@@ -555,6 +555,67 @@ class SQLiteCheckpointRepository:
                 return found
             return holder._execute_write(write)
 
+    def declare_effect(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep,
+                       now: float | None = None) -> CheckpointRecord:
+        """``extend``'s fence and write for one ``effect`` step with its digest: declared before it runs."""
+        if not isinstance(step, CheckpointStep) or step.kind != "effect":
+            raise AuthorityRefusal("invalid_params", field="kind")
+        if not step.digest:
+            raise AuthorityRefusal("invalid_params", field="digest")
+        validate_steps([step])
+        _admission_id(admission_id)
+        _given(now)
+        holder = self._store.holder()
+
+        def standing(conn, clock):
+            """``(plan, planned)`` under the ``extend`` fence; the exact retry (the plan already holding the step with
+            that digest) is admitted as it is, another digest for its name conflicts."""
+            row = _live_claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            if not plan["active"]:
+                raise _conflict("plan", "inactive")
+            if plan["exhausted"]:
+                raise _conflict("plan", "exhausted")
+            if plan["expires_at"] <= clock:
+                raise _conflict("plan", "expired")
+            planned = decode_steps(plan["steps_json"])
+            if planned is None:
+                raise _conflict("plan", "provenance")
+            for existing in planned:
+                if (existing.kind, existing.name) == (step.kind, step.name):
+                    if existing.digest != step.digest:
+                        raise _conflict("digest")
+                    return plan, planned  # the exact retry: the plan already holds it with that digest
+            if len(planned) >= CHECKPOINT_PLAN_MAX_STEPS:
+                raise AuthorityRefusal("invalid_params", field="steps")
+            return plan, planned
+
+        def decide(conn, clock):
+            _plan_, planned = standing(conn, clock)
+            return _record(_plan_) if step in planned else None
+
+        def write(conn):
+            clock = _clock(now)
+            plan, planned = standing(conn, clock)
+            if step in planned:
+                return _record(plan)
+            planned = planned + (step,)
+            steps_text = canonical_dumps([[s.kind, s.name, s.digest] for s in planned])
+            provenance = plan_provenance(admission_id=admission_id, owner_epoch=plan["owner_epoch"], generation=generation,
+                                         scope=plan["scope"], steps=planned, max_attempts=plan["max_attempts"],
+                                         expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
+            conn.execute(f"UPDATE checkpoint_plans SET steps_json=?,provenance=? WHERE {_PLAN_KEY}",
+                         (steps_text, provenance, admission_id, plan["owner_epoch"], generation))
+            return _record(_plan(conn, admission_id, plan["owner_epoch"], generation))
+
+        with refused():
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
+            return holder._execute_write(write)
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         _admission_id(admission_id)
         _given(now)
