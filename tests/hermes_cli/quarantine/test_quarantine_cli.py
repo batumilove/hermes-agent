@@ -101,3 +101,13 @@ def test_unknown_action_prints_usage(monkeypatch, tmp_path, capsys):
     quarantine_command(Namespace(quarantine_action=None))
 
     assert "hermes quarantine" in capsys.readouterr().out
+
+
+def test_terminal_controls_are_inert_in_list_and_show(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    row = QuarantineInbox(tmp_path).record(platform="whatsapp", sender_id=STRANGER,
+                                          text="hello\x1b[2J\u202eend", sender_name="name\x07")
+    for action in ("list", "show"):
+        quarantine_command(Namespace(quarantine_action=action, limit=1, id=row["id"]))
+        out = capsys.readouterr().out
+        assert "hello" in out and not any(c in out for c in "\x1b\u202e\x07")

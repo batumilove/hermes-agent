@@ -364,7 +364,46 @@ export function appendMediaFailureNote(content, failures) {
   return content ? `${content}\n${note}` : note;
 }
 
-export async function extractBridgeEvent({
+// Keep only a bounded, short-lived reference to the incoming envelope. The
+// authenticated adapter releases it only after the gateway approves the sender.
+export function createDeferredMedia(limit) {
+  const pending = new Map();
+  function take(id) {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    return entry.load;
+  }
+  return {
+    add(load) {
+      if (pending.size >= limit) take(pending.keys().next().value);
+      const id = randomBytes(16).toString('hex');
+      const timer = setTimeout(() => take(id), 120000);
+      timer.unref();
+      pending.set(id, { load, timer });
+      return id;
+    },
+    take,
+  };
+}
+
+export async function extractBridgeEvent(options) {
+  const { deferredMedia, rememberApproved, ...input } = options;
+  if (!deferredMedia) return buildBridgeEvent(input);
+  // Do not resolve quotes or download anything until the adapter authorizes the
+  // sender. Resolve again on release so earlier messages in this batch exist.
+  const event = await buildBridgeEvent({ ...input, downloadMedia: undefined, lookupQuotedMedia: undefined });
+  event.deferredMediaId = deferredMedia.add(async () => {
+    const approved = await buildBridgeEvent(input);
+    const { body, hasMedia, mediaType, mediaUrls, quotedMediaUrls, quotedMediaType, quotedText } = approved;
+    rememberApproved({ body, hasMedia, mediaType, mediaUrls });
+    return { body, mediaUrls, quotedMediaUrls, quotedMediaType, quotedText };
+  });
+  return event;
+}
+
+async function buildBridgeEvent({
   msg,
   chatId,
   senderId,
