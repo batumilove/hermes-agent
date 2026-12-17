@@ -29,6 +29,12 @@ def test_markdown_parity_heading_is_descriptive_not_a_fresh_claim():
     assert not _warns("## 7. Merged source and deployed runtime parity — PASS")
 
 
+_SCHEDULER_ROW = (
+    "| Scheduler state | **PASS** | Producer `4f24a9fee88b` remains enabled "
+    "and scheduled every 60 minutes; latest status `ok`, failure streak `0`. |"
+)
+
+
 @pytest.mark.parametrize(
     "response",
     [
@@ -59,10 +65,9 @@ def test_typographic_denial_does_not_hide_a_separate_affirmative_claim():
             "is enabled and scheduled; no separate activation record is in scope."
         ),
         "Production cron: olah-health-monitor is enabled and scheduled every 30 minutes.",
-        (
-            "| Scheduler state | **PASS** | Producer `4f24a9fee88b` remains enabled "
-            "and scheduled every 60 minutes; latest status `ok`, failure streak `0`. |"
-        ),
+        _SCHEDULER_ROW,
+        "Then I haven’t scheduled the cron job.",
+        "Then scheduled maintenance was discussed for the cron job.",
         "Current scheduler state: the cron job is enabled and scheduled every hour.",
     ],
 )
@@ -84,6 +89,10 @@ def test_coordinated_present_state_cron_description_does_not_require_evidence(re
             "The scheduler remains enabled and scheduled every 60 minutes, "
             "then scheduled the cron job."
         ),
+        "Then scheduled the cron job.",
+        _SCHEDULER_ROW + " Then scheduled the cron job.",
+        _SCHEDULER_ROW + "\nThen scheduled the cron job.",
+        _SCHEDULER_ROW + "\n\nThen scheduled the cron job.",
         "The release is ready and deployed to production.",
         "The file is ready and uploaded to S3.",
         "The GitHub issue is ready and created on GitHub.",
