@@ -46,6 +46,14 @@ native_write_started = ContextVar('native_write_started', default=False)
 messaging_admission = ContextVar('messaging_admission', default=None)
 
 
+def _claim_map(authority):
+    """The authority's live claim map (session id -> ``(admission_id, generation)``) for the continuity seam. A test's
+    partial authority that carries none (the drain is driven on fakes that set ``executing`` by hand) answers a
+    throwaway map; an empty map is still the authority's own, never a throwaway."""
+    claims = getattr(authority, 'claims', None)
+    return {} if claims is None else claims
+
+
 def admission_row(record):
     """The admission row dict of *record* (None stays None) that the drain, the settlement and the
     producers read; a claim's row keeps its ``transcript_mark``."""
@@ -229,6 +237,7 @@ class SessionAuthority:
         self.retired = False
         self._classic_evict_at = {}  # route -> last leaked/reaped-slot eviction check (monotonic)
         self.executing = {}  # session id -> generation whose execution is in progress (publish fence)
+        self.claims = {}  # session id -> (admission_id, generation) of the claim in progress: its continuity plan's key
         self._loop = None
         self._stopping = False
         self._pending_retry_tasks = set()
@@ -1222,6 +1231,11 @@ class SessionAuthority:
         captured = self.pending_results.get(admission_id)
         store = authority_persistence(self)
         before = store.admissions.get(admission_id=admission_id)
+        if before is not None and before.status == 'unknown':
+            # The lost turn's plan advances over its verified evidence before the admission settles: once terminal
+            # its plan is held published, and a plan boot's budget deferred would never be resumed otherwise.
+            from gateway.session_continuity import resume_admission_plan
+            await asyncio.to_thread(resume_admission_plan, store, self.epoch, admission_id, generation)
         prepared = None
         if captured is not None and before is not None and before.status == 'unknown':
             from gateway.session_results import prepare_result
@@ -1612,6 +1626,7 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
+                _claim_map(self)[ref.session_id] = (row['admission_id'], row['generation'])
                 from gateway.session_automation import admission_display
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
@@ -1748,6 +1763,7 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
+                    _claim_map(self).pop(ref.session_id, None)
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
@@ -1925,9 +1941,16 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     epoch = await asyncio.to_thread(persistence.runtime.begin_epoch, instance_id=instance_id)
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await asyncio.to_thread(persistence.admissions.recover, epoch=epoch)
+    # Every lost turn's plan advances over its verified evidence (completed children become artifacts) before any
+    # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step, on a
+    # budget, and a store failure there is logged and never holds up boot.
+    from gateway.session_continuity import continuity_at_boot, log_continuity_metrics, resume_recovered_plans, set_dispatch_hook
+    await continuity_at_boot(resume_recovered_plans, persistence, epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
+    await continuity_at_boot(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
+    await continuity_at_boot(log_continuity_metrics, persistence)  # the acceptance counters, once per boot
     await asyncio.to_thread(backfill_legacy_session_owners, persistence)
     await asyncio.to_thread(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
@@ -1937,6 +1960,9 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
     authority._loop = asyncio.get_running_loop()
+    # A child this owner dispatches under a live claim joins that claim's continuity plan (classic turns; the
+    # hook reads the authority's claim map on the dispatch thread and never vetoes a committed delegation).
+    set_dispatch_hook(store_key, persistence, epoch, authority.claims, resolve=authority.logical_owner)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)
