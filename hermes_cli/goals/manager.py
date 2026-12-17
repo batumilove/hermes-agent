@@ -1286,7 +1286,9 @@ class GoalManager:
             self._state.round += 1
             self._state.resume_context = None  # a deliberate new round starts without a stale clearing context
         elif cleared_response is not None:
-            self._state.resume_context = _truncate(cleared_response, 1500) or None
+            # str(), not the value as given: the gateway hands the hook a FinalResponseHandoff, a str
+            # subclass whose dataclass fields make asdict()'s deepcopy of the stored state raise.
+            self._state.resume_context = _truncate(str(cleared_response or ""), 1500) or None
             prompt = self.next_continuation_prompt()
             if prompt:
                 self._state.pending_continuation = PendingGoalContinuation(
