@@ -3781,3 +3781,22 @@ patches:
   retirement: Remove when upstream ships an equivalent claim-bound, status-preserving continuity authority for lost
     turns (verified reads reused, completed children recovered, effects reconciled by authoritative readback) with
     the same barrier, FIFO and approval guarantees on both backends.
+
+- id: deploy-branch-push-guards
+  kind: operations
+  rationale: Run the dependency vulnerability gate and the Nix fixed-output hashes on every push to a
+    deploy/* branch. Those branches take merges without a push-triggered run, since pull request heads
+    carry the checks and nothing observes the branch between merges, so a dependency or lockfile
+    regression lands unobserved until the next PR (the semver port needed a follow-up pnpm-deps-hash
+    fix on the deploy branch). The gate reuses osv-scanner.yml and the Nix lane reuses nix.yml, whose
+    store cache now saves and purges from main only, as its comment already stated, so a deploy push
+    restores the main cache and writes nothing. The commit-threading guard allowlists that main-only
+    ref comparison in its cache step, because the cache scope is not a commit under test.
+  paths:
+  - .github/workflows/deploy-branch-guards.yml
+  - tests/ci/test_stable_release_commit_threading.py
+  tests:
+  - python3 scripts/check_fork_delta.py
+  - scripts/run_tests.sh tests/ci/test_stable_release_commit_threading.py
+  - python3 -c "import pathlib, yaml; [yaml.safe_load(p.read_text()) for p in pathlib.Path('.github/workflows').glob('*.yml')]"
+  retirement: Remove when deploy branches are cut from main on every release and the ci.yaml push trigger covers them, or when the deploy line is retired.
