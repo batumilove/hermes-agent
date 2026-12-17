@@ -19,7 +19,7 @@ def _stub_refine(monkeypatch, refine, live, sid, review):
     from gateway import session_tui_side, session_policy, session_local_recovery
     from agent import background_review
     from run_agent import AIAgent
-    authority = SimpleNamespace(profile_id='p', sessions={sid: live},
+    authority = SimpleNamespace(profile_id='p', sessions={sid: live}, executing={}, claims={},
         persistence=SimpleNamespace(messages=SimpleNamespace(
             read_conversation=lambda *a, **k: [SimpleNamespace(as_openai_message=lambda: {'role': 'user', 'content': 'h'})])))
     monkeypatch.setattr(refine, '_local_session', lambda r, s: (authority, live))
@@ -98,7 +98,7 @@ async def test_new_turn_cancels_the_cold_refine_review(monkeypatch):
     try:
         await refine.refine_local_session(object(), live.source, None)
         wait_until(lambda: started, what='the review started')
-        owner = SimpleNamespace(executing={})
+        owner = SimpleNamespace(executing={}, claims={})
         result = await SessionAuthority._execute_claimed(owner, SessionRef('p', sid), live, {'admission_id': 'a'})
     finally:
         for thread in threads:
