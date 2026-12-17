@@ -1926,17 +1926,10 @@ def route_classified_error(
                 return _verdict("break")
         # Compression exhausted or didn't help: fall through to normal error handling.
 
-    # Eager fallback: rate-limit/billing switch immediately (primary won't recover in
-    # the retry window); transport errors get 1 retry first.
+    # Transport failures get one retry unless the proxy identified exhausted quota.
     is_rate_limited = classified.reason in _RATE_LIMIT_REASONS
-    # Some relays wrap upstream output-cap 400s as 429 (rate_limit). Only the max_tokens
-    # clamp fixes it. Parsed once; gates the eager-fallback exemption and overflow entry.
-    # Relay-wrapped output-cap errors: some gateways wrap an upstream "[400]: max_tokens (...) exceeds
-    # model's maximum output tokens (...)" as HTTP 429, which classifies as rate_limit. The failure is a
-    # deterministic request-shape problem — falling back to another provider (or burning generic retries)
-    # can't fix it, but the output-cap clamp below can, in one retry (#72281). Parse once here; the result
-    # gates both the eager-fallback exemption and the widened is_context_length_error entry, and is reused
-    # as available_out inside the handler.
+    # A relay may wrap an output-cap 400 as a 429. Let the max_tokens clamp
+    # use the parsed budget before spending a fallback slot (#72281).
     _wrapped_output_cap_budget = (
         parse_available_output_tokens_from_error(error_msg)
         if classified.reason == FailoverReason.rate_limit else None
