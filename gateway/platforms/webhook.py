@@ -327,6 +327,7 @@ class WebhookAdapter(BasePlatformAdapter):
         validate_coalesce_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
+        self._inbound_stopped = False
         self._reload_dynamic_routes()
         for name, route in self._routes.items():
             self._validate_route(name, route)
@@ -356,6 +357,11 @@ class WebhookAdapter(BasePlatformAdapter):
                     self._port, ", ".join(self._routes.keys()) or "(none configured)")
         self._wire_plugin_handlers(None)
         return True
+
+    async def stop_inbound(self) -> None:
+        """Refuse new work before the gateway withdraws the admission handler."""
+        self._inbound_stopped = True
+        await self._coalescer.flush()
 
     async def disconnect(self) -> None:
         await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
@@ -740,6 +746,10 @@ class WebhookAdapter(BasePlatformAdapter):
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
+        if getattr(self, "_inbound_stopped", False):
+            response = _json_error("Gateway draining; retry this delivery", 503)
+            response.headers["Retry-After"] = "15"
+            return response
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves

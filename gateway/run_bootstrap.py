@@ -648,6 +648,14 @@ async def _start_gateway_shutdown_tail(
     _signal_initiated_shutdown: list) -> bool:
     """Post-``wait_for_shutdown`` teardown; returns the process exit verdict (True = exit 0)."""
     from gateway.run import (_CRON_SHUTDOWN_DRAIN_TIMEOUT, _HOUSEKEEPING_SHUTDOWN_DRAIN_TIMEOUT, _await_thread_exit, _best_effort, _resolve_gateway_exit_verdict, _shutdown_mcp_servers_nonblocking, _stop_cron_provider)
+    import asyncio
+    deadline = getattr(runner, "_shutdown_tail_deadline", None)
+
+    def remaining(limit: float, reserve: float = 0.0) -> float:
+        if not isinstance(deadline, (int, float)):
+            return limit  # startup aborted before a shutdown budget was established
+        return min(limit, max(0.0, deadline - asyncio.get_running_loop().time() - reserve))
+
     # Control socket first: once shutdown begins we are no longer a truthful "serving here" answer and a
     # successor must be able to bind. Early-exit paths rely on the atexit cleanup_files hook instead.
     if _control_server is not None:
@@ -672,19 +680,21 @@ async def _start_gateway_shutdown_tail(
     cron_stop.set()
     getattr(runner, "_cron_ticker_stop", cron_stop).set()  # off the runner: a warm-pool claim swaps all three live
     _stop_cron_provider(getattr(runner, "_cron_provider", cron_provider))
-    if not await _await_thread_exit(getattr(runner, "_cron_thread", cron_thread), timeout=_CRON_SHUTDOWN_DRAIN_TIMEOUT):
-        logger.warning("Cron ticker did not exit within %.0fs of shutdown — an in-flight "
-                       "delivery may have been dropped.", _CRON_SHUTDOWN_DRAIN_TIMEOUT)
-    await _await_thread_exit(housekeeping_thread, timeout=_HOUSEKEEPING_SHUTDOWN_DRAIN_TIMEOUT)
+    # The drain has already waited for cron. Leave up to five seconds for
+    # transport cleanup instead of granting the ticker a fresh 65 seconds.
+    cron_wait = remaining(_CRON_SHUTDOWN_DRAIN_TIMEOUT, 5.0)
+    if not await _await_thread_exit(getattr(runner, "_cron_thread", cron_thread), timeout=cron_wait):
+        logger.warning("Cron ticker still active after %.2fs of final shutdown wait", cron_wait)
+    await _await_thread_exit(housekeeping_thread, timeout=remaining(_HOUSEKEEPING_SHUTDOWN_DRAIN_TIMEOUT, 5.0))
 
     # Stop the planned-stop watcher (daemon=True so this is belt-and-suspenders).
     _planned_stop_watcher_stop.set()
-    _planned_stop_watcher_thread.join(timeout=2)
+    _planned_stop_watcher_thread.join(timeout=remaining(2.0, 5.0))
 
     # Never suppressed: a raise here is a real teardown failure (it once hid a changed signature,
     # leaving every MCP connection and the shared loop up while the gateway reported a clean exit).
     try:
-        await _shutdown_mcp_servers_nonblocking(config=getattr(runner, "config", None))
+        await _shutdown_mcp_servers_nonblocking(timeout=remaining(5.0), config=getattr(runner, "config", None))
     except Exception:
         logger.warning("MCP shutdown failed; connections may be left open", exc_info=True)
 

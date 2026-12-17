@@ -804,6 +804,8 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     STOP_TAIL_RESERVE_SECONDS) is logged and left running for recovery. The stop sequence continues:
     the executor quiesce skips the DB close while a writer is live, and process exit releases
     the ownership lock, so raising here would only skip teardown until the watchdog forces the exit."""
+    loop = asyncio.get_running_loop()
+    stop_deadline = None if budget is None else loop.time() + budget
     authorities = _authorities(runner)
     stop_managed_turns(runner, reason)
     from gateway.session_llm_oneshot import stop as stop_oneshots
@@ -830,10 +832,22 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
                            getattr(authority, 'profile_id', '?'))
     # Work settled above. ACP has no per-session destroy,
     # so the stop is the end of every ACP session nobody is viewing (#118216).
+    # Reserve time for ticket revocation, API stop and adapter teardown. The
+    # entire sweep shares one deadline across all served profiles.
+    sweep_deadline = loop.time() + 2.0
+    if stop_deadline is not None:
+        sweep_deadline = min(sweep_deadline, stop_deadline - 0.1)
     for authority in _authorities(runner):
         try:
             from gateway.session_acp_lifecycle import end_idle_acp_sessions
-            end_idle_acp_sessions(authority)
+            remaining = sweep_deadline - loop.time()
+            if remaining <= 0:
+                logger.warning("Skipping idle ACP cleanup at shutdown deadline")
+                break
+            await asyncio.wait_for(end_idle_acp_sessions(authority), timeout=remaining)
+        except TimeoutError:
+            logger.warning("Idle ACP cleanup exceeded shutdown budget")
+            break
         except Exception:
             # Best-effort bookkeeping: a store that cannot answer, or a module that no longer imports
             # (its tree replaced under this process), must not abort the stop sequence.

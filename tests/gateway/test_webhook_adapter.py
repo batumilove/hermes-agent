@@ -1380,3 +1380,15 @@ class TestBlankRouteSecretFailsClosed:
 )
 def test_is_usable_secret_classifies_configured_secrets(value, usable):
     assert _is_usable_secret(value) is usable
+
+
+@pytest.mark.asyncio
+async def test_draining_webhook_defers_authenticated_delivery_before_admission():
+    adapter = _make_adapter(routes={"incoming": {"secret": _INSECURE_NO_AUTH, "prompt": "test"}})
+    adapter._admit_agent_run = AsyncMock(return_value="accepted")
+    async with TestClient(TestServer(_create_app(adapter))) as cli:
+        await adapter.stop_inbound()
+        response = await cli.post("/webhooks/incoming", json={"event_type": "test"})
+        assert response.status == 503
+        assert int(response.headers["Retry-After"]) > 0
+        adapter._admit_agent_run.assert_not_awaited()
