@@ -31,7 +31,7 @@ from gateway.relay.obligation_replay import (
 from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
-    is_foreign_startup_conflict, is_global_startup_conflict,
+    is_foreign_startup_conflict, is_global_startup_conflict, resolve_systemd_timeout_stop_sec,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -1004,6 +1004,15 @@ class GatewayStartupMixin:
     def _start_log_systemd_timing_alignment(self) -> None:
         """Warn when systemd's TimeoutStopSec does not cover the drain window (a unit file from before
         an upgrade may encode the old default, so SIGKILL hits mid-drain). Never raises."""
+        # Publish the generated unit's stop budget before the live probe: on a loaded host the probe
+        # can be slow or fail, and without a budget the post-teardown waits ignore TimeoutStopSec.
+        if os.environ.get("INVOCATION_ID") and getattr(self, "_systemd_timeout_stop_s", None) is None:
+            self._systemd_timeout_stop_s = float(
+                resolve_systemd_timeout_stop_sec(
+                    self._restart_drain_timeout,
+                    getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
+                )
+            )
         with _log_suppressed(logging.DEBUG, "check_systemd_timing_alignment failed: %s"):
             from gateway.shutdown_forensics import check_systemd_timing_alignment
             _alignment = check_systemd_timing_alignment(

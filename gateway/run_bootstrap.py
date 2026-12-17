@@ -215,6 +215,7 @@ def _start_gateway_configure_logging(verbosity: Optional[int]) -> None:
 def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdown: list):
     """Build the SIGINT/SIGTERM handler; ``_signal_initiated_shutdown[0]`` records an unplanned signal."""
     from gateway.run import (_best_effort, _hermes_home, asyncio, logger, signal)
+    from gateway.run_exit_backstop import record_systemd_stop
     planned_stop_seen = [False]
 
     def shutdown_signal_handler(received_signal=None):
@@ -244,6 +245,10 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
             planned_stop = True
         _shutdown_ctx = _best_effort(_snapshot, "snapshot_shutdown_context failed: %s")
         sig_name = _shutdown_ctx["signal"] if _shutdown_ctx else None
+        # systemd stops the unit with SIGTERM and SIGKILLs at TimeoutStopSec: record the deadline
+        # once so the post-teardown waits stay inside the remaining budget.
+        if received_signal == signal.SIGTERM:
+            record_systemd_stop(runner)
 
         if planned_takeover:
             # The replacing gateway serves this home on: telling its home chats "shutting down" is

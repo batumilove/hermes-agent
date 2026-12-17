@@ -92,7 +92,7 @@ def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
 
     assert exc_info.value.code == 78
     remove_pid.assert_called_once_with()
-    release_lock.assert_called_once_with()
+    release_lock.assert_called_once_with(timeout=0.0)
 
 
 def _lingering_lifecycle(release):
@@ -258,3 +258,47 @@ def test_legacy_cli_gateway_entry_bounds_exit_when_a_worker_outlives_teardown(mo
 
     assert not worker.is_alive()
     assert codes[0] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout, elapsed, expected_grace, expected_cleanup", [
+    (None, 86.0, 10.0, 2.0),
+    (90.0, 1.0, 10.0, 2.0),
+    (90.0, 78.6, 4.4, 2.0),
+    (90.0, 84.5, 0.0, 0.5),
+    (90.0, 86.0, 0.0, 0.0),
+])
+async def test_systemd_exit_uses_remaining_stop_budget(monkeypatch, timeout, elapsed, expected_grace, expected_cleanup):
+    """A signal callback and teardown share one stop deadline across asyncio contexts."""
+    from gateway import run_bootstrap, run_exit_backstop as backstop
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    clock = [start]
+    runner = SimpleNamespace(_systemd_timeout_stop_s=timeout, _SYSTEMD_SHUTDOWN_MARGIN_S=5.0,
+                             stop=lambda: asyncio.sleep(0))
+    monkeypatch.setattr("gateway.status.consume_takeover_marker_for_self", lambda: False)
+    monkeypatch.setattr("gateway.status.consume_planned_stop_marker_for_self", lambda: True)
+    monkeypatch.setattr("gateway.shutdown_forensics.snapshot_shutdown_context", lambda sig: None)
+    armed = Mock()
+    monkeypatch.setattr(backstop, "arm_post_teardown_exit", armed)
+
+    async def lifecycle():
+        handler = run_bootstrap._start_gateway_make_shutdown_signal_handler(runner, [False])
+        loop.call_soon(handler, signal.SIGTERM)
+        await asyncio.sleep(0)
+        clock[0] += elapsed
+        # A second SIGTERM near the end of teardown cannot renew the deadline.
+        loop.call_soon(handler, signal.SIGTERM)
+        await asyncio.sleep(0)
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "time", lambda: clock[0])
+        assert await backstop.exit_after_teardown(lifecycle)
+    assert armed.call_args.args == (0,)
+    options = armed.call_args.kwargs
+    grace = options["grace_s"] if options["grace_s"] is not None else backstop.POST_TEARDOWN_EXIT_GRACE_S
+    cleanup = options.get("cleanup_timeout_s", backstop.POST_TEARDOWN_CLEANUP_TIMEOUT_S)
+    assert grace == pytest.approx(expected_grace)
+    assert cleanup == pytest.approx(expected_cleanup)
