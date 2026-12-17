@@ -204,6 +204,21 @@ def recording_nested_evidence(*, turn_id: str | None = None) -> Iterator[list[Si
         _NESTED_EVIDENCE_SINK.reset(token)
 
 
+def record_delegated_review(review, parent):
+    sink = _NESTED_EVIDENCE_SINK.get()
+    if not sink:
+        return
+    bucket, turn = sink
+    session = getattr(parent, "session_id", None)
+    if not session or session == review["session"] or turn == review["run"] or not turn or turn != getattr(parent, "_current_turn_id", None):
+        return
+    check = dict(review, name="independent review",
+                 conclusion="APPROVED" if review["verdict"] == "PASS" else "CHANGES_REQUESTED")
+    bucket.append(SideEffectReceipt(domain="github", action="delegated_review", kind="readback",
+                  outcome="succeeded", tool_name="delegate_task", turn_id=turn, repo=review["repo"],
+                  target=review["target"], revision=review["revision"], review_checks=(check,)))
+
+
 def record_nested_tool_evidence(tool_name: str, tool_args: Any, raw_result: Any) -> None:
     """Record host-side receipts for one nested sandbox RPC tool call."""
     sink = _NESTED_EVIDENCE_SINK.get()
@@ -294,6 +309,8 @@ def _matching_claim_scopes(
         for raw_clause in _ACTION_CLAUSE_SPLIT_RE.split(sentence):
             clause = raw_clause.strip()
             if not clause:
+                continue
+            if re.fullmatch(r"(?:the )?merged state[.!?]?", clause) and re.search(r"\bgithub returned the merge commit\b", sentence):
                 continue
             heading_scope = clause
             if re.fullmatch(r"\s*#{1,6}\s+\d+[.)]\s*", previous):
@@ -445,6 +462,13 @@ def _tool_result_succeeded(tool_name: str, content: Any) -> bool:
             succeeded = int(str(result.get("exit_code"))) == 0
         except (TypeError, ValueError):
             return False
+    elif tool == "delegate_task" and "results" in result:
+        entries = result["results"]
+        succeeded = isinstance(entries, list) and any(
+            isinstance(entry, dict) and entry.get("status") == "completed"
+            and entry.get("exit_reason") == "completed" and not entry.get("error")
+            for entry in entries
+        )
     elif tool == "execute_code":
         succeeded = status == "success"
         if "exit_code" in result:
@@ -799,6 +823,11 @@ def extract_side_effect_receipts(
         if cleaned:
             exe = cleaned[0].rsplit("/", 1)[-1].lower()
             if exe == "gh":
+                from agent.delegated_review import review_input
+                read = review_input(command, output)
+                if read and outcome == "succeeded" and not nested:
+                    receipts.append(SideEffectReceipt(domain="review_input", kind="readback", outcome=outcome,
+                                                      tool_name=tool, turn_id=turn_id, **read))
                 rec = _parse_gh_segment(
                     cleaned, output, outcome=outcome, tool_name=tool, turn_id=turn_id, nested=nested
                 )
@@ -893,7 +922,10 @@ def capture_tool_evidence_receipts(
     direct = extract_side_effect_receipts(
         tool_name, tool_args, raw_result, succeeded=succeeded, blocked=blocked, turn_id=turn_id,
     )
-    combined = [*direct, *(nested_receipts if not blocked else ())]
+    combined = list(direct)
+    if not blocked:
+        combined.extend(r for r in nested_receipts if r.action != "delegated_review"
+                        or (tool_name == "delegate_task" and succeeded))
     return tuple(r.to_dict() for r in combined)
 
 
@@ -975,9 +1007,22 @@ def _receipt_matches_claim(
     if revision is not None:
         if receipt.revision is None:
             return False
-        if not (receipt.revision.startswith(revision) or revision.startswith(receipt.revision)):
+        if not receipt.revision.startswith(revision):
             return False
     return True
+
+
+def _valid_review(rec: SideEffectReceipt) -> bool:
+    check = rec.review_checks[0]
+    return (
+        rec.kind == "readback" and rec.domain == "github"
+        and re.fullmatch(r"[a-f0-9]{40}", rec.revision or "") is not None
+        and all(check.get(k) == getattr(rec, k) for k in ("repo", "target", "revision"))
+        and all(isinstance(check.get(k), str) and check[k].strip() for k in ("reviewer", "session", "run", "base"))
+        and isinstance(check.get("findings"), list) and bool(check["findings"])
+        and check.get("verdict") in ("PASS", "FAIL")
+        and check.get("conclusion") == ("APPROVED" if check["verdict"] == "PASS" else "CHANGES_REQUESTED")
+    )
 
 
 def _collect_turn_evidence(
@@ -1002,6 +1047,12 @@ def _collect_turn_evidence(
                 if rec is None:
                     continue
                 if turn_id is not None and rec.turn_id != turn_id:
+                    continue
+                if rec.action == "delegated_review" and (
+                    tool != "delegate_task" or trusted_success is not True or rec.tool_name != tool
+                    or not rec.turn_id or not rec.repo or not rec.target or not rec.revision
+                    or len(rec.review_checks) != 1 or not _valid_review(rec)
+                ):
                     continue
                 receipts.append(rec)
                 if rec.outcome == "succeeded":
@@ -1107,6 +1158,12 @@ def _missing_github_readback_evidence(
     cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None
 ) -> bool:
     github_receipts = [r for r in receipts if r.domain == "github"]
+    for count in re.finditer(r"\ball (three|two|\d+) prs are merged\b", cleaned_response.lower()):
+        expected = {"three": "3", "two": "2"}.get(count[1], count[1])
+        merged = {(r.repo, r.target) for r in github_receipts if r.repo and r.target
+                  and r.action in ("pr_view", "pr_merge") and r.state == "MERGED" and r.outcome == "succeeded"}
+        if str(len(merged)) != expected:
+            return True
     for readback_match in _GITHUB_READBACK_VERIFY_RE.finditer(cleaned_response):
         prefix = cleaned_response[max(0, readback_match.start() - 40) : readback_match.start()]
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
@@ -1205,28 +1262,38 @@ def _extract_claimed_github_pairs(scope: str) -> list[tuple[str | None, str | No
 
 
 def _missing_independent_review_evidence(
-    cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None = None
+    cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None = None,
+    messages=(),
 ) -> bool:
     for match in _INDEPENDENT_REVIEW_CLAIM_RE.finditer(cleaned_response):
         prefix = cleaned_response[max(0, match.start() - 40) : match.start()]
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
             continue
         scope = _sentence_slice(cleaned_response, match.start(), match.end())
+        historical = re.search(
+            r"(?:^|[.!?]\s+)earlier in operation ([a-z0-9_-]+),\s*$", cleaned_response[:match.start()].lower()
+        )
+        candidates, operation = receipts, turn_id
+        if historical:
+            operation = historical.group(1)
+            boundary = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
+            prior = [m for m in messages[:boundary] if m.get("role") == "tool"]
+            _, candidates = _collect_turn_evidence(prior, turn_id=operation)
         for repo, target, revision in _extract_claimed_github_pairs(scope):
-            matching_checks = [
-                c
-                for rec in receipts
-                if _receipt_matches_claim(
-                    rec,
-                    required_kind=None,
-                    repo=repo,
-                    target=target,
-                    revision=revision,
-                    turn_id=turn_id,
-                )
-                for c in rec.review_checks
-            ]
-            if summarize_review_checks(matching_checks) != ReviewStatus.INDEPENDENT_APPROVED:
+            if historical and not (repo and target and revision and len(revision) == 40):
+                return True
+            groups = {}
+            for rec in candidates:
+                if not _receipt_matches_claim(rec, required_kind=None, repo=repo, target=target,
+                                              revision=revision, turn_id=operation):
+                    continue
+                if rec.action not in ("pr_view", "pr_checks", "delegated_review"):
+                    continue
+                if rec.action == "delegated_review" and revision and rec.revision != revision:
+                    continue
+                groups.setdefault((rec.repo, rec.target, rec.revision), []).extend(rec.review_checks)
+            if not groups or any(summarize_review_checks(checks) != ReviewStatus.INDEPENDENT_APPROVED
+                                 for checks in groups.values()):
                 return True
     return False
 
@@ -1252,7 +1319,7 @@ def evaluate_side_effect_evidence(
     ):
         missing.append("github")
 
-    if _missing_independent_review_evidence(cleaned_response, receipts, turn_id=turn_id):
+    if _missing_independent_review_evidence(cleaned_response, receipts, turn_id=turn_id, messages=messages):
         missing.append("independent_review")
 
     if _has_affirmative_side_effect_claim(
@@ -1413,12 +1480,18 @@ def build_side_effect_evidence_footer(
         .replace("\u2019", "'")
         .replace("\u2018", "'")
     )
-    github_receipts = [r for r in receipts if r.domain == "github" and r.outcome == "succeeded"]
+    github_receipts = [r for r in receipts if r.domain == "github"]
     if github_receipts and ({"github", "independent_review"} & set(decision.missing_evidence_for)):
         scoped = _scope_receipts_for_footer(cleaned, github_receipts, decision.missing_evidence_for, turn_id)
         if scoped:
-            report = build_outcome_report_from_receipts(scoped)
-            footer = f"{footer}\n{format_partial_outcome_report(report)}"
+            groups = {}
+            for rec in scoped:
+                key = (rec.repo, rec.target, rec.revision)
+                groups.setdefault(key, []).append(rec)
+            for key, group in groups.items():
+                report = build_outcome_report_from_receipts(group)
+                label = " ".join(x for x in key if x)
+                footer += f"\n- Target: {label}\n{format_partial_outcome_report(report)}"
     return footer
 
 
@@ -1450,12 +1523,10 @@ def _scope_receipts_for_footer(
     if not failing_claims:
         failing_claims = _extract_claimed_github_pairs(cleaned_response.lower())
     return [
-        r
-        for r in github_receipts
+        r for r in github_receipts
         if any(
-            _receipt_matches_claim(
-                r, required_kind=None, repo=repo, target=target, revision=rev, turn_id=turn_id
-            )
+            (not repo or r.repo == repo) and (not target or r.target == target)
+            and (not rev or (r.revision and r.revision.startswith(rev)))
             for repo, target, rev in failing_claims
         )
     ]

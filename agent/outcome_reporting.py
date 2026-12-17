@@ -29,6 +29,10 @@ class MilestoneStatus(str, Enum):
     """Concrete status for a single delivery milestone."""
 
     DONE = "done"
+    UNKNOWN = "unknown"
+    FAILED = "failed"
+    PENDING = "pending"
+    NOT_APPLICABLE = "n/a"
     NOT_DONE = "not_done"
     BLOCKED = "blocked"
     SKIPPED = "skipped"
@@ -143,7 +147,7 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
             reason=f"review check was {conclusion.lower()}; not independent review",
         )
 
-    if conclusion in _SUCCESS_STATES and _REVIEW_CHECK_RE.search(blob):
+    if conclusion in _SUCCESS_STATES and _REVIEW_CHECK_RE.search(name):
         return ReviewCheckClassification(
             name=name,
             status=ReviewStatus.INDEPENDENT_APPROVED,
@@ -197,15 +201,24 @@ _REVIEW_STATUS_TEXT: dict[ReviewStatus, str] = {
 def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcomeReport:
     """Derive a conservative six-stage PartialOutcomeReport from current-turn receipts."""
     stages: dict[OutcomeStage, MilestoneStatus] = {
-        stage: MilestoneStatus.NOT_DONE for stage in OutcomeStage
+        stage: MilestoneStatus.UNKNOWN for stage in OutcomeStage
     }
     notes: dict[OutcomeStage, str] = {}
     checks: list[Mapping[str, Any]] = []
 
     for rec in receipts:
-        if getattr(rec, "outcome", None) != "succeeded":
-            continue
         action = str(getattr(rec, "action", "") or "")
+        outcome = getattr(rec, "outcome", None)
+        if outcome != "succeeded":
+            stage = {"pr_merge": OutcomeStage.MERGED, "pr_create": OutcomeStage.OPEN_PR,
+                     "branch_push": OutcomeStage.PUBLISHED_BRANCH}.get(action)
+            if stage and stages[stage] != MilestoneStatus.DONE:
+                stages[stage] = {"failed": MilestoneStatus.FAILED, "blocked": MilestoneStatus.BLOCKED,
+                                 "pending": MilestoneStatus.PENDING, "not_applicable": MilestoneStatus.NOT_APPLICABLE
+                                 }.get(outcome, MilestoneStatus.UNKNOWN)
+            continue
+        if action == "pr_auto_merge_config" and stages[OutcomeStage.MERGED] == MilestoneStatus.UNKNOWN:
+            stages[OutcomeStage.MERGED] = MilestoneStatus.PENDING
         state = str(getattr(rec, "state", "") or "").upper()
         target = getattr(rec, "target", None)
         repo = getattr(rec, "repo", None)
@@ -216,6 +229,8 @@ def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcom
                 notes[OutcomeStage.PUBLISHED_BRANCH] = ref_note
         elif action == "pr_create" or (action == "pr_view" and state == "OPEN"):
             stages[OutcomeStage.OPEN_PR] = MilestoneStatus.DONE
+            if state == "OPEN" and stages[OutcomeStage.MERGED] == MilestoneStatus.UNKNOWN:
+                stages[OutcomeStage.MERGED] = MilestoneStatus.NOT_DONE
             if ref_note:
                 notes[OutcomeStage.OPEN_PR] = ref_note
         elif action == "pr_merge" or (action == "pr_view" and state == "MERGED"):
@@ -237,7 +252,7 @@ def format_partial_outcome_report(report: PartialOutcomeReport) -> str:
     """Render all six milestones and the independent-review status explicitly."""
     lines: list[str] = ["Outcome status:"]
     for stage in OutcomeStage:
-        status = report.stages.get(stage, MilestoneStatus.NOT_DONE)
+        status = report.stages.get(stage, MilestoneStatus.UNKNOWN)
         label = STAGE_LABELS[stage]
         note = str(report.notes.get(stage) or "").strip()
         suffix = f" ({note})" if note else ""
