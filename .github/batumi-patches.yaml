@@ -2320,6 +2320,16 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_ephemeral_telegram_topics.py tests/gateway/test_delivery.py
     tests/gateway/test_dm_topics.py
   retirement: Remove when upstream offers equivalent config and nonpersistent topic ownership.
+- id: telegram-rich-markdown-linebreak-performance
+  kind: core
+  rationale: Skip protected-region scans when a Telegram message cannot contain a fenced
+    block or pipe table, keeping long final lines of unclosed backtick runs within the CPU budget.
+  paths:
+  - plugins/platforms/telegram/rich_markdown.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
+  retirement: Remove when upstream handles unclosed backtick runs within the existing timing
+    limit while preserving hard breaks, fenced code and pipe tables.
 - id: telegram-cancellation-socket-ownership
   kind: core
   rationale: Close raw connect, TLS, response-header, and response-body streams under repeated caller
