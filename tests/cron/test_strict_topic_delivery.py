@@ -16,7 +16,7 @@ def test_scheduler_marks_topic_strict(monkeypatch):
     monkeypatch.setattr(delivery._origin, 'stamp_origin_discriminators', lambda *a: None)
     t = NS(job={'id': 'synthetic'}, thread_id='333907', platform=Platform.TELEGRAM,
            chat_id='407304892', runtime_adapter=None, loop=None, notify_delivery=True,
-           fresh_telegram_topic_assigned=False, run_session_id=None)
+           is_relay=False, shared_routes=False, fresh_telegram_topic_assigned=False, run_session_id=None)
     _, text, media = _live_route_metadata(t)
     assert text.get('strict_topic') is True
     assert media.get('strict_topic') is True
@@ -171,7 +171,7 @@ def test_ephemeral_topic_is_resolved_once_and_shared_by_text_media_and_seed(monk
     target = NS(job={'id': 'synthetic'}, platform=Platform.TELEGRAM,
                 platform_name='telegram', chat_id='407304892', thread_id='Cron: report',
                 runtime_adapter=NS(), loop=NS(), notify_delivery=True,
-                fresh_telegram_topic_assigned=True, run_session_id=None)
+                is_relay=False, shared_routes=False, fresh_telegram_topic_assigned=True, run_session_id=None)
     assert d._deliver_via_live_adapter(
         target, 'report', [('report.png', False)], target_errors=[], delivery_errors=[],
         unverified_targets=[])

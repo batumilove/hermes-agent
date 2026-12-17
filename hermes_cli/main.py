@@ -1908,11 +1908,7 @@ def __getattr__(name):
     return value
 
 
-def cmd_verify(args):
-    """Detect a project's run recipe and smoke-test it."""
-    from hermes_cli.verify_cmd import run_verify_command
-
-    sys.exit(run_verify_command(args))
+cmd_verify = _forward_command("cmd_verify", "hermes_cli.verify_cmd", "run_verify_command", forward_return=True)
 
 
 def cmd_security(args):
@@ -3002,6 +2998,9 @@ def _build_cli_parser():
 
     from hermes_cli.send_cmd import register_send_subparser
     register_send_subparser(subparsers)
+
+    from hermes_cli.quarantine import register_subparser as _register_quarantine_parser
+    _register_quarantine_parser(subparsers)
 
     build_login_parser(subparsers, cmd_login=cmd_login)
     build_logout_parser(subparsers, cmd_logout=cmd_logout)

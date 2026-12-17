@@ -692,6 +692,8 @@ gateway:
     owner_hint_env: "cuir an ID le {env_var} i {home}/.env agus atosaigh an gateway"
     owner_hint_generic: "cuir an ID le liosta úsáideoirí ceadaithe an ardáin seo agus atosaigh an gateway"
     owner_notice: "Caitheadh i dtraipisí teachtaireacht ó úsáideoir {platform} anaithnid {who}. Más tú féin é nó duine a bhfuil muinín agat as, {allowlist}; nó socraigh `unauthorized_dm_behavior: pair` do {platform} i {home}/config.yaml sa chaoi go bhfaighidh seoltóirí anaithnide cód péireála ar féidir leat é a cheadú le `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Cuireadh teachtaireacht ó sheoltóir anaithnid ar {platform} i gcoraintín (clib {tag}). Níor ritheadh aon rud agus níor seoladh aon fhreagra. Chun í a athbhreithniú, úsáid `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} as {total})"
   clarify:
