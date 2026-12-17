@@ -3,6 +3,10 @@
 import hashlib
 import json
 import re
+import logging
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 # The judge's rejection reason, bounded and control-character free, in the agent's next continuation.
 _FEEDBACK_MAX_CHARS = 600
@@ -121,3 +125,85 @@ def _sanitize_judge_reason(reason: str) -> str:
     if not text or text.casefold() == "no reason provided":
         return ""
     return text if len(text) <= _FEEDBACK_MAX_CHARS else text[:_FEEDBACK_MAX_CHARS - 1] + "…"
+
+
+def unsupported_completion(verdict: str, gated: bool, result: str, response: str) -> bool:
+    return verdict == "done" and not gated and not result and _is_bare_claim(response)
+
+
+# Session evidence for the judge: the newest transcript rows scanned, a per-row character bound (applied
+# in storage for tool rows) and the bound of the rendered block. A short "Goal complete" is then judged
+# against what the session's tools actually returned, not against the claim alone.
+_JUDGE_SESSION_EVIDENCE_ROWS = 12
+_JUDGE_SESSION_EVIDENCE_ITEM_CHARS = 300
+_JUDGE_SESSION_EVIDENCE_CHARS = 2400
+
+
+def _truncate(text: str, limit: int) -> str:
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[:limit] + "… [truncated]"
+
+
+def _render_evidence_row(row: Any) -> str:
+    """One transcript row as a line of judge evidence: an assistant row's tool calls with their names
+    and arguments, a tool row's name and result. User rows and text-only rows are left out (the
+    response under judgment is already in the prompt)."""
+    role = getattr(row, "role", None)
+    tool_name = str(getattr(row, "tool_name", None) or "")
+    if role == "tool":
+        content = getattr(row, "content", "")
+        if not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        content = _truncate(" ".join(content.split()), _JUDGE_SESSION_EVIDENCE_ITEM_CHARS)
+        return f"- result[{tool_name}]: {content}" if content else ""
+    if role != "assistant":
+        return ""
+    lines = []
+    for call in getattr(row, "tool_calls", None) or ():
+        if not isinstance(call, dict):
+            continue
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = str(function.get("name") or call.get("name") or "tool")
+        arguments = function.get("arguments", call.get("arguments"))
+        arguments = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+        lines.append(f"- call[{name}]: {_truncate(' '.join(str(arguments or '').split()), _JUDGE_SESSION_EVIDENCE_ITEM_CHARS)}")
+    return "\n".join(lines)
+
+
+def read_evidence(get_db, session_id: Optional[str], *, since: float = 0, exclude: str = "") -> str:
+    """Bounded digest since goal creation of the session's newest transcript rows the judge can check a claim against:
+    the tool calls the agent made and what they returned, newest last. User rows and the response
+    under judgment (``exclude``) are left out; ``""`` when no transcript is available."""
+    if not session_id:
+        return ""
+    try:
+        from persistence.conversation.messages import TranscriptRead
+
+        db = get_db()
+        if db is None:
+            return ""
+        rows = db.messages.read_transcript(
+            str(session_id),
+            TranscriptRead(limit=_JUDGE_SESSION_EVIDENCE_ROWS, latest=True,
+                           tool_preview_chars=_JUDGE_SESSION_EVIDENCE_ITEM_CHARS),
+        )
+    except Exception:
+        logger.debug("goal judge: session evidence unavailable", exc_info=True)
+        return ""
+    excluded = _normalize_claim(exclude)
+    lines = []
+    for row in rows or ():
+        if since and (getattr(row, "timestamp", None) or 0) < since:
+            continue
+        content = getattr(row, "content", "")
+        if excluded and _normalize_claim(content if isinstance(content, str) else "") == excluded:
+            continue
+        line = _render_evidence_row(row)
+        if line:
+            lines.append(line)
+    if not lines:
+        return ""
+    from agent.redact import redact_sensitive_text
+    block = redact_sensitive_text("\n".join(lines), force=True, redact_url_credentials=True)
+    return block if len(block) <= _JUDGE_SESSION_EVIDENCE_CHARS else block[-_JUDGE_SESSION_EVIDENCE_CHARS:]

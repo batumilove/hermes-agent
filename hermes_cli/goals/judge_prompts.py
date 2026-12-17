@@ -16,7 +16,7 @@ JUDGE_SYSTEM_PROMPT = (
     "DONE — the goal is fully satisfied:\n"
     "- The response explicitly confirms the goal was completed, OR\n"
     "- The response clearly shows the final deliverable was produced.\n"
-    "Consider relevant session tool results as evidence. A completion claim or ledger status alone is insufficient. "
+    "Consider relevant session tool results as evidence. A completion claim or ledger status alone is not evidence. "
     "DONE requires the deliverable to actually exist with concrete evidence. "
     "NEVER return DONE for partial progress (only some steps completed, work "
     "still remaining, or plans to finish next), unavailable or unverified "
