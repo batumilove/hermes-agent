@@ -5,6 +5,15 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: image-scan-redaction-comment
+  kind: core
+  rationale: Describe the service account type field in prose so the image scanner
+    does not mistake a comment for a credential. Keep all scanner rules enabled.
+  paths:
+  - agent/redact_secret_sources.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_redact_secret_sources.py
+  retirement: Remove once upstream describes the example without a literal JSON field.
 - id: gateway-drain-and-retry
   kind: core
   rationale: Refuse new webhook deliveries with a retry hint while draining and bound idle
