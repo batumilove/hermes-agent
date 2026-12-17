@@ -785,7 +785,7 @@ class GatewayTurnPrepareMixin:
         import asyncio
 
         from gateway.session_continuity_context import recovered_continuity_note
-        store = self.persistence
+        store = getattr(self, "persistence", None)  # the runner's storage interface handle; a bare runner has none
         if store is None:
             return
         try:

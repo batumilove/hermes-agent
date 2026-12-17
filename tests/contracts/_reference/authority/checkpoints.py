@@ -390,39 +390,46 @@ class InMemoryCheckpointRepository:
             self._steps().pop(key, None)
         return len(doomed)
 
+    def _resume_standing(self, authority, epoch: int, admission_id: str, generation: int, clock: float):
+        """The fences and the plan's standing for a ``resume``: ``(plan, steps, table, outcome)``, ``outcome`` set when
+        the answer is a hold with nothing to write, in the order the SQLite repository checks them."""
+        self._state().require_epoch(authority, epoch)
+        if type(generation) is not int:
+            raise rows.stale("admission", admission_id)
+        if not any(key[0] == admission_id and key[2] == generation for key in self._plans()):
+            return None, None, None, ResumeOutcome("hold", None, "no_plan")
+        row = self._claim(authority, epoch, admission_id, generation)
+        if row["status"] == "terminal":
+            return None, None, None, ResumeOutcome("hold", None, "published")
+        if row["status"] == "queued":
+            raise rows.stale("admission", admission_id)
+        if row["status"] == "started" and row["owner_epoch"] != epoch:
+            return None, None, None, ResumeOutcome("hold", None, "live_owner")
+        plan = self._plan(admission_id, row["owner_epoch"], generation)
+        if plan is None:
+            return None, None, None, ResumeOutcome("hold", None, "no_plan")
+        steps = decode_steps(json.dumps(plan["steps"]))
+        if steps is None or _provenance_of(plan) != plan["provenance"]:
+            return None, None, None, ResumeOutcome("hold", None, "provenance")
+        if not plan["active"]:
+            return None, None, None, ResumeOutcome("hold", None, "inactive")
+        table = self._steps().setdefault((admission_id, plan["owner_epoch"], generation), {})
+        if plan["exhausted"]:
+            first_open = next((i for i, step in enumerate(steps) if step.kind != "read"
+                               and (table.get(i) or {}).get("state") != "recovered"), None)
+            return None, None, None, ResumeOutcome("exhausted", first_open, "attempts")
+        if plan["expires_at"] <= clock:
+            return None, None, None, ResumeOutcome("hold", None, "expired")
+        return plan, steps, table, None
+
     def resume(self, *, epoch: int, admission_id: str, generation: int, readbacks: Mapping[int, bytes] | None = None,
                now: float | None = None) -> ResumeOutcome:
         _admission_id(admission_id)
         readbacks = _readbacks(readbacks)
         clock = _clock(now)
-        authority = self._state().snapshot
-        self._state().require_epoch(authority, epoch)
-        if type(generation) is not int:
-            raise rows.stale("admission", admission_id)
-        if not any(key[0] == admission_id and key[2] == generation for key in self._plans()):
-            return ResumeOutcome("hold", None, "no_plan")
-        row = self._claim(authority, epoch, admission_id, generation)
-        if row["status"] == "terminal":
-            return ResumeOutcome("hold", None, "published")
-        if row["status"] == "queued":
-            raise rows.stale("admission", admission_id)
-        if row["status"] == "started" and row["owner_epoch"] != epoch:
-            return ResumeOutcome("hold", None, "live_owner")
-        plan = self._plan(admission_id, row["owner_epoch"], generation)
-        if plan is None:
-            return ResumeOutcome("hold", None, "no_plan")
-        steps = decode_steps(json.dumps(plan["steps"]))
-        if steps is None or _provenance_of(plan) != plan["provenance"]:
-            return ResumeOutcome("hold", None, "provenance")
-        if not plan["active"]:
-            return ResumeOutcome("hold", None, "inactive")
-        table = self._steps().setdefault((admission_id, plan["owner_epoch"], generation), {})
-        if plan["exhausted"]:
-            first_open = next((i for i, step in enumerate(steps) if step.kind != "read"
-                               and (table.get(i) or {}).get("state") != "recovered"), None)
-            return ResumeOutcome("exhausted", first_open, "attempts")
-        if plan["expires_at"] <= clock:
-            return ResumeOutcome("hold", None, "expired")
+        plan, steps, table, outcome = self._resume_standing(self._state().snapshot, epoch, admission_id, generation, clock)
+        if outcome is not None:
+            return outcome
         for index, step in enumerate(steps):
             state = table.get(index)
             if state is not None and state["state"] in ("recorded", "recovered"):

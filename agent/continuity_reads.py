@@ -60,10 +60,13 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
     if name is None or value is None:
         return None
     session_id = getattr(agent, "session_id", None)
+    if not isinstance(session_id, str) or not session_id:
+        return None
     try:
         from gateway.session_continuity import _owners
 
-        owner = _owners.get(hermes_home_key(get_hermes_home())) if session_id and _owners else None
+        home = hermes_home_key(get_hermes_home())
+        owner = _owners.get(home) if _owners and isinstance(home, str) else None
         if owner is None:
             return None
         store, epoch, claims, resolve, lock = owner

@@ -19,6 +19,8 @@ __all__ = [
     "PLAN_TTL_SECONDS",
     "child_dispatched",
     "clear_dispatch_hook",
+    "continuity_at_boot",
+    "log_continuity_metrics",
     "recovered_artifacts",
     "resume_admission_plan",
     "resume_recovered_plans",
@@ -180,6 +182,30 @@ def recovered_artifacts(store, session_id: str, after_seq: int = 0) -> list[tupl
             found.append((record, artifacts))
     found.sort(key=lambda pair: pair[0].seq, reverse=True)
     return found
+
+
+# ── boot ──────────────────────────────────────────────────────────────────────
+
+
+def log_continuity_metrics(persistence) -> None:
+    """The store's continuity checkpoints in aggregate, once per boot, for the acceptance measurements read off the
+    boot log beside the resume pass's own outcome counts."""
+    metrics = persistence.checkpoints.metrics()
+    logger.info("Continuity checkpoints: %d plans (%d active, %d exhausted), %d steps (%d recovered, %d recorded, "
+                "%d open), %d attempts, %d artifact bytes", metrics.plans, metrics.active, metrics.exhausted, metrics.steps,
+                metrics.recovered_steps, metrics.recorded_steps, metrics.open_steps, metrics.attempts, metrics.artifact_bytes)
+
+
+async def continuity_at_boot(step, *args) -> None:
+    """One continuity step at boot (the resume pass, the retention prune, the metrics log): off the loop, and a
+    refusal or failure of the store is logged and never holds up boot — the checkpoint authority is beside the
+    ledger, never in front of it."""
+    import asyncio
+
+    try:
+        await asyncio.to_thread(step, *args)
+    except Exception:  # health: allow BLE001 -- boot goes on; the next boot retries
+        logger.warning("Continuity step %s failed at boot", getattr(step, "__name__", "prune"), exc_info=True)
 
 
 # ── the dispatch seam ─────────────────────────────────────────────────────────

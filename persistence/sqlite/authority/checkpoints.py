@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Mapping
+from typing import Any
 
 from persistence.authority.checkpoints import (
     CHECKPOINT_MAX_ATTEMPTS, CHECKPOINT_PLAN_MAX_STEPS, CHECKPOINT_RETENTION_SECONDS, CHECKPOINT_VALUE_MAX_BYTES, Artifact,
@@ -132,7 +133,7 @@ def _record(plan) -> CheckpointRecord | None:
 
 
 def _step_record(plan, index: int, state) -> StepRecord:
-    step = decode_steps(plan["steps_json"])[index]
+    step = (decode_steps(plan["steps_json"]) or ())[index]
     return StepRecord(step=index, kind=step.kind, name=step.name, state=state["state"], digest=state["digest"],
                       attempts=state["attempts"], updated_at=state["updated_at"])
 
@@ -213,39 +214,50 @@ def _presented(readbacks, index: int, value) -> bool:
     return readbacks is not None and index in readbacks and readbacks[index] != value
 
 
-def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks, now: float):
-    """Where the plan stands and the one write, if any, that moves it: ``(outcome, action)``, ``action`` ``None``
-    (nothing to write), ``("recover", step, owner_epoch, value, digest)`` or ``("attempt", step, owner_epoch)``. The
-    epoch fence and the plan's existence come before any admission row is read; every check runs on ``conn``, so the
-    read-first call and the write's re-run see the same rows."""
+def _resume_standing(conn, *, epoch: int, admission_id: str, generation: int, now: float):
+    """The fences and the plan's standing for a ``resume``: ``(plan, steps, states, outcome)``, ``outcome`` set when
+    the answer is a hold with nothing to write. The epoch fence and the plan's existence come before any admission
+    row is read; a plan that is inactive, exhausted or expired answers here; provenance is checked before any step
+    is read."""
     _epoch(conn, epoch)
     if type(generation) is not int:
         raise AuthorityRefusal("stale_generation")
     if not _any_plan(conn, admission_id, generation):
-        return ResumeOutcome("hold", None, "no_plan"), None
+        return None, None, None, ResumeOutcome("hold", None, "no_plan")
     row = _claim(conn, epoch, admission_id, generation)
     if row["status"] == "terminal":
-        return ResumeOutcome("hold", None, "published"), None
+        return None, None, None, ResumeOutcome("hold", None, "published")
     if row["status"] == "queued":
         raise AuthorityRefusal("stale_generation")
     if row["status"] == "started" and row["owner_epoch"] != epoch:
-        return ResumeOutcome("hold", None, "live_owner"), None
+        return None, None, None, ResumeOutcome("hold", None, "live_owner")
     plan = _plan(conn, admission_id, row["owner_epoch"], generation)
     if plan is None:
-        return ResumeOutcome("hold", None, "no_plan"), None
+        return None, None, None, ResumeOutcome("hold", None, "no_plan")
     steps = decode_steps(plan["steps_json"])
     if steps is None or _provenance(plan) != plan["provenance"]:
-        return ResumeOutcome("hold", None, "provenance"), None
+        return None, None, None, ResumeOutcome("hold", None, "provenance")
     if not plan["active"]:
-        return ResumeOutcome("hold", None, "inactive"), None
-    owner_epoch, scope = plan["owner_epoch"], plan["scope"]
-    states = _steps(conn, admission_id, owner_epoch, generation)
+        return None, None, None, ResumeOutcome("hold", None, "inactive")
+    states = _steps(conn, admission_id, plan["owner_epoch"], generation)
     if plan["exhausted"]:
         first_open = next((i for i, step in enumerate(steps) if step.kind != "read"
                            and (i not in states or states[i]["state"] != "recovered")), None)
-        return ResumeOutcome("exhausted", first_open, "attempts"), None
+        return None, None, None, ResumeOutcome("exhausted", first_open, "attempts")
     if plan["expires_at"] <= now:
-        return ResumeOutcome("hold", None, "expired"), None
+        return None, None, None, ResumeOutcome("hold", None, "expired")
+    return plan, steps, states, None
+
+
+def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks, now: float):
+    """Where the plan stands and the one write, if any, that moves it: ``(outcome, action)``, ``action`` ``None``
+    (nothing to write), ``("recover", step, owner_epoch, value, digest)`` or ``("attempt", step, owner_epoch)``.
+    The standing (:func:`_resume_standing`) comes first; then the first step not yet recovered decides. Every check
+    runs on ``conn``, so the read-first call and the write's re-run see the same rows."""
+    plan, steps, states, outcome = _resume_standing(conn, epoch=epoch, admission_id=admission_id, generation=generation, now=now)
+    if outcome is not None:
+        return outcome, None
+    owner_epoch, scope = plan["owner_epoch"], plan["scope"]
     for index, step in enumerate(steps):
         state = states.get(index)
         if state is not None and state["state"] in ("recorded", "recovered"):
@@ -381,7 +393,7 @@ class SQLiteCheckpointRepository:
             if kind == "child":
                 bytes_ = _ledger_value(conn, planned[step].name, scope)
             else:
-                bytes_ = value
+                bytes_ = value or b""  # a read or effect always carries its bytes here (``standing`` refused otherwise)
             digest = value_digest(bytes_)
             if planned[step].digest is not None and digest != planned[step].digest:
                 raise _conflict("digest")
