@@ -19,7 +19,7 @@ def _awaited(awaitable):
 
 _REPOSITORIES = (
     "sessions", "messages", "lineage", "search", "usage", "maintenance", "state_meta", "profile_identity", "routing",
-    "health", "admissions", "runtime", "bindings", "coordination", "worker_executions", "hosted_rooms",
+    "health", "admissions", "checkpoints", "runtime", "bindings", "coordination", "worker_executions", "hosted_rooms",
     "hosted_room_peers", "hosted_room_replicas", "hosted_room_driver", "hosted_room_policy", "hosted_room_attachments",
     "usage_analytics",
 )

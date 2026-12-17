@@ -6,6 +6,7 @@ storage interface handle, run on the worker's payload as sent.
 """
 from dataclasses import asdict
 
+from gateway.session_continuity_worker import join_plan
 from persistence.core.errors import AuthorityRefusal
 
 # The delivery operations and the ledger verb each one runs.
@@ -47,6 +48,7 @@ def persist_worker_delegation(store, *, epoch, execution_id, session_id, generat
         owner_started_at, refused = _probe(worker_pid, worker_birth)
         workers.dispatch_delegation(**receipt, dispatch=sent, owner_started_at=owner_started_at,
                                     probe_refused=refused)
+        join_plan(store, payload)
         return {'value': None}
     if name == 'complete':
         workers.complete_delegation(**receipt, completion=sent)
