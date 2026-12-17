@@ -3752,6 +3752,7 @@ patches:
   - tests/persistence_sqlite/authority/test_continuity_attempts.py
   - tests/persistence_sqlite/authority/test_continuity_reads.py
   - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
+  - contributors/emails/t3-code@hermes.local
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
