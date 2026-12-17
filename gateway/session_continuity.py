@@ -20,6 +20,7 @@ __all__ = [
     "child_dispatched",
     "clear_dispatch_hook",
     "recovered_artifacts",
+    "resume_admission_plan",
     "resume_recovered_plans",
     "set_dispatch_hook",
 ]
@@ -32,15 +33,17 @@ PLAN_TTL_SECONDS = CHECKPOINT_RETENTION_SECONDS
 BOOT_BUDGET_SECONDS = 10.0
 _LOCK_WAIT_SECONDS = 5.0
 
-_claim_lock = threading.Lock()  # sibling dispatches of one turn register or extend the same plan
+_claim_lock = threading.Lock()  # the seam's lock for callers that name no owner: sibling dispatches of one turn register or extend the same plan
 
 
 def child_dispatched(store, epoch: int, claims: Mapping[str, tuple[str, int]], record: Mapping[str, Any],
-                     resolve: Callable[[str], str] = lambda session_id: session_id, now: float | None = None) -> str | None:
+                     resolve: Callable[[str], str] = lambda session_id: session_id, now: float | None = None,
+                     lock: threading.Lock | None = None) -> str | None:
     """A delegation ``record`` persisted for a session with a live claim joins that claim's plan as a ``child`` step:
     the turn's first dispatch registers the plan (``PLAN_TTL_SECONDS`` of authority), a later one extends it.
     ``resolve`` maps the record's physical session (``parent_session_id``, else ``origin_session_id``) to the lineage
-    root the claim map is keyed by. ``"registered"`` or ``"extended"``; ``None`` when the session has no live claim,
+    root the claim map is keyed by; ``lock`` is the owner profile's seam lock (sibling dispatches and reads of that
+    profile alone serialise on it). ``"registered"`` or ``"extended"``; ``None`` when the session has no live claim,
     the seam's lock could not be taken in time, or the ledger refused (logged), in which case nothing was written."""
     session_id = record.get("parent_session_id") or record.get("origin_session_id")
     if not session_id:
@@ -50,7 +53,8 @@ def child_dispatched(store, epoch: int, claims: Mapping[str, tuple[str, int]], r
         return None
     admission_id, generation = claim
     step = CheckpointStep("child", record["delegation_id"])
-    if not _claim_lock.acquire(timeout=_LOCK_WAIT_SECONDS):
+    lock = _claim_lock if lock is None else lock
+    if not lock.acquire(timeout=_LOCK_WAIT_SECONDS):
         logger.warning("Continuity plan busy: delegation %s not recorded in admission %s's plan", record["delegation_id"], admission_id)
         return None
     try:
@@ -74,7 +78,7 @@ def child_dispatched(store, epoch: int, claims: Mapping[str, tuple[str, int]], r
                 _refused("extend", admission_id, record["delegation_id"], again)
                 return None
     finally:
-        _claim_lock.release()
+        lock.release()
 
 
 def _refused(verb: str, admission_id: str, delegation_id: str, exc: AuthorityRefusal) -> None:
@@ -82,16 +86,43 @@ def _refused(verb: str, admission_id: str, delegation_id: str, exc: AuthorityRef
                    delegation_id, exc.reason, f" field={exc.field}" if exc.field else "", f" ({exc.detail})" if exc.detail else "")
 
 
+def resume_admission_plan(store, epoch: int, admission_id: str, generation: int, now: float | None = None,
+                          readbacks_for: Callable[[Any, CheckpointRecord], Mapping[int, bytes] | None] | None = None,
+                          counts: Counter | None = None) -> dict[str, int]:
+    """Advance one ``unknown`` claim's plan one verified step per call until it holds or is ready (its ``readbacks_for``
+    as in :func:`resume_recovered_plans`): what boot does for every lost turn and the owner does for one turn right
+    before its resolution settles it. The outcomes counted by status (a hold by its reason); a refusal counts once
+    and ends that plan's advance."""
+    counts = Counter() if counts is None else counts
+    try:
+        readbacks = None
+        if readbacks_for is not None:
+            record = store.admissions.get(admission_id=admission_id)  # the plan is keyed by the claim's own epoch
+            plan = None if record is None else store.checkpoints.plan(
+                admission_id=admission_id, owner_epoch=record.owner_epoch, generation=generation)
+            readbacks = None if plan is None else readbacks_for(record, plan)
+        for _ in range(CHECKPOINT_PLAN_MAX_STEPS):
+            outcome = store.checkpoints.resume(epoch=epoch, admission_id=admission_id, generation=generation,
+                                               now=now, readbacks=readbacks)
+            counts[outcome.reason if outcome.status == "hold" else outcome.status] += 1
+            if outcome.status != "progress":
+                break
+    except Exception:  # health: allow BLE001 -- one plan's refusal ends its own advance, not the pass
+        logger.warning("Continuity resume refused for admission %s", admission_id, exc_info=True)
+        counts["refused"] += 1
+    return dict(counts)
+
+
 def resume_recovered_plans(store, epoch: int, now: float | None = None,
                            readbacks_for: Callable[[Any, CheckpointRecord], Mapping[int, bytes] | None] | None = None,
                            budget_seconds: float = BOOT_BUDGET_SECONDS) -> dict[str, int]:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before unattended ones
-    settle: every plan under an ``unknown`` claim advances one verified step per call until it holds or is ready,
-    so a lost turn's completed children become artifacts before anything settles its admission. ``readbacks_for`` is
-    the owner's authoritative readback reader for ``effect`` steps (``(admission record, plan)`` -> step index to the
-    bytes the mutated system shows now); without one every effect step holds ``awaiting_readback`` and nothing is
-    repeated. Spends at most ``budget_seconds`` (the rest waits for the next boot). A store failure is logged and
-    ends the pass: boot goes on. Counts the outcomes by status (a hold by its reason). Synchronous; off the owner loop."""
+    settle: every plan under an ``unknown`` claim advances over its verified evidence
+    (:func:`resume_admission_plan`), so a lost turn's completed children become artifacts before anything settles its
+    admission. Unattended admissions go first and are never skipped: boot settles them next, and once terminal their
+    plan is held ``published`` for good. A person's lost turn is skipped once ``budget_seconds`` is spent (counted
+    ``deferred``): it waits for the person's Discard, which resumes it before settling. A store failure is logged
+    and ends the pass: boot goes on. Synchronous; off the owner loop."""
     counts: Counter[str] = Counter()
     deadline = time.monotonic() + budget_seconds
     try:
@@ -99,38 +130,45 @@ def resume_recovered_plans(store, epoch: int, now: float | None = None,
     except Exception:  # health: allow BLE001 -- recovery must not hold up boot
         logger.warning("Continuity plans not resumed at boot: the store refused", exc_info=True)
         return {}
-    for record in unknown:
-        if time.monotonic() > deadline:
-            logger.info("Continuity resume budget spent; the remaining plans wait for the next boot")
-            break
-        try:
-            readbacks = None
-            if readbacks_for is not None:
-                plan = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch,
-                                              generation=record.generation)
-                readbacks = None if plan is None else readbacks_for(record, plan)
-            for _ in range(CHECKPOINT_PLAN_MAX_STEPS):
-                outcome = store.checkpoints.resume(epoch=epoch, admission_id=record.admission_id,
-                                                   generation=record.generation, now=now, readbacks=readbacks)
-                counts[outcome.reason if outcome.status == "hold" else outcome.status] += 1
-                if outcome.status != "progress":
-                    break
-        except Exception:  # health: allow BLE001 -- one plan's refusal ends its own advance, not the pass
-            logger.warning("Continuity resume refused for admission %s", record.admission_id, exc_info=True)
-            counts["refused"] += 1
+    unattended = _unattended_flags(unknown)
+    for record in sorted(unknown, key=lambda record: 0 if unattended[record.admission_id] else 1):
+        if time.monotonic() > deadline and not unattended[record.admission_id]:
+            counts["deferred"] += 1
+            continue
+        resume_admission_plan(store, epoch, record.admission_id, record.generation, now=now, readbacks_for=readbacks_for,
+                              counts=counts)
+    if counts.get("deferred"):
+        logger.info("Continuity resume budget spent: %d lost turns' plans wait for their Discard", counts["deferred"])
     if counts:
         logger.info("Continuity plans resumed at boot: %s", dict(counts))
     return dict(counts)
 
 
-def recovered_artifacts(store, session_id: str) -> list[tuple[Any, tuple[Artifact, ...]]]:
+def _unattended_flags(records) -> dict[str, bool]:
+    """Which of the ``unknown`` records no person submitted (``gateway.session_unattended_unknown.is_unattended``);
+    a record that cannot be read as an admission row counts as a person's."""
+    from gateway.session_authority import admission_row
+    from gateway.session_unattended_unknown import is_unattended
+
+    flags = {}
+    for record in records:
+        try:
+            flags[record.admission_id] = is_unattended(admission_row(record))
+        except Exception:  # health: allow BLE001 -- an unreadable row keeps the person's barrier's treatment
+            flags[record.admission_id] = False
+    return flags
+
+
+def recovered_artifacts(store, session_id: str, after_seq: int = 0) -> list[tuple[Any, tuple[Artifact, ...]]]:
     """What the session's lost turns left verified: each ``unknown`` admission of ``session_id`` that has a plan with
     recovered artifacts, and each the person already discarded or the owner settled ``failed`` (the turns whose next
-    message continues them), newest first, as ``(admission record, artifacts)``. A turn that published its answer has
-    nothing to hand on: its results are in the transcript."""
+    message continues them), newest first, as ``(admission record, artifacts)``; only admissions after ``after_seq``
+    are read at all (a caller's watermark). A turn that published its answer has nothing to hand on: its results are
+    in the transcript."""
     found = []
     for record in store.admissions.list(session_id=session_id, pending_only=False):
-        if not (record.status == "unknown" or (record.status == "terminal" and record.outcome in ("interrupted", "failed"))):
+        if record.seq <= after_seq or not (
+                record.status == "unknown" or (record.status == "terminal" and record.outcome in ("interrupted", "failed"))):
             continue
         plan: CheckpointRecord | None = store.checkpoints.plan(admission_id=record.admission_id, owner_epoch=record.owner_epoch,
                                                                generation=record.generation)
@@ -140,13 +178,14 @@ def recovered_artifacts(store, session_id: str) -> list[tuple[Any, tuple[Artifac
                                                 generation=record.generation)
         if artifacts:
             found.append((record, artifacts))
+    found.sort(key=lambda pair: pair[0].seq, reverse=True)
     return found
 
 
 # ── the dispatch seam ─────────────────────────────────────────────────────────
 
-_owners: dict[str, tuple[Any, int, Mapping[str, tuple[str, int]], Callable[[str], str]]] = {}
-"""Profile home key -> (store, epoch, claims, resolve): the owner profile a dispatch record's ``_home`` names."""
+_owners: dict[str, tuple[Any, int, Mapping[str, tuple[str, int]], Callable[[str], str], threading.Lock]] = {}
+"""Profile home key -> (store, epoch, claims, resolve, lock): the owner profile a dispatch record's ``_home`` names."""
 
 
 def set_dispatch_hook(profile_key: str | None, store=None, epoch: int = 0,
@@ -160,7 +199,8 @@ def set_dispatch_hook(profile_key: str | None, store=None, epoch: int = 0,
     if profile_key is None:
         _owners = {}
         return
-    _owners = {**_owners, profile_key: (store, epoch, {} if claims is None else claims, resolve)}
+    lock = _owners[profile_key][4] if profile_key in _owners else threading.Lock()  # stable across a profile's re-registration
+    _owners = {**_owners, profile_key: (store, epoch, {} if claims is None else claims, resolve, lock)}
 
 
 def clear_dispatch_hook(profile_key: str) -> None:
@@ -175,8 +215,8 @@ def dispatch_persisted(record: Mapping[str, Any]) -> None:
     owner = _owners.get(record.get("_home"))
     if owner is None:
         return
-    store, epoch, claims, resolve = owner
+    store, epoch, claims, resolve, lock = owner
     try:
-        child_dispatched(store, epoch, claims, record, resolve)
+        child_dispatched(store, epoch, claims, record, resolve, lock=lock)
     except Exception:  # health: allow BLE001 -- a checkpoint may not veto a committed dispatch
         logger.warning("Continuity dispatch hook failed", exc_info=True)

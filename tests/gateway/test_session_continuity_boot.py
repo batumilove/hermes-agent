@@ -126,3 +126,47 @@ def test_boot_goes_on_when_the_store_refuses_the_resume_pass(tmp_path, monkeypat
             set_dispatch_hook(None)
 
     asyncio.run(scenario())
+
+
+def test_a_discard_resumes_the_lost_turns_plan_before_it_settles(tmp_path, monkeypatch):
+    """A plan boot's budget deferred (or whose child finished after boot) is advanced by the person's own Discard,
+    right before the admission turns terminal and its plan would be held published for good."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    async def scenario():
+        from gateway.config import GatewayConfig
+        from gateway.run import GatewayRunner
+        from gateway.session_authority import initialize_session_authority
+        from gateway.session_continuity import set_dispatch_hook
+        import time as clock
+
+        runner = GatewayRunner(GatewayConfig())
+        try:
+            first = await initialize_session_authority(runner, profile_id="default", instance_id="first")
+            store = first.persistence
+            seed_session(store, "s", "cli")
+            store.admissions.admit(epoch=first.epoch, principal_id="p", session_id="s", request_id="req-1", payload={"text": "hi"})
+            claimed = store.admissions.claim(epoch=first.epoch, session_id="s")
+            from persistence.authority.checkpoints import CheckpointStep
+            from persistence.authority.coordination import OwnerStamp
+
+            store.checkpoints.register(epoch=first.epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                       steps=[CheckpointStep("child", "d-1")], expires_at=clock.time() + 3600)
+            store.coordination.record_delegation_dispatch(
+                delegation_id="d-1", origin_session="agent:main:telegram:dm:1:s", origin_ui_session_id="", parent_session_id="s",
+                dispatched_at=1.0, owner=OwnerStamp(pid=1, started_at=1), task={}, origin_session_id="s")  # still running at boot
+            second = await initialize_session_authority(runner, profile_id="default", instance_id="second")
+            monkeypatch.setattr(second, "_resolved_unknown", lambda *a, **k: asyncio.sleep(0))  # no live session here
+            assert store.admissions.get(admission_id=claimed.admission_id).status == "unknown"
+            # The child finishes after boot; the person discards the lost turn: its result is recovered first.
+            store.coordination.record_delegation_completion(delegation_id="d-1", state="completed", completed_at=2.0, event={},
+                                                            result={"answer": "late"})
+            await second.resolve_unknown_as_owner(SimpleNamespace(session_id="s"), claimed.admission_id, claimed.generation)
+            assert store.admissions.get(admission_id=claimed.admission_id).status == "terminal"
+            artifacts = store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=first.epoch,
+                                                    generation=claimed.generation)
+            assert [(a.kind, a.value) for a in artifacts] == [("child", json.dumps({"answer": "late"}).encode())]
+        finally:
+            set_dispatch_hook(None)
+
+    asyncio.run(scenario())

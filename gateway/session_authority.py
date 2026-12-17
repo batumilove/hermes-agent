@@ -1227,6 +1227,11 @@ class SessionAuthority:
         captured = self.pending_results.get(admission_id)
         store = authority_persistence(self)
         before = store.admissions.get(admission_id=admission_id)
+        if before is not None and before.status == 'unknown':
+            # The lost turn's plan advances over its verified evidence before the admission settles: once terminal
+            # its plan is held published, and a plan boot's budget deferred would never be resumed otherwise.
+            from gateway.session_continuity import resume_admission_plan
+            await asyncio.to_thread(resume_admission_plan, store, self.epoch, admission_id, generation)
         prepared = None
         if captured is not None and before is not None and before.status == 'unknown':
             from gateway.session_results import prepare_result

@@ -187,7 +187,7 @@ def test_a_busy_seam_or_a_failing_store_never_raises_into_the_tool_path(seeded, 
     _path, store, claimed = _plan_with_a_completed_child(seeded, seam)
     # A sibling holds the claim's seam: the read is skipped at once, not waited for, and nothing joined the plan.
     started = time.monotonic()
-    with session_continuity._claim_lock, caplog.at_level("INFO"):
+    with session_continuity._owners[hermes_home_key(get_hermes_home())][4], caplog.at_level("INFO"):
         assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") is None
     assert time.monotonic() - started < 2.5  # a waiting read would sit out the seam's five-second timeout
     assert "seam is busy" in caplog.text

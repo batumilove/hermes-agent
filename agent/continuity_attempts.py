@@ -1,9 +1,11 @@
-"""Bounded failure accounting for a turn's continuity plan (``gateway.session_continuity``): a child that ended in a definite failure — its run errored or stalled, a provider timeout included — counts one attempt at its step, so once the plan's bound is spent no further automatic resume moves it. The claim is resolved through the same per-profile seam the dispatch path uses (the record's ``_home`` picks the owner, its session the claim), and only the plan's next open step counts: a failure behind an earlier open step is the resume's to count from the ledger. Best-effort: a refusal is logged and never raised into the completion path."""
+"""Bounded failure accounting for a turn's continuity plan (``gateway.session_continuity``): a child that ended in a definite failure — its run errored or stalled, a provider timeout included — counts one attempt at its step, so once the plan's bound is spent no further automatic resume moves it. The claim is resolved through the same per-profile seam the dispatch path uses (the record's ``_home`` picks the owner, the owner's resolver maps its physical session to the claim map's lineage root), and only the plan's next open step counts: a failure behind an earlier open step is the resume's to count from the ledger, as a read recorded ahead of it never is. Best-effort: a refusal is logged at info and never raised into the completion path."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Mapping
+
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +26,9 @@ def child_failed(record: Mapping[str, Any], status: str, now: float | None = Non
     owner = _owners.get(record.get("_home"))
     if owner is None:
         return None
-    store, epoch, claims, _resolve = owner
-    claim = claims.get(record.get("parent_session_id")) or claims.get(record.get("origin_session_id"))
+    store, epoch, claims, resolve, _lock = owner
+    session_id = record.get("parent_session_id") or record.get("origin_session_id")
+    claim = claims.get(resolve(session_id)) if session_id else None
     if claim is None:
         return None
     admission_id, generation = claim
@@ -39,6 +42,10 @@ def child_failed(record: Mapping[str, Any], status: str, now: float | None = Non
             return None
         outcome = store.checkpoints.fail(epoch=epoch, admission_id=admission_id, generation=generation, step=step, now=now)
         return "exhausted" if outcome.exhausted else "counted"
+    except AuthorityRefusal as exc:  # the ledger's own refusal (a step not next, a claim just lost) is expected
+        logger.info("Continuity attempt not counted for delegation %s: %s%s%s", record.get("delegation_id"), exc.reason,
+                    f" field={exc.field}" if exc.field else "", f" ({exc.detail})" if exc.detail else "")
+        return None
     except Exception:  # health: allow BLE001 -- a checkpoint may not raise into the completion path
         logger.warning("Continuity attempt not counted for delegation %s", record.get("delegation_id"), exc_info=True)
         return None

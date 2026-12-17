@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from typing import Any
 
@@ -28,15 +27,13 @@ def recovered_continuity_note(store, session_id: str) -> str | None:
     first turn after recovery only."""
     from gateway.session_continuity import recovered_artifacts
 
-    root = store.lineage.conversation_root(session_id)
+    root = store.lineage.lineage(session_id)[0]  # the compression root its admissions and claim map are keyed by
     key = _WATERMARK.format(root)
     try:
         after = int(store.state_meta.get(key) or 0)
     except (TypeError, ValueError):
         after = 0
-    found = sorted(((record, artifacts) for record, artifacts in recovered_artifacts(store, root) if artifacts),
-                   key=lambda pair: pair[0].seq, reverse=True)
-    found = [(record, artifacts) for record, artifacts in found if record.seq > after]
+    found = [(record, artifacts) for record, artifacts in recovered_artifacts(store, root, after_seq=after) if artifacts]
     if not found:
         return None
     lines = [f"- {_label(artifact)}:\n{_fenced(artifact.value)}" for _record, artifacts in found for artifact in artifacts]
@@ -57,16 +54,12 @@ def _label(artifact) -> str:
 
 
 def _fenced(value: bytes) -> str:
-    """A recovered result as a fenced block of text: the ledger's JSON decoded to its value and shown compactly,
-    bounded; a value that is not text is named by its digest so nothing is guessed from it."""
+    """A recovered result as a fenced block of its own text, bounded; a value that is not text is named by its digest
+    so nothing is guessed from it."""
     try:
         text = value.decode("utf-8")
     except UnicodeDecodeError:
         return f"    [{len(value)} bytes, not text; sha256 {hashlib.sha256(value).hexdigest()[:16]}]"
-    try:
-        text = json.dumps(json.loads(text), ensure_ascii=False)
-    except ValueError:
-        pass
     if len(text) > MAX_RESULT_CHARS:
         text = text[:MAX_RESULT_CHARS] + f"… [{len(text)} chars]"
     fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)

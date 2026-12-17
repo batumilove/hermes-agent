@@ -46,9 +46,9 @@ def hooked(monkeypatch):
         scope=SimpleNamespace(hermes_home_key=HOME))
     child_dispatched = session_continuity.child_dispatched
 
-    def spy(store, epoch, claims, record, now=None):
+    def spy(store, epoch, claims, record, resolve=lambda session_id: session_id, now=None, lock=None):
         calls.append(("hook", store, epoch, claims, dict(record)))
-        return child_dispatched(store, epoch, claims, record, now)
+        return child_dispatched(store, epoch, claims, record, resolve, now, lock=lock)
 
     monkeypatch.setattr(session_continuity, "child_dispatched", spy)
     yield store, calls

@@ -66,10 +66,10 @@ def test_the_note_is_bounded_and_honest_about_what_it_shows(monkeypatch):
         Artifact(step=14, kind="read", name="read_file:0123456789ab", value=b"file contents"),
         Artifact(step=15, kind="child", name="d-fence", value=b"with ``` backticks"))
     marks = {}
-    store = SimpleNamespace(lineage=SimpleNamespace(conversation_root=lambda session_id: session_id),
+    store = SimpleNamespace(lineage=SimpleNamespace(lineage=lambda session_id: (session_id,)),
                             state_meta=SimpleNamespace(get=lambda key: marks.get(key), set=lambda key, value: marks.__setitem__(key, value)))
     monkeypatch.setattr(session_continuity, "recovered_artifacts",
-                        lambda store, root: [(SimpleNamespace(seq=7), artifacts)])
+                        lambda store, root, **kwargs: [(SimpleNamespace(seq=7), artifacts)])
     note = recovered_continuity_note(store, "s")
     assert len(note) <= MAX_NOTE_CHARS
     assert 0 < note.count("\n- ") <= MAX_ARTIFACTS + 1 and "more recovered results" in note
@@ -81,7 +81,8 @@ def test_the_note_is_bounded_and_honest_about_what_it_shows(monkeypatch):
         ("child", "d-bin", b"\xff\xfe not text"), ("read", "read_file:0123456789ab", b"file contents"),
         ("child", "d-fence", b"with ``` backticks")]))
     marks.clear()
-    monkeypatch.setattr(session_continuity, "recovered_artifacts", lambda store, root: [(SimpleNamespace(seq=3), small)])
+    monkeypatch.setattr(session_continuity, "recovered_artifacts",
+                        lambda store, root, after_seq=0, **kwargs: [(SimpleNamespace(seq=3), small)] if 3 > after_seq else [])
     honest = recovered_continuity_note(store, "s")
     assert "not text; sha256 " in honest and "- read-only tool result read_file:0123456789ab:" in honest
     assert "````text" in honest and "with ``` backticks" in honest  # the fence outruns any backtick run in the data
@@ -91,15 +92,21 @@ def test_the_note_is_bounded_and_honest_about_what_it_shows(monkeypatch):
 
 
 def test_a_compression_tip_finds_its_roots_recovered_results_and_shares_its_watermark(tmp_path, monkeypatch):
-    from persistence.conversation.sessions import NewSession
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
     from gateway.session_continuity_context import recovered_continuity_note
 
     store, _claimed = _booted_store(tmp_path, monkeypatch)
-    # The agent runs on the lineage's tip after a compression; the lost turn, its plan and its watermark belong to the root.
-    store.sessions.create(NewSession(session_id="tip", source="cli", parent_session_id="s"))
-    assert store.lineage.conversation_root("tip") == "s"
+    # The agent runs on the compression lineage's tip; the lost turn, its plan and its watermark belong to the root
+    # the admissions are keyed by (a /new or /branch child is its own lineage and never sees its parent's results).
+    assert store.coordination.try_acquire_compression_lock(session_id="s", holder="compressor")
+    store.lineage.publish_compression_child(parent_session_id="s", child=CompressionChild(session_id="tip", source="cli"),
+                                            handoff=(NewMessage(role="user", content="summary"),),
+                                            compression_lock_holder="compressor")
+    assert store.lineage.lineage("tip")[0] == "s"
     assert "delegated task d-1" in recovered_continuity_note(store, "tip")
     assert recovered_continuity_note(store, "s") is None  # handed on once for the whole lineage
+    assert recovered_continuity_note(store, "quiet") is None  # another conversation's own lost turns only
 
 
 def test_the_turn_prepare_hook_appends_the_note_and_never_fails_the_turn(monkeypatch):

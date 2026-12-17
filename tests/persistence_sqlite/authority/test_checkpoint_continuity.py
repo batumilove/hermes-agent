@@ -267,3 +267,31 @@ def test_boot_recovery_reconciles_an_effect_only_through_the_readers_authoritati
 
 def _artifacts(store, claimed):
     return store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])
+
+
+def test_boot_resumes_unattended_plans_first_and_never_defers_them(seeded, backend, scope_a):
+    from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+    from gateway.session_continuity import resume_recovered_plans
+
+    def seed(db, epoch):
+        persons = _lost_turn(db, epoch, SESSION, "req-1", {"d-1": ("completed", CHILD_RESULT)})
+        db.create_session("cron", source="cli")
+        admit(db, "cron", "req-2", principal_id=CRON_PRINCIPAL_ID)
+        cron = claim(db, "cron", epoch=epoch)
+        from gateway.session_continuity import child_dispatched
+
+        child_dispatched(db.store, epoch, _claims(cron, "cron"), _dispatch_record("d-2", "cron"))
+        dispatch(db.store, "d-2", state="completed", result={"answer": "nightly"}, session="cron")
+        return {"persons": persons, "cron": cron}
+
+    _path, store, v = seeded(seed)
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 2
+    # With no budget at all the automation turn's plan still advances (boot settles it next); the person's waits.
+    assert resume_recovered_plans(store, epoch, budget_seconds=0) == {"progress": 1, "ready": 1, "deferred": 1}
+    assert [a.value for a in store.checkpoints.artifacts(admission_id=v["cron"]["admission_id"], owner_epoch=EPOCH,
+                                                         generation=v["cron"]["generation"])] == [json.dumps({"answer": "nightly"}).encode()]
+    assert store.checkpoints.artifacts(admission_id=v["persons"]["admission_id"], owner_epoch=EPOCH,
+                                       generation=v["persons"]["generation"]) == ()
+    # The person's turn is resumed before their Discard settles it, or by the next boot with a budget.
+    assert resume_recovered_plans(store, epoch) == {"progress": 1, "ready": 2}  # the cron plan answers ready again

@@ -61,17 +61,17 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
         return None
     session_id = getattr(agent, "session_id", None)
     try:
-        from gateway.session_continuity import _claim_lock, _owners
+        from gateway.session_continuity import _owners
 
         owner = _owners.get(hermes_home_key(get_hermes_home())) if session_id and _owners else None
         if owner is None:
             return None
-        store, epoch, claims, resolve = owner[:4]
+        store, epoch, claims, resolve, lock = owner
         claim = claims.get(resolve(session_id))
         if claim is None:
             return None
         admission_id, generation = claim
-        if not _claim_lock.acquire(blocking=False):  # the tool path never waits on the seam: a busy seam skips this read
+        if not lock.acquire(blocking=False):  # the tool path never waits on the seam: a busy seam skips this read
             logger.info("Continuity read %s not recorded for session %s: the claim's seam is busy", name, session_id)
             return None
         try:
@@ -79,7 +79,7 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
                                           step=CheckpointStep("read", name), value=value, now=time.time() if now is None else now)
             return "recorded"
         finally:
-            _claim_lock.release()
+            lock.release()
     except AuthorityRefusal as exc:
         logger.info("Continuity read %s not recorded for session %s: %s%s%s", name, session_id, exc.reason,
                     f" field={exc.field}" if exc.field else "", f" ({exc.detail})" if exc.detail else "")
