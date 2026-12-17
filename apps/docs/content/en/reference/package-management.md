@@ -598,6 +598,29 @@ For JS dependencies, update the owning package manifest and lock. Do not edit
 PM facts or generated workspaces, and do not install packages directly into a
 selected generation.
 
+### Verify a JavaScript dependency fix
+
+Compare the failed scan with the last passing run on the same branch. Group
+findings by advisory, package version and lockfile. An advisory can start
+failing a previously green lockfile even when the PR changes only unrelated
+code. Check the actual scanner output before changing dependencies.
+
+1. Trace each finding through `.github/workflows/osv-scanner.yml`. The staged
+   node-gyp lock comes from `nix/node-gyp-11-4-0-package-lock.json`. Update
+   the tracked inputs and preserve compatible major versions for consumers.
+2. Use the pinned pnpm to run `pnpm install --frozen-lockfile` at the root.
+   Run `npm ci --dry-run --ignore-scripts` in each affected standalone npm
+   project with a manifest, such as `apps/docs` or `scripts/whatsapp-bridge`.
+3. For pnpm store changes, run `nix run .#update-pnpm-lockfile` and review
+   `nix/pnpm-deps-hash`. The node-gyp dependency closure has a separate
+   `npmDepsHash` in `nix/node-gyp-11-4-0.nix`. Match any reported hash to
+   the exact derivation and reviewed inputs before updating it.
+4. Verify with `nix build .#pnpm-deps --no-link` and `nix flake check`, or
+   confirm both checks on the final CI revision. On the deployment fork,
+   classify newly affected paths under the appropriate owner in
+   `.github/batumi-patches.yaml`. Confirm the lockfile scan and required
+   checks passed on that same revision.
+
 ### Temporary Git-source dependencies and Nix
 
 When a compatible security fix is available only as an upstream commit, a temporary
