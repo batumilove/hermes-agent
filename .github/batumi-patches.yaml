@@ -3745,6 +3745,9 @@ patches:
   - tests/gateway/test_session_continuity_boot.py
   - tests/gateway/test_session_continuity_context.py
   - tests/gateway/test_session_worker_continuity.py
+  - tests/gateway/test_local_refine_review_guard.py
+  - tests/gateway/test_local_tool_turn_wire_parity.py
+  - tests/gateway/test_turn_runner_reply_identity.py
   - tests/persistence_sqlite/authority/_checkpoint_support.py
   - tests/persistence_sqlite/authority/test_checkpoint_continuity.py
   - tests/persistence_sqlite/authority/test_checkpoints_authority.py
@@ -3757,6 +3760,7 @@ patches:
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
   - scripts/run_tests.sh tests/gateway/test_session_continuity_boot.py tests/gateway/test_session_continuity_context.py tests/gateway/test_session_worker_continuity.py
+  - scripts/run_tests.sh tests/gateway/test_local_refine_review_guard.py tests/gateway/test_local_tool_turn_wire_parity.py tests/gateway/test_turn_runner_reply_identity.py
   retirement: Remove when upstream ships an equivalent claim-bound, status-preserving continuity authority for lost
     turns (verified reads reused, completed children recovered, effects reconciled by authoritative readback) with
     the same barrier, FIFO and approval guarantees on both backends.
