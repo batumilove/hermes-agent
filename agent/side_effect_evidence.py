@@ -19,7 +19,7 @@ import re
 import shlex
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator, Literal, Sequence
 
 from agent.outcome_reporting import (
@@ -716,12 +716,20 @@ def _parse_gh_readback(
                 target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
         if target is None and parsed_out.get("number") is not None:
             target = f"{noun}#{parsed_out['number']}"
+        if not target and requested_number:
+            target = f"{noun}#{requested_number}"
         if ((requested_repo and repo != requested_repo)
                 or (requested_number and target and target != f"{noun}#{requested_number}")
                 or (parsed_out.get("number") and target != f"{noun}#{parsed_out['number']}")):
             outcome = "failed"
         if isinstance(parsed_out.get("state"), str):
             state = parsed_out["state"].upper()
+        # gh returns only requested fields. A merge commit alone may be a
+        # speculative test merge, whereas mergedAt records a completed merge.
+        if noun == "pr" and verb == "view" and state is None and re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", str(parsed_out.get("mergedAt") or "")
+        ):
+            state = "MERGED"
         oid = parsed_out.get("headRefOid") or parsed_out.get("head_sha")
         if isinstance(oid, str) and oid.strip():
             revision = oid.strip().lower()
@@ -1064,6 +1072,15 @@ def _collect_turn_evidence(
                     or len(rec.review_checks) != 1 or not _valid_review(rec)
                 ):
                     continue
+                # A successful rollup without its PR identity cannot authorize even
+                # an unqualified review claim or appear as approval in delivery.
+                if rec.review_checks and not (
+                    rec.repo and re.fullmatch(r"pr#[1-9]\d*", rec.target or "")
+                    and re.fullmatch("[0-9a-f]{40}", rec.revision or "")
+                    and rec.action in ("pr_view", "pr_checks", "delegated_review")
+                    and rec.outcome == "succeeded" and trusted_success is True
+                ):
+                    rec = replace(rec, review_checks=())
                 receipts.append(rec)
                 if rec.outcome == "succeeded":
                     if rec.domain != "github" or rec.kind == "mutation":
@@ -1172,12 +1189,14 @@ def _missing_github_readback_evidence(
 ) -> bool:
     github_receipts = [r for r in receipts if r.domain == "github"]
     for count in _ALL_MERGED_RE.finditer(cleaned_response.lower()):
+        scope = _sentence_slice(cleaned_response, count.start(), count.end())
+        if _HISTORICAL_CLAIM_RE.search(scope.split("all ", 1)[0]):
+            continue
         expected = {"three": "3", "two": "2"}.get(count[1], count[1])
         merged = {(r.repo, r.target) for r in github_receipts if r.repo and r.target
                   and r.action in ("pr_view", "pr_merge") and r.state == "MERGED" and r.outcome == "succeeded"}
         if str(len(merged)) != expected:
             return True
-        scope = _sentence_slice(cleaned_response, count.start(), count.end())
         for repo, target, revision in _extract_claimed_github_pairs(scope):
             if (repo or target or revision) and not any(
                 _receipt_matches_claim(r, required_kind=None, required_state="MERGED",
@@ -1292,16 +1311,21 @@ def _missing_independent_review_evidence(
             continue
         scope = _sentence_slice(cleaned_response, match.start(), match.end())
         historical = re.search(
-            r"(?:^|[.!?]\s+)earlier in operation ([a-z0-9_-]+),\s*$", cleaned_response[:match.start()].lower()
+            r"(?:^|[.!?]\s+)earlier in operation ([^,\s]+),\s*$",
+            cleaned_response[:match.start()], re.IGNORECASE,
         )
         candidates, operation = receipts, turn_id
         if historical:
             operation = historical.group(1)
+            if operation == turn_id:
+                return True
             boundary = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
             prior = [m for m in messages[:boundary] if m.get("role") == "tool"]
             _, candidates = _collect_turn_evidence(prior, turn_id=operation)
         pairs = _extract_claimed_github_pairs(scope)
-        if not historical and _ALL_MERGED_RE.search(cleaned_response[:match.start()]):
+        preceding = _SENTENCE_SPLIT_RE.split(cleaned_response[:match.start()].strip())
+        previous = preceding[-1] if preceding else ""
+        if not historical and _ALL_MERGED_RE.search(previous) and not _HISTORICAL_CLAIM_RE.search(previous.lower()):
             merged = {(r.repo, r.target) for r in candidates if r.action in ("pr_merge", "pr_view")
                       and r.outcome == "succeeded" and r.state == "MERGED"}
             heads = {(r.repo, r.target, r.revision) for r in candidates if r.action == "pr_view"
@@ -1320,7 +1344,7 @@ def _missing_independent_review_evidence(
                     continue
                 if rec.action not in ("pr_view", "pr_checks", "delegated_review"):
                     continue
-                if rec.action == "delegated_review" and revision and rec.revision != revision:
+                if revision and rec.action == "delegated_review" and rec.revision != revision:
                     continue
                 groups.setdefault((rec.repo, rec.target, rec.revision), []).extend(rec.review_checks)
             if not groups or any(summarize_review_checks(checks) != ReviewStatus.INDEPENDENT_APPROVED

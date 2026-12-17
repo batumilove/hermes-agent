@@ -29,7 +29,7 @@ def merged_views():
                     repo=f"org/{name}",
                     target="pr#1",
                     revision="a" * 40,
-                    turn_id="op",
+                    turn_id="SessionX:TaskABC:d924da88",
                     review_checks=[
                         dict(
                             name="CodeRabbit",
@@ -49,13 +49,17 @@ def merged_views():
 def test_partial_delivery():
     messages = merged_views()
     warning = footer(
-        messages, "All three PRs are merged. Independent review passed.", turn_id="op"
+        messages,
+        "All three PRs are merged. Independent review passed.",
+        turn_id="SessionX:TaskABC:d924da88",
     )
     assert "independent_review" in warning
     assert warning.count("- merged: done") == 3
     assert "not_done" not in warning
     assert "rate limited" in warning
-    assert footer(messages[:1], "All three PRs are merged.", turn_id="op")
+    assert footer(
+        messages[:1], "All three PRs are merged.", turn_id="SessionX:TaskABC:d924da88"
+    )
 
 
 def test_child_to_parent_delivery():
@@ -111,14 +115,16 @@ def test_child_to_parent_delivery():
         findings=["Checked x to y"],
     )
     child = SimpleNamespace(session_id="child", model="reviewer")
-    parent = SimpleNamespace(session_id="parent", _current_turn_id="op")
+    parent = SimpleNamespace(
+        session_id="parent", _current_turn_id="SessionX:TaskABC:d924da88"
+    )
 
     def delegate(summary, reads):
         result = dict(final_response=summary, messages=reads, completed=True)
         entry = _build_result_entry(
             child, result, 0, 1, _SchemaOutcome(None, None, [], 0)
         )
-        with recording_nested_evidence(turn_id="op") as nested:
+        with recording_nested_evidence(turn_id="SessionX:TaskABC:d924da88") as nested:
             _finalize_child_results(
                 [entry], [dict(goal="review")], [(0, {}, child)], parent
             )
@@ -126,7 +132,12 @@ def test_child_to_parent_delivery():
             success = tool_result_succeeded("delegate_task", raw)
             assert success
             receipts = capture_tool_evidence_receipts(
-                "delegate_task", {}, raw, nested, succeeded=success, turn_id="op"
+                "delegate_task",
+                {},
+                raw,
+                nested,
+                succeeded=success,
+                turn_id="SessionX:TaskABC:d924da88",
             )
         return dict(
             role="tool",
@@ -137,50 +148,75 @@ def test_child_to_parent_delivery():
 
     claim = f"Independent review passed for org/a#1 at head {head}."
     valid = delegate(json.dumps(report), [view, diff])
-    assert not footer([valid], claim, turn_id="op")
-    assert footer([valid], claim.replace("org/a", "org/b"), turn_id="op")
-    assert footer([valid], claim.replace(head, base), turn_id="op")
+    assert not footer([valid], claim, turn_id="SessionX:TaskABC:d924da88")
+    assert footer(
+        [valid], claim.replace("org/a", "org/b"), turn_id="SessionX:TaskABC:d924da88"
+    )
+    assert footer(
+        [valid], claim.replace(head, base), turn_id="SessionX:TaskABC:d924da88"
+    )
     assert footer([valid], claim, turn_id="next")
     assert footer(
-        [dict(valid, _side_effect_evidence_succeeded=False)], claim, turn_id="op"
+        [dict(valid, _side_effect_evidence_succeeded=False)],
+        claim,
+        turn_id="SessionX:TaskABC:d924da88",
     )
     assert footer(
         [delegate(json.dumps(dict(report, verdict="FAIL")), [view, diff])],
         claim,
-        turn_id="op",
+        turn_id="SessionX:TaskABC:d924da88",
     )
     assert footer(
         [delegate(json.dumps(dict(report, findings=[])), [view, diff])],
         claim,
-        turn_id="op",
+        turn_id="SessionX:TaskABC:d924da88",
     )
     assert footer(
         [dict(role="tool", name="delegate_task", content=json.dumps(report))],
         claim,
-        turn_id="op",
+        turn_id="SessionX:TaskABC:d924da88",
     )
-    assert footer([delegate("PASS", [view, diff])], claim, turn_id="op")
-    assert footer([delegate(json.dumps(report), [view])], claim, turn_id="op")
+    assert footer(
+        [delegate("PASS", [view, diff])], claim, turn_id="SessionX:TaskABC:d924da88"
+    )
+    assert footer(
+        [delegate(json.dumps(report), [view])],
+        claim,
+        turn_id="SessionX:TaskABC:d924da88",
+    )
     assert footer(
         [delegate(json.dumps(dict(report, revision=base)), [view, diff])],
         claim,
-        turn_id="op",
+        turn_id="SessionX:TaskABC:d924da88",
     )
     history = [valid, dict(role="user", content="diagnose")]
+    assert footer(
+        history,
+        "Earlier in operation sessionx:taskabc:d924da88, " + claim,
+        turn_id="next",
+    )
     assert footer(history, "Earlier in operation different, " + claim, turn_id="next")
     assert footer(
-        history, "Earlier in operation op, " + claim.replace(head, base), turn_id="next"
+        history,
+        "Earlier in operation SessionX:TaskABC:d924da88, " + claim.replace(head, base),
+        turn_id="next",
     )
-    assert not footer(history, "Earlier in operation op, " + claim, turn_id="next")
+    assert not footer(
+        history,
+        "Earlier in operation SessionX:TaskABC:d924da88, " + claim,
+        turn_id="next",
+    )
     assert footer(
-        history, "Earlier in operation op, " + claim + " " + claim, turn_id="next"
+        history,
+        "Earlier in operation SessionX:TaskABC:d924da88, " + claim + " " + claim,
+        turn_id="next",
     )
 
     for note in ("Review rate limited", "Review skipped"):
         assert footer(
             [delegate(json.dumps(dict(report, findings=[note])), [view, diff])],
             claim,
-            turn_id="op",
+            turn_id="SessionX:TaskABC:d924da88",
         )
     combined = "All three PRs are merged. Independent review passed."
     reviews = []
@@ -204,20 +240,22 @@ def test_child_to_parent_delivery():
         )
         reviews.append(delegate(json.dumps(dict(report, repo=repo)), [target, patch]))
     views = merged_views()
-    assert not footer(views + reviews[:3], combined, turn_id="op")
-    assert footer(views + reviews[1:], combined, turn_id="op")
+    assert not footer(
+        views + reviews[:3], combined, turn_id="SessionX:TaskABC:d924da88"
+    )
+    assert footer(views + reviews[1:], combined, turn_id="SessionX:TaskABC:d924da88")
     assert footer(
         views + reviews[:3],
         "All three PRs are merged (org/a#1, org/b#1, org/d#1).",
-        turn_id="op",
+        turn_id="SessionX:TaskABC:d924da88",
     )
     views[0]["_side_effect_evidence_receipts"][0]["revision"] = base
-    assert footer(views + reviews[:3], combined, turn_id="op")
+    assert footer(views + reviews[:3], combined, turn_id="SessionX:TaskABC:d924da88")
     for msg in views:
         msg["_side_effect_evidence_receipts"][0].update(
             action="pr_merge", kind="mutation", revision=None
         )
-    assert footer(views + reviews[3:], combined, turn_id="op")
+    assert footer(views + reviews[3:], combined, turn_id="SessionX:TaskABC:d924da88")
 
 
 def test_failed_pending_and_inapplicable_stages():
@@ -258,3 +296,117 @@ def test_failed_pending_and_inapplicable_stages():
             .value
             == expected
         )
+
+
+def test_unbound_or_transformed_rollup_cannot_approve():
+    import json
+    from agent.side_effect_evidence import capture_tool_evidence_receipts
+
+    check = dict(name="Code Review", conclusion="SUCCESS")
+    for command, fields in [
+        ("gh pr view --json statusCheckRollup", {}),
+        (
+            "gh pr view 1 --repo org/a --json number,headRefOid,statusCheckRollup --jq .",
+            dict(number=1, headRefOid="a" * 40),
+        ),
+        (
+            "gh pr view 1 --repo org/a --json number,headRefOid,statusCheckRollup",
+            dict(number=2, headRefOid="a" * 40),
+        ),
+    ]:
+        raw = dict(
+            exit_code=0, output=json.dumps(dict(statusCheckRollup=[check], **fields))
+        )
+        receipts = capture_tool_evidence_receipts(
+            "terminal",
+            dict(command=command),
+            raw,
+            [],
+            succeeded=True,
+            turn_id="current",
+        )
+        msg = dict(
+            role="tool",
+            name="terminal",
+            _side_effect_evidence_succeeded=True,
+            _side_effect_evidence_receipts=receipts,
+        )
+        warning = footer([msg], "Independent review passed.", turn_id="current")
+        assert "independent_review" in warning
+        assert "independent review passed" not in warning.lower()
+
+
+def test_delivery_qualifies_only_the_unverified_review(monkeypatch):
+    from agent.turn_finalizer import finalize_turn
+    from tests.agent.test_turn_finalizer_final_response_persistence import FakeAgent
+
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = FakeAgent()
+    claim = "All three PRs are merged. Independent review passed."
+    messages = [dict(role="user", content="report"), *merged_views()]
+    result = finalize_turn(
+        agent,
+        final_response=claim,
+        api_call_count=1,
+        interrupted=False,
+        failed=False,
+        messages=messages,
+        conversation_history=[],
+        effective_task_id="TaskABC",
+        turn_id="SessionX:TaskABC:d924da88",
+        user_message="report",
+        original_user_message="report",
+        _should_review_memory=False,
+        _turn_exit_reason="text_response(final)",
+    )
+    delivered = result["final_response"]
+    assert delivered.count("- merged: done") == 3
+    assert delivered.count("Side-effect evidence regulator") == 1
+    assert "evidence for: independent_review." in delivered
+    assert agent.persisted_messages[-1]["content"] == claim
+    assert not footer([], "Earlier, all three PRs are merged.")
+    assert footer([], "Earlier, all three PRs are merged. I merged PR #5.")
+
+
+def test_merge_timestamp_without_state_survives_delivery():
+    import json
+    from agent.side_effect_evidence import capture_tool_evidence_receipts
+
+    raw = dict(
+        exit_code=0,
+        output=json.dumps(
+            dict(
+                mergedAt="2026-12-17T00:00:00Z",
+                headRefOid="a" * 40,
+                mergeCommit=dict(oid="b" * 40),
+                statusCheckRollup=[
+                    dict(
+                        name="CodeRabbit",
+                        conclusion="SUCCESS",
+                        summary="Review rate limited",
+                    ),
+                    dict(name="Sandchest", conclusion="SUCCESS"),
+                ],
+            )
+        ),
+    )
+    receipts = capture_tool_evidence_receipts(
+        "terminal",
+        dict(
+            command="gh pr view 1 --repo org/a --json mergedAt,headRefOid,mergeCommit,statusCheckRollup"
+        ),
+        raw,
+        [],
+        succeeded=True,
+        turn_id="turn",
+    )
+    msg = dict(
+        role="tool",
+        name="terminal",
+        _side_effect_evidence_succeeded=True,
+        _side_effect_evidence_receipts=receipts,
+    )
+    warning = footer([msg], "Independent review passed for org/a#1.", turn_id="turn")
+    assert "independent_review" in warning
+    assert "- merged: done" in warning
+    assert "not_done" not in warning
