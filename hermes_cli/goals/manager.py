@@ -1205,8 +1205,13 @@ class GoalManager:
             current = GoalState.from_json(raw) if raw else None
             if db is None or current is None or _identity(current) != self._judged:
                 self.superseded = True
+                logger.info("goal %s: save skipped: the goal was replaced while it was judged", self.session_id)
                 return state
-            self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            replaced = db.state_meta.replace(key, raw, state.to_json())
+            if not replaced:
+                # Observable: this path silently dropped a resuming continuation on the live gateway.
+                logger.info("goal %s: compare-and-set save lost: the row changed under the manager", self.session_id)
+            self.superseded = not replaced
             return state
         save_goal(self.session_id, state)
         return state
@@ -1260,10 +1265,15 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
-    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
+    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None,
+               cleared_response: Optional[str] = None) -> Optional[GoalState]:
         """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default).
         The round counter fences a judge still running from the previous round; every resume also starts
-        with no judge-failure streak, so a goal auto-paused for a broken judge gets its full budget again."""
+        with no judge-failure streak, so a goal auto-paused for a broken judge gets its full budget again.
+
+        With ``cleared_response`` (a needs-user blocker just cleared), the resuming continuation and the
+        clearing response for its judge are written in the SAME save as the status change: a second
+        compare-and-set save right after the first lost the pending continuation on the live gateway."""
         if not self._state:
             return None
         if max_turns:
@@ -1279,6 +1289,17 @@ class GoalManager:
             self._state.turns_used = 0
             self._state.round += 1
             self._state.resume_context = None  # a deliberate new round starts without a stale clearing context
+        elif cleared_response is not None:
+            self._state.resume_context = _truncate(cleared_response, 1500) or None
+            prompt = self.next_continuation_prompt()
+            if prompt:
+                self._state.pending_continuation = PendingGoalContinuation(
+                    identity=goal_continuation_identity(
+                        self.session_id, self._state.created_at, self._state.turns_used, self._state.round,
+                    ),
+                    prompt=prompt,
+                    created_at=time.time(),
+                )
         return self._save()
 
     def clear(self) -> None:
@@ -1710,24 +1731,19 @@ class GoalManager:
             state.blocker_verify_pending = False
             state.turns_used, state.last_turn_at = state.turns_used + 1, time.time()
         if verdict == "done":
-            self.resume(reset_budget=False)
-            if self.superseded:
-                return _decision(None, False, None, "superseded", "the goal changed while its blocker was checked", "")
             if state.turns_used >= state.max_turns:
                 # The verify turn spent the last turn: cleared, but no budget left to carry on.
                 return self._budget_pause(state, "cleared", reason, " (blocker cleared)")
-            # The resuming turn tends to be a bare confirmation; the judge must still see what the
-            # clearing turn produced, so hand it over once (#389948 live probe).
-            state.resume_context = _truncate(cleared_response, 1500) or None
-            prompt = self.next_continuation_prompt()
-            if prompt:
-                state.pending_continuation = PendingGoalContinuation(
-                    identity=goal_continuation_identity(self.session_id, state.created_at, state.turns_used, state.round),
-                    prompt=prompt,
-                    created_at=time.time(),
-                )
-                self._save()
-            return _decision("active", True, prompt, "cleared", reason,
+            # One save carries the resume, the resuming continuation and the clearing response the next
+            # judge sees (#389948 live probes: a bare confirmation was judged without the deliverable, and
+            # a second compare-and-set save right after the resume lost the pending continuation).
+            self.resume(reset_budget=False, cleared_response=cleared_response)
+            if self.superseded:
+                return _decision(None, False, None, "superseded", "the goal changed while its blocker was checked", "")
+            pending = state.pending_continuation
+            if pending is None:
+                return _decision("active", False, None, "cleared", reason, "▶ Blocker cleared; the goal is active.")
+            return _decision("active", True, pending.prompt, "cleared", reason,
                              "▶ Blocker cleared, resuming the goal.")
         if verify or count_miss:
             return self._blocker_miss(state, blocker, reason)
