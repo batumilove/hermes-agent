@@ -180,6 +180,7 @@ class TestRejectionFeedbackContinuation:
         # Pause and clear only remove recognized synthetic turns from the queue.
         assert GatewayBusySessionMixin._is_goal_continuation_event(prompt)
         assert REJECTION in prompt
+        assert goals.load_goal("feedback-sid").pending_continuation.prompt == prompt
         assert "rejected" in prompt.lower()
         assert "finish endgoal, complete all phases" in prompt
         # The generic "state so explicitly and stop" invitation is what produced the bare claim.
@@ -258,6 +259,7 @@ class TestRepeatedRejectedClaims:
         assert first["status"] == "active" and second["status"] == "active"
         assert third["status"] == "paused" and third["should_continue"] is False
         assert third["continuation_prompt"] is None
+        assert goals.load_goal("stall-sid").pending_continuation is None
         assert (mgr.state.paused_reason or "").startswith(goals.STALLED_PAUSE_PREFIX)
         assert "3 times" in mgr.state.paused_reason
         assert REJECTION in mgr.state.paused_reason

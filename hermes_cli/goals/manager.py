@@ -1862,12 +1862,17 @@ class GoalManager:
                 + _JUDGE_CONFIG_HINT.format(provider="openrouter", model="google/gemini-3-flash-preview"),
             )
 
+        return self._continue_after_judgment(state, last_response, result, reason,
+                                             rejected=verdict == "continue" and not parse_failed and not transport_failed)
+
+    def _continue_after_judgment(self, state: GoalState, last_response: str, result: str, reason: str,
+                                 *, rejected: bool) -> dict[str, Any]:
         # A rejected completion claim: its reason is feedback for the next turn, and equivalent claims
         # in a row pause the loop instead of spending the budget on the same reply. Only a parsed
         # ``continue`` counts — a judge that failed to answer did not reject anything — and a working
         # reply (no claim) gets the plain prompt: there is no claim to redirect.
         feedback = ""
-        if verdict == "continue" and not parse_failed and not transport_failed:
+        if rejected:
             self._track_rejected_claim(state, last_response, result)
             if state.consecutive_unsupported_claims >= DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS:
                 return self._stall_pause(state, reason)
