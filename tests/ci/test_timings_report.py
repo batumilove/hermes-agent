@@ -9,6 +9,7 @@ and provides a one-line summary plus optional per-job delta detail.
 from __future__ import annotations
 
 import importlib.util
+import re
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 
@@ -280,3 +281,54 @@ def test_detail_omits_unmeasured_durations_and_keeps_measured_zero():
     cur["jobs"][3]["duration_s"] = None  # current: duration_s None
     result = _result(_mod.generate_review_status(cur, bl))
     assert result["detail"] == "- zero-baseline: +40.0s\n- zero-current: -30.0s"
+
+
+def _gantt_bar_geometry(html: str) -> list[tuple[float, float]]:
+    """(left, width) in percent of every gantt bar, in render order."""
+    return [(float(left), float(width)) for left, width in re.findall(
+        r'class="gantt-bar[^"]*" style="left:([\d.]+)%;width:([\d.]+)%"', html)]
+
+
+def test_gantt_axis_scales_to_aligned_baseline_end():
+    """The axis covers every bar, aligned baseline bars included.
+
+    A baseline bar starts at its current job's start and keeps its real
+    duration, so it can end after the last current completion: with a
+    current early job 0-20 s, a late job 15-20 s and its 20 s baseline,
+    the aligned bar ends at 35 s. An axis scaled to the current 20 s end
+    let it overflow to 175%.
+    """
+    current = _timings([_job("early", 20.0), _job("late", 5.0, start_s=15.0)])
+    baseline = _timings([_job("early", 20.0), _job("late", 20.0, start_s=15.0)])
+    html = _mod._gantt_bars(current, baseline)
+
+    bars = _gantt_bar_geometry(html)
+    assert len(bars) == 4  # early + late, one baseline and one current bar each
+    for left, width in bars:
+        assert left + width <= 100.0 + 1e-6, (left, width)
+
+    # Durations and start offsets stay real on the 35 s axis: the late job
+    # starts at 15/35, its 20 s baseline bar ends at the axis end and its
+    # 5 s current bar at 20/35.
+    assert ('<div class="gantt-bar baseline" style="left:42.86%;width:57.14%" '
+            'title="baseline: 20.0s">') in html
+    assert ('<div class="gantt-bar current" style="left:42.86%;width:14.29%" '
+            'title="late: 5.0s — -15.0s (-75.0%)">') in html
+    assert '<span class="gantt-tick" style="left:100.0%">35s</span>' in html
+
+
+def test_gantt_axis_ignores_unmatched_and_skipped_baseline_jobs():
+    """Unmatched and skipped baseline jobs draw no bar, so they don't scale the axis."""
+    current = _timings([_job("only", 20.0)])
+    baseline = _timings([
+        _job("only", 20.0),
+        _job("unmatched", 600.0),
+        _job("skipped-base", 900.0, conclusion="skipped"),
+    ])
+    html = _mod._gantt_bars(current, baseline)
+
+    # The axis is 20 s: the matched baseline bar spans it exactly, with no
+    # headroom from the 600 s unmatched or 900 s skipped baseline.
+    assert ('<div class="gantt-bar baseline" style="left:0.00%;width:100.00%" '
+            'title="baseline: 20.0s">') in html
+    assert '<span class="gantt-tick" style="left:100.0%">20s</span>' in html
