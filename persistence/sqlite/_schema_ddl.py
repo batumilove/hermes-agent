@@ -502,6 +502,37 @@ CREATE TABLE IF NOT EXISTS resumable_subagents (
     expires_at REAL
 );
 
+-- Continuity checkpoints (persistence.authority.checkpoints): the plan a started admission's live claim registers
+-- before it acts, keyed by that claim, and each step's state under it. No foreign key to session_admissions: the
+-- retirement that drops a session's admission rows must never be held up by a plan (the logical reference is the key).
+CREATE TABLE IF NOT EXISTS checkpoint_plans (
+    admission_id TEXT NOT NULL,
+    owner_epoch INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    scope TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    max_attempts INTEGER NOT NULL CHECK (max_attempts >= 1),
+    expires_at REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    exhausted INTEGER NOT NULL DEFAULT 0 CHECK (exhausted IN (0, 1)),
+    producer TEXT NOT NULL,
+    provenance TEXT NOT NULL,
+    registered_at REAL NOT NULL,
+    PRIMARY KEY (admission_id, owner_epoch, generation)
+);
+CREATE TABLE IF NOT EXISTS checkpoint_steps (
+    admission_id TEXT NOT NULL,
+    owner_epoch INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    step INTEGER NOT NULL CHECK (step >= 0),
+    state TEXT NOT NULL CHECK (state IN ('open', 'recorded', 'recovered')),
+    value BLOB,
+    digest TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (admission_id, owner_epoch, generation, step)
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
 CREATE INDEX IF NOT EXISTS idx_sessions_source_id ON sessions(source, id);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id);

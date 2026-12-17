@@ -575,10 +575,16 @@
     },
     "npm": {
       "artifacts": {
-        "any": {
-          "sha256": "07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c",
-          "url": "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz"
-        }
+        "any": [
+          {
+            "sha256": "07fecbf753e2c3bc10ebeb3e9ed8738f6a0cc1292998b79e2e9f1dd2a5525e0c",
+            "url": "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz"
+          },
+          {
+            "sha256": "eec70368f61a0017a50be754b767432b1d554c3b9a4acc4650c4e1968988b222",
+            "url": "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"
+          }
+        ]
       },
       "version": "12.2.2"
     },

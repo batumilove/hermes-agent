@@ -126,7 +126,7 @@ async def test_unknown_sender_text_is_persisted(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unauthorized_group_sender_is_persisted_too(monkeypatch, tmp_path):
+async def test_unauthorized_group_is_not_stored(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", OWNER)
     runner, adapter = _make_runner()
@@ -134,7 +134,7 @@ async def test_unauthorized_group_sender_is_persisted_too(monkeypatch, tmp_path)
     assert await runner._handle_message(_make_event(chat_type="group", text="hi group")) is None
 
     rows = _inbox(tmp_path).recent()
-    assert len(rows) == 1 and rows[0]["chat_type"] == "group"
+    assert not rows
     adapter.send.assert_not_awaited()
 
 
@@ -147,12 +147,14 @@ async def test_quarantined_message_never_reaches_a_turn(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", OWNER)
     runner, adapter = _make_runner()
+    runner._hm_pre_gateway_dispatch_hook = AsyncMock(return_value=None)
     runner._hm_pre_turn_intercepts = AsyncMock(return_value=(False, None))
     runner._hm_authority_admission = AsyncMock(return_value=(False, None))
     runner._hm_dispatch_idle_commands = AsyncMock(return_value=(False, None))
 
     assert await runner._handle_message(_make_event(text="/help")) is None
 
+    runner._hm_pre_gateway_dispatch_hook.assert_not_awaited()
     runner._hm_pre_turn_intercepts.assert_not_awaited()
     runner._hm_authority_admission.assert_not_awaited()
     runner._hm_dispatch_idle_commands.assert_not_awaited()
@@ -163,18 +165,17 @@ async def test_quarantined_message_never_reaches_a_turn(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_pair_mode_still_pairs_and_also_stores(monkeypatch, tmp_path):
-    """``pair`` keeps its pairing reply; the inbox only adds the stored copy."""
+@pytest.mark.parametrize("behavior", ["pair", "decline"])
+async def test_inbox_overrides_reply_modes(monkeypatch, tmp_path, behavior):
     _clear_auth_env(monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    runner, adapter = _make_runner(behavior="pair")
+    runner, adapter = _make_runner(behavior=behavior)
     runner.pairing_store.generate_code.return_value = "ABC12DEF"
 
     assert await runner._handle_message(_make_event(text="let me in")) is None
 
-    runner.pairing_store.generate_code.assert_called_once_with("whatsapp", STRANGER, STRANGER_NAME)
-    adapter.send.assert_awaited_once()
-    assert "ABC12DEF" in adapter.send.await_args.args[1]
+    adapter.send.assert_not_awaited()
+    runner.pairing_store.generate_code.assert_not_called()
     rows = _inbox(tmp_path).recent()
     assert len(rows) == 1 and rows[0]["text"] == "let me in"
 
@@ -215,7 +216,7 @@ async def test_wildcard_allowlist_still_authorizes_everyone(monkeypatch, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_empty_allowlist_still_pairs_and_stores(monkeypatch, tmp_path):
+async def test_empty_allowlist_still_denies_and_stores(monkeypatch, tmp_path):
     _clear_auth_env(monkeypatch)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", "")
@@ -224,8 +225,8 @@ async def test_empty_allowlist_still_pairs_and_stores(monkeypatch, tmp_path):
 
     assert await runner._handle_message(_make_event()) is None
 
-    adapter.send.assert_awaited_once()
-    assert "ABC12DEF" in adapter.send.await_args.args[1]
+    adapter.send.assert_not_awaited()
+    runner.pairing_store.generate_code.assert_not_called()
     assert len(_inbox(tmp_path).recent()) == 1
 
 
@@ -311,6 +312,7 @@ async def test_log_and_home_channel_carry_no_jid_or_name(monkeypatch, tmp_path, 
     with caplog.at_level(logging.INFO, logger="gateway.run"):
         await runner._handle_message(_make_event(text="ping", user_name=hostile))
         await runner._handle_message(_make_event(text="pong", user_name=hostile))
+        await runner._quarantine_notice_task
 
     tag = sender_tag("whatsapp", STRANGER)
     assert len(tag) == 12 and tag.isalnum()
@@ -339,7 +341,7 @@ def test_sender_tag_is_stable_and_opaque():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_storage_failure_still_refuses_and_logs_traceback(monkeypatch, tmp_path, caplog):
+async def test_storage_failure_still_refuses_and_redacts(monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", OWNER)
     runner, adapter = _make_runner()
@@ -353,7 +355,8 @@ async def test_storage_failure_still_refuses_and_logs_traceback(monkeypatch, tmp
     adapter.send.assert_not_awaited()
     assert runner._sessions == {}
     failure = [r for r in caplog.records if "quarantine" in r.getMessage().lower()]
-    assert failure and failure[0].exc_info is not None
+    assert failure and STRANGER not in caplog.text and STRANGER_NAME not in caplog.text
+    runner._send_home_channel_message.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -480,3 +483,101 @@ def test_store_is_owner_only(tmp_path):
     assert stat.S_IMODE((root / "media").stat().st_mode) == 0o700
     assert stat.S_IMODE((root / "inbox.sqlite").stat().st_mode) == 0o600
     assert stat.S_IMODE(copied.stat().st_mode) == 0o600
+
+def test_suppression_never_evicts_retained_mail(tmp_path):
+    inbox = QuarantineInbox(tmp_path, max_rows=2, sender_limit=1)
+    for sender in (OWNER, STRANGER, STRANGER, STRANGER):
+        inbox.record(platform="whatsapp", sender_id=sender, text="keep")
+    assert {r["sender_id"] for r in inbox.recent()} == {OWNER, STRANGER}
+
+
+def test_concurrent_writers_respect_sender_limit(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    inbox = QuarantineInbox(tmp_path, sender_limit=1)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: inbox.record(platform="whatsapp", sender_id=STRANGER, text="one"), range(12)))
+    assert sum(not r["suppressed"] for r in results) == 1
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_refusal_skips_download_receipt_and_session_guard(monkeypatch, tmp_path):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", OWNER)
+    runner, _ = _make_runner()
+    adapter = WhatsAppAdapter(runner.config.platforms[Platform.WHATSAPP])
+    adapter.set_authorization_check(lambda *_: False)
+    runner.config.platforms[Platform.WHATSAPP].extra.clear()  # Receiving adapter already opted in.
+    runner._hm_pre_gateway_dispatch_hook = AsyncMock(return_value=None)
+    adapter.set_message_handler(runner._handle_message)
+    adapter._send_read_receipt = AsyncMock()
+    adapter.handle_message = AsyncMock()
+    adapter._bridge_req = MagicMock(side_effect=AssertionError("unexpected bridge call"))
+    await adapter._process_inbound({"senderId": STRANGER, "chatId": STRANGER, "messageId": "fixture",
+                                    "hasMedia": True, "mediaType": "image", "deferredMediaId": "pending",
+                                    "body": "caption"})
+    runner._hm_pre_gateway_dispatch_hook.assert_not_called()
+    adapter._bridge_req.assert_not_called()
+    adapter._send_read_receipt.assert_not_called()
+    adapter.handle_message.assert_not_called()
+    row = _inbox(tmp_path).recent()[0]
+    assert row["text"] == "caption"
+    assert json.loads(row["media"])[0]["reason"] == "unauthorized"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 404])
+async def test_trusted_media_release_or_explicit_expiry(monkeypatch, tmp_path, status):
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner, _ = _make_runner()
+    adapter = WhatsAppAdapter(runner.config.platforms[Platform.WHATSAPP])
+    adapter.set_authorization_check(lambda *_: True)
+    response = AsyncMock(status=status)
+    response.json.return_value = {"mediaUrls": ["cached.jpg"], "quotedText": "earlier"}
+    request = MagicMock()
+    request.__aenter__.return_value = response
+    adapter._bridge_req = MagicMock(return_value=request)
+    data = {"senderId": OWNER, "chatId": OWNER, "deferredMediaId": "fixture", "hasMedia": True, "body": "hello"}
+    assert await adapter._admit_inbox_sender(data)
+    adapter._bridge_req.assert_called_once_with("post", "inbound-media", 30, json={"id": "fixture"})
+    if status == 200:
+        assert data["mediaUrls"] == ["cached.jpg"] and data["quotedText"] == "earlier"
+    else:
+        assert "could not be downloaded" in data["body"]
+
+
+def test_rollback_removes_failed_media_copy(monkeypatch, tmp_path):
+    inbox = QuarantineInbox(tmp_path)
+    media = tmp_path / "sample.jpg"
+    media.write_bytes(b"abc")
+    monkeypatch.setattr(inbox, "_prune", MagicMock(side_effect=OSError("failed transaction")))
+    with pytest.raises(OSError):
+        inbox.record(platform="whatsapp", sender_id=STRANGER, media=[(str(media), "image/jpeg", "pic")])
+    assert not list(inbox.media_dir.iterdir())
+    assert inbox.media_bytes() == 0 and not inbox.recent()
+
+@pytest.mark.asyncio
+async def test_slow_owner_alert_does_not_hold_up_intake(monkeypatch, tmp_path):
+    import asyncio
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("WHATSAPP_ALLOWED_USERS", OWNER)
+    runner, _ = _make_runner()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_notice(*args):
+        started.set()
+        await release.wait()
+
+    runner._unauthorized_owner_notifier = SimpleNamespace(first_time=lambda *_: True, notify=slow_notice)
+    async with asyncio.timeout(2):
+        await runner._handle_message(_make_event())
+        await started.wait()
+        await runner._handle_message(_make_event(user_id="other-sender"))
+        assert len(_inbox(tmp_path).recent()) == 2
+        assert len(runner._background_tasks) == 1
+        release.set()
+        await runner._quarantine_notice_task
