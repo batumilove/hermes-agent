@@ -52,6 +52,8 @@ class _DelayedPhaseConnection:
     def execute(self, sql, *args, **kwargs):
         if sql == "BEGIN IMMEDIATE":
             self._clock.advance(self._begin_s)
+        elif sql.startswith("PRAGMA busy_timeout"):
+            self._clock.advance(0.01)
         return self._wrapped.execute(sql, *args, **kwargs)
 
     def commit(self):
@@ -109,6 +111,7 @@ def test_execute_write_splits_transaction_phases_and_identifies_runtime(tmp_path
     db._SLOW_LOCK_WAIT_WARN_S = 0.0
     clock = _ProbeClock()
     monkeypatch.setattr("persistence.sqlite._state.transactions.time", clock)
+    db._conn.execute("PRAGMA busy_timeout=1234")
     db._conn = _DelayedPhaseConnection(  # type: ignore[assignment]
         db._conn, clock=clock, begin_s=0.04, commit_s=0.03
     )
@@ -140,7 +143,11 @@ def test_execute_write_splits_transaction_phases_and_identifies_runtime(tmp_path
     callback_s = _logged_seconds(message, "callback")
     commit_s = _logged_seconds(message, "commit")
     transaction_s = _logged_seconds(message, "txn")
-    assert begin_s >= 0.03
+    assert begin_s == pytest.approx(0.07)
+    assert _logged_seconds(message, "begin_execute") == pytest.approx(0.04)
+    assert _logged_seconds(message, "begin_config") == pytest.approx(0.03)
+    assert "begin_busy_ms=1234 " in message
+    assert db._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 1234
     assert callback_s >= 0.015
     assert commit_s >= 0.02
     phase_sum = begin_s + callback_s + commit_s
@@ -361,6 +368,27 @@ def test_replace_messages_logs_item_count_and_current_write_outcome(tmp_path, ca
     # branch's no-op optimization as part of a diagnostics-only candidate.
     assert "outcome=write" in messages[1]
     store.close()
+
+
+def test_nested_write_identifies_operation_without_logging_values(store, caplog):
+    db = raw_holder(store)
+    db._SLOW_WRITE_WARN_S = 0.0
+
+    def refresh_metadata(value, operation=None):
+        def write(conn):
+            conn.execute("SELECT ?", (value,))
+
+        db._execute_write(write, operation=operation)
+
+    with caplog.at_level(logging.WARNING, logger="hermes_state"):
+        refresh_metadata("private-test-value")
+        refresh_metadata("private-test-value", operation="explicit_label")
+
+    messages = [r.getMessage() for r in caplog.records if "caller=write " in r.getMessage()]
+    assert len(messages) == 2
+    assert "operation=refresh_metadata " in messages[0]
+    assert "operation=explicit_label " in messages[1]
+    assert "private-test-value" not in caplog.text
 
 
 def test_execute_write_infers_enclosing_session_operation(tmp_path, caplog):
