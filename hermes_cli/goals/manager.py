@@ -77,7 +77,8 @@ CONTINUATION_PROMPT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
     "Continue working toward this goal. Take the next concrete step. "
-    "If you believe the goal is complete, state so explicitly and stop. "
+    "If you believe the goal is complete, restate the final deliverable itself (the text, file contents or "
+    "command output that proves it, not just that it exists) and stop. "
     "If you are blocked and need input from the user, say so clearly and stop."
 )
 
@@ -448,6 +449,10 @@ class GoalState:
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
+    # The agent's response from the turn that cleared a needs-user blocker, shown once to the judge of the
+    # resuming turn: a continuation that only confirms ("goal complete") would otherwise be judged without
+    # the deliverable, which was produced in the reply turn (#389948 live probe).
+    resume_context: Optional[str] = None
     # Durable continuation handoff written atomically with a ``continue`` / ``gate_failed`` verdict.
     pending_continuation: Optional[PendingGoalContinuation] = None
 
@@ -472,6 +477,7 @@ class GoalState:
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
             waiting_reason=data.get("waiting_reason"),
             blocker_verify_pending=bool(data.get("blocker_verify_pending")),
+            resume_context=(str(data["resume_context"]) if data.get("resume_context") else None),
             pending_continuation=PendingGoalContinuation.from_dict(data.get("pending_continuation")),
             contract=GoalContract.from_dict(data.get("contract")),
             gates=[
@@ -1267,6 +1273,7 @@ class GoalManager:
         if reset_budget:
             self._state.turns_used = 0
             self._state.round += 1
+            self._state.resume_context = None  # a deliberate new round starts without a stale clearing context
         return self._save()
 
     def clear(self) -> None:
@@ -1688,10 +1695,11 @@ class GoalManager:
                              "⏸ Still waiting on you — the check could not run (the judge did not answer); "
                              "reply again or /goal resume.")
         with self.unless_replaced():
-            return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
+            return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify,
+                                               count_miss=count_miss, cleared_response=last_response)
 
     def _apply_blocker_verdict(self, state: GoalState, blocker: str, verdict: str, reason: str, *,
-                               verify: bool, count_miss: bool) -> dict[str, Any]:
+                               verify: bool, count_miss: bool, cleared_response: str = "") -> dict[str, Any]:
         state.last_reason = reason
         if verify:
             state.blocker_verify_pending = False
@@ -1703,6 +1711,9 @@ class GoalManager:
             if state.turns_used >= state.max_turns:
                 # The verify turn spent the last turn: cleared, but no budget left to carry on.
                 return self._budget_pause(state, "cleared", reason, " (blocker cleared)")
+            # The resuming turn tends to be a bare confirmation; the judge must still see what the
+            # clearing turn produced, so hand it over once (#389948 live probe).
+            state.resume_context = _truncate(cleared_response, 1500) or None
             prompt = self.next_continuation_prompt()
             if prompt:
                 state.pending_continuation = PendingGoalContinuation(
@@ -1751,10 +1762,17 @@ class GoalManager:
                 return self._budget_pause(state, "gate_failed", gate_decision.get("reason", ""), note=" (a quality gate is still failing)")
             return gate_decision
 
+        judge_response = last_response
+        if state.resume_context:
+            judge_response = (
+                f"{last_response}\n\n---\nContext: the user has since provided what this goal was waiting on; the "
+                "ask-and-wait step of the goal is behind it. The agent's response in the turn that cleared the "
+                f"blocker, before this continuation, was:\n{state.resume_context}")
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
-            state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
+            state.goal, judge_response, subgoals=state.subgoals or None, background_processes=background_processes,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
         )
+        state.resume_context = None  # shown to exactly one judge call
         if self._replaced_since(snapshot):
             # A /goal pause, resume, clear or replacement sent while the judge ran is the user's call:
             # the compare-and-set identity alone only sees a replacement or a new round.

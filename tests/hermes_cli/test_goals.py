@@ -1180,6 +1180,45 @@ class TestBlockedVerdict:
         assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
         assert stored.pending_continuation is None and stored.last_verdict is None
 
+    def test_a_cleared_blocker_shows_the_clearing_response_to_one_judge_call(self, hermes_home):
+        """The resuming turn tends to be a bare confirmation; its judge sees what the clearing turn produced
+        exactly once, so a deliverable written in the reply turn is not judged as missing (#389948 live
+        probe), and the continuation prompt asks for the deliverable itself."""
+        from hermes_cli.goals.manager import CONTINUATION_PROMPT_TEMPLATE, load_goal
+
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("done", "the user gave the codename", False, None, False)):
+            decision = mgr.evaluate_after_turn("ORCHID — Release codename: ORCHID-17.")
+        assert decision["verdict"] == "cleared"
+        assert load_goal("resume-context-sid").resume_context == "ORCHID — Release codename: ORCHID-17."
+        assert "restate the final deliverable" in decision["continuation_prompt"]
+        assert "restate the final deliverable" in CONTINUATION_PROMPT_TEMPLATE.format(goal="x")
+
+        seen: list[str] = []
+
+        def judge(_goal, response, **_k):
+            seen.append(response)
+            return ("continue", "keep going", False, None, False) if len(seen) == 1 else ("done", "shown", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge):
+            mgr.evaluate_after_turn("Goal complete. ORCHID — Release codename: ORCHID-17.")
+            assert load_goal("resume-context-sid").resume_context is None  # consumed by that one call
+            mgr.evaluate_after_turn("ORCHID — Release codename: ORCHID-17.")
+        assert "Context: the user has since provided" in seen[0] and "ORCHID — Release codename" in seen[0]
+        assert "Context:" not in seen[1] and seen[1].startswith("ORCHID — Release codename")
+
+    def test_a_manual_resume_starts_its_round_without_a_clearing_context(self, hermes_home):
+        from hermes_cli.goal_command import dispatch_goal_command
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("resume-context-manual-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "given", False, None, False)):
+            mgr.evaluate_after_turn("Approved.")
+        assert load_goal("resume-context-manual-sid").resume_context == "Approved."
+        dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
+        assert load_goal("resume-context-manual-sid").resume_context is None
+
     def test_a_manual_pause_sent_while_a_quality_gate_runs_is_never_undone(self, hermes_home):
         """Gates run before the judge and can take minutes: a /goal pause that lands meanwhile wins over
         both a failing gate's continuation and a passing gate's save."""
