@@ -25,6 +25,7 @@ from persistence.authority.coordination import (
     RetryCandidate,
     RetryDue,
     flood_not_before,
+    is_crash_left_duplicate,
     is_flood_error,
 )
 
@@ -142,16 +143,18 @@ class ObligationLedger:
         self._obligations().update(staged)
         return released
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
+    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None, turn_token: Optional[str] = None) -> None:
         now = time.time()
         rows = self._obligations()
-        if obligation_id in rows or any(row["session_key"] == session_key and row["content"] == content and row["created_at"] >= since for row in rows.values()):
+        if obligation_id in rows or any(row["session_key"] == session_key and row["created_at"] >= since
+                                        and is_crash_left_duplicate(row["content"], row.get("turn_token"), content, turn_token)
+                                        for row in rows.values()):
             return
         rows[obligation_id] = {
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
-            "last_error": None, "adapter_profile": _profile(adapter_profile), "routing_metadata": None}
+            "last_error": None, "adapter_profile": _profile(adapter_profile), "routing_metadata": None, "turn_token": None}
 
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         row = self._obligations().get(obligation_id)

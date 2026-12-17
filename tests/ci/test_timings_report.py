@@ -124,3 +124,159 @@ def test_detail_shows_top_deltas():
     assert "fast-job" in result["detail"]
     # Sorted by abs delta — slow-job (+60) before fast-job (-30)
     assert result["detail"].index("slow-job") < result["detail"].index("fast-job")
+
+
+def test_fmt_dur_rounds_and_carries_seconds_into_minutes():
+    # The remaining 59.9 seconds round up to the next minute.
+    assert _mod.fmt_dur(119.9) == "2m"
+    assert _mod.fmt_dur(119.6) == "2m"
+    # A zero seconds suffix is omitted, including when it rounds away.
+    assert _mod.fmt_dur(60.4) == "1m"
+    assert _mod.fmt_dur(180.4) == "3m"
+    # None and sub-minute behavior is unchanged.
+    assert _mod.fmt_dur(None) == "—"
+    assert _mod.fmt_dur(59.9) == "59.9s"
+
+
+def test_regressions_table_skips_steps_with_missing_durations():
+    """An unmeasured step duration is unknown, not zero.
+
+    A missing current duration must not read as an improvement against a
+    measured baseline, nor a missing baseline duration as a regression.
+    A measured zero still compares, and the one-second noise threshold is
+    unchanged.
+    """
+    def job(steps: list[dict]) -> dict:
+        return {"name": "tests", "conclusion": "success", "duration_s": 100.0,
+                "started_at": _ts(0), "completed_at": _ts(100), "steps": steps}
+
+    current = _timings([job([
+        {"name": "cur-unmeasured"},                     # duration_s absent
+        {"name": "bl-unmeasured", "duration_s": 45.0},
+        {"name": "real-zero", "duration_s": 0.0},
+        {"name": "noise", "duration_s": 30.4},
+    ])])
+    baseline = _timings([job([
+        {"name": "cur-unmeasured", "duration_s": 30.0},
+        {"name": "bl-unmeasured", "duration_s": None},  # duration_s None
+        {"name": "real-zero", "duration_s": 8.0},
+        {"name": "noise", "duration_s": 30.0},
+    ])])
+    html = _mod._regressions(current, baseline)
+
+    # Unknown durations are excluded, not reported as a -30.0s improvement
+    # or a +45.0s regression.
+    assert "cur-unmeasured" not in html
+    assert "bl-unmeasured" not in html
+    # A measured zero is a real measurement and still compares.
+    assert "real-zero" in html
+    assert '<span class="tag fast">-8.0s</span>' in html
+    # The one-second threshold still filters sub-second noise.
+    assert "noise" not in html
+
+
+def test_step_details_summary_dash_when_duration_missing():
+    """An unmeasured current job (absent or None duration_s) shows an em dash,
+    not 0.0s or a delta against a measured 10 s baseline; a real measured 0.0s
+    stays comparable. Per-step rows are kept in every case."""
+    def with_step(job: dict, step_dur: float) -> dict:
+        return {**job, "steps": [{
+            "name": "run", "number": 1, "status": "completed", "conclusion": "success",
+            "started_at": _ts(0), "completed_at": _ts(step_dur), "duration_s": step_dur,
+        }]}
+
+    baseline = _timings([with_step(_job("tests", 10.0), 4.0)])
+
+    # (label, has_key, value): key removed entirely, key present but None, real 0.0.
+    for label, has_key, value in [("absent", False, None), ("none", True, None), ("zero", True, 0.0)]:
+        cur_job = with_step(_job("tests", 10.0), 5.0)
+        if has_key:
+            cur_job["duration_s"] = value
+        else:
+            del cur_job["duration_s"]
+
+        html = _mod._step_details(_timings([cur_job]), baseline)
+        summary = html.split("<summary>", 1)[1].split("</summary>", 1)[0]
+
+        if value is None:
+            assert "—" in summary, label
+            assert "0.0s" not in summary, label
+            assert "-10.0s" not in summary, label
+            assert "-100.0%" not in summary, label
+        else:
+            assert "0.0s" in summary, label
+            assert "-10.0s (-100.0%)" in summary, label
+        # Per-step table is unaffected by the job-level duration.
+        assert "<td>run</td>" in html, label
+        assert '<td class="num">5.0s</td>' in html, label
+        assert '<td class="num">4.0s</td>' in html, label
+        assert "+1.0s (+25.0%)" in html, label
+
+
+def test_unmeasured_duration_counts_as_no_baseline():
+    """Missing/None duration_s on either side is no_baseline, not a speed change."""
+    cur = _timings([
+        _job("measured", 60.0),    # measured on both sides -> unchanged
+        _job("cur-null", 90.0),    # current None -> no_baseline (was "faster")
+        _job("bl-null", 60.0),     # baseline None -> no_baseline (was "slower")
+        _job("cur-absent", 90.0),  # current key absent -> no_baseline (was "faster")
+        _job("bl-absent", 60.0),   # baseline key absent -> no_baseline (was "slower")
+        _job("both-null", 90.0),   # both None -> no_baseline (was "unchanged")
+        _job("cur-zero", 0.0),     # measured 0.0 vs 30 -> faster (zero is comparable)
+        _job("bl-zero", 30.0),     # 30 vs measured 0.0 -> slower
+        _job("zero-both", 0.0),    # measured 0.0 vs 0.0 -> unchanged
+    ])
+    cur["jobs"][1]["duration_s"] = None
+    cur["jobs"][3].pop("duration_s")
+    cur["jobs"][5]["duration_s"] = None
+
+    bl = _timings([
+        _job("measured", 60.0),
+        _job("cur-null", 60.0),
+        _job("bl-null", 90.0),
+        _job("cur-absent", 60.0),
+        _job("bl-absent", 90.0),
+        _job("both-null", 90.0),
+        _job("cur-zero", 30.0),
+        _job("bl-zero", 0.0),
+        _job("zero-both", 0.0),
+    ])
+    bl["jobs"][2]["duration_s"] = None
+    bl["jobs"][4].pop("duration_s")
+    bl["jobs"][5]["duration_s"] = None
+
+    stats = _mod.compute_stats(cur, bl)
+    assert stats["no_baseline"] == 5
+    assert stats["unchanged"] == 2
+    assert stats["faster"] == 1
+    assert stats["slower"] == 1
+    # Total compute still treats an unmeasured job as 0 seconds.
+    assert stats["compute"] == 210.0
+    assert stats["bl_compute"] == 210.0
+
+
+def test_detail_omits_unmeasured_durations_and_keeps_measured_zero():
+    # A job with no measured duration on either side (key absent or None)
+    # must not produce a delta; a measured 0.0 is a real duration and does.
+    cur = _timings([
+        _job("baseline-absent", 120.0),
+        _job("baseline-none", 110.0, start_s=10.0),
+        _job("current-absent", 90.0, start_s=20.0),
+        _job("current-none", 80.0, start_s=30.0),
+        _job("zero-current", 0.0, start_s=40.0),
+        _job("zero-baseline", 40.0, start_s=50.0),
+    ])
+    bl = _timings([
+        _job("baseline-absent", 0.0),
+        _job("baseline-none", 30.0, start_s=10.0),
+        _job("current-absent", 60.0, start_s=20.0),
+        _job("current-none", 70.0, start_s=30.0),
+        _job("zero-current", 30.0, start_s=40.0),
+        _job("zero-baseline", 0.0, start_s=50.0),
+    ])
+    del bl["jobs"][0]["duration_s"]      # baseline: duration_s absent
+    bl["jobs"][1]["duration_s"] = None   # baseline: duration_s None
+    del cur["jobs"][2]["duration_s"]     # current: duration_s absent
+    cur["jobs"][3]["duration_s"] = None  # current: duration_s None
+    result = _result(_mod.generate_review_status(cur, bl))
+    assert result["detail"] == "- zero-baseline: +40.0s\n- zero-current: -30.0s"

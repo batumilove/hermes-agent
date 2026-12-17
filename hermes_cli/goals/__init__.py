@@ -6,6 +6,8 @@
 - ``prompts``: goal prompt templates.
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
+- ``stall_recovery``: conservative stalled-goal detection (dry-run audit) and safe bounded recovery.
+- ``continuation``: durable pending goal continuation state and CAS persistence helpers.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

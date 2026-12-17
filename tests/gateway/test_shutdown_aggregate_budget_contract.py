@@ -598,3 +598,49 @@ async def test_terminal_attribution_retains_budget_after_wedged_tail_teardown(mo
         "terminal cleanup_incomplete attribution received no reserved budget: "
         f"{terminal_budgets[0]:.3f}s"
     )
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_waits_share_the_remaining_stop_budget(monkeypatch):
+    """A short stop leaves only transport cleanup time, even for a busy ticker."""
+    from gateway.run_bootstrap import _start_gateway_shutdown_tail
+
+    runner, _adapter = make_restart_runner()
+    _configure_fast_forced_shutdown(runner, monkeypatch, {})
+    monkeypatch.setattr("gateway.run_shutdown._effective_watchdog_leash", lambda _runner: 3.0)
+    await _run_stop(runner)
+
+    wait = AsyncMock(return_value=False)
+    close = AsyncMock(return_value=True)
+    watcher = MagicMock()
+    monkeypatch.setattr(gateway_run, "_resolve_gateway_exit_verdict", lambda *_: True)
+    monkeypatch.setattr(gateway_run, "_await_thread_exit", wait)
+    monkeypatch.setattr(gateway_run, "_shutdown_mcp_servers_nonblocking", close)
+    monkeypatch.setattr(gateway_run, "_stop_cron_provider", lambda provider: None)
+    monkeypatch.setattr("hermes_cli.nous_auth_keepalive.stop_nous_auth_keepalive", lambda: None)
+    await _start_gateway_shutdown_tail(
+        runner, None, threading.Event(), None, None, None, threading.Event(), watcher, [False]
+    )
+
+    assert [call.kwargs["timeout"] for call in wait.await_args_list] == [0, 0]
+    watcher.join.assert_called_once_with(timeout=0)
+    close.assert_awaited_once()
+    assert 0 <= close.await_args.kwargs["timeout"] <= 3.0
+
+
+@pytest.mark.asyncio
+async def test_post_response_worker_gets_stop_before_runtime_release_and_join(monkeypatch):
+    runner, _adapter = make_restart_runner()
+    _configure_fast_forced_shutdown(runner, monkeypatch, {})
+    events = []
+    runner._post_response_controller = SimpleNamespace(
+        request_stop=lambda: events.append("stop"),
+        shutdown=lambda timeout: events.append("join") or True,
+    )
+
+    async def release(self, ctx):
+        events.append("release")
+
+    monkeypatch.setattr(gateway_run.GatewayRunner, "_stop_release_runtime_state", release)
+    await _run_stop(runner)
+    assert events == ["stop", "release", "join"]

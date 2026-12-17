@@ -125,6 +125,12 @@ def log_skipped_broken(server_id: str, workspace_root: str, file_path: str, retr
                f"skipping {_short_path(file_path)}: {workspace_root} marked broken")
 
 
+def log_data_root(server_id: str, workspace_root: str, file_path: str) -> None:
+    _emit_once(_announced_excluded, (server_id, workspace_root), server_id, logging.INFO,
+               f"skipping {_short_path(file_path)}: {workspace_root} is a Hermes data directory",
+               f"skipping {_short_path(file_path)}: {workspace_root} excluded")
+
+
 def log_root_excluded(server_id: str, workspace_root: str, file_path: str, *, invalid: bool = False) -> None:
     """``workspace_root`` matches ``lsp.exclude_roots`` (or the key is malformed and every root is skipped).
     INFO once per root — a deliberate gate must still be visible, or an excluded file looks like a clean one —

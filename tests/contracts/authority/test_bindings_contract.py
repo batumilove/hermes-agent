@@ -364,3 +364,16 @@ def test_legacy_arm_refusals(backend, scope_a):
     store_a.coordination.release_turn_lease(session_id=SessionId("old-2"), holder="live")
     assert store_a.sessions.get(SessionId("old-2")).session_key is None
     assert store_a.bindings.reserve(epoch=epoch, binding=_legacy("old-2"), owner=None).created is True
+
+
+def test_open_local_session_ids_filter_target_source_and_end_state(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    for sid, source in (("viewer", "acp"), ("terminal", "cli")):
+        binding = make_binding(sid, route=f"route-{sid}", request_id=f"req-{sid}", policy={"source": source})
+        store.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+    viewer = SessionId("viewer")
+    assert store.bindings.local_session_ids(open_source="acp") == [viewer]
+    assert store.bindings.end_idle(epoch=epoch, session_id=viewer, target_id=viewer, reason="acp_disconnect") == 1
+    assert store.bindings.local_session_ids(open_source="acp") == []
+    assert set(store.bindings.local_session_ids()) == {viewer, SessionId("terminal")}

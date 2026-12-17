@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ للجلسة"
       action_always: "✅ دائمًا"
       action_deny: "❌ رفض"
+      topic_failed: "الموافقة غير متاحة. تحقّق من الموضوع الأصلي وإعدادات الرد فيه. لا يمكن استخدام هذه البطاقة لمنح أي إذن."
       toast_invalid_data: "بيانات الموافقة غير صالحة."
       toast_already_resolved: "تم البت في هذه الموافقة مسبقًا."
       resolved_once: "✅ تمت الموافقة مرة"

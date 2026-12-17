@@ -316,10 +316,15 @@ The four options:
 
 ### Approval Flow (Gateway/Messaging)
 
-On messaging platforms, the agent sends the dangerous command details to the chat and waits for the user to reply:
+Review the command in the chat before answering. In a Telegram private topic, use the inline buttons on the specific card you reviewed. Hermes checks the chat, topic, message, offered choice and sender permissions before resolving that request.
 
-- Reply **yes**, **y**, **approve**, **ok**, or **go** to approve
-- Reply **no**, **n**, **deny**, or **cancel** to deny
+For a real pending command, `/approve` and `/deny` normally act on the oldest pending request in the session. If several requests are pending, use the button on the intended card.
+
+While a turn is blocked on approval, short replies in the same session can also count as decisions. English examples include **yes**, **y**, **approve** and **ok** to approve, or **no**, **n**, **deny** and **cancel** to deny.
+
+An unanswered request [expires](#approval-timeout) without running the command. Hermes tries to replace the Telegram buttons with an expiry notice. Even if the edit fails, a late tap cannot revive the request.
+
+To check the interface safely, use the [Telegram test card](messaging/telegram.md#test-approval-buttons-in-a-private-topic). It has no operation attached and accepts only button taps. Typing `/deny` could reject a separate real request.
 
 A messaging approval never asks you to approve a command you cannot read in full. When the command is too long for the approval card, Hermes first sends the whole command as its own message (split across several messages if needed), and the card says the preview was shortened. If the full command cannot be shown (the send fails, or the command itself contains a triple-backtick fence), the card offers **Deny** only. Review such a command in the CLI or the desktop app. On platforms that cut long messages instead of splitting them (ntfy, DingTalk, Photon, LINE), the plain-text prompt puts the answer instructions before the command. When the command would still be cut, the prompt offers only `/deny` and shows the same "preview shortened" notice.
 

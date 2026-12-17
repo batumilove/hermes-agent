@@ -1452,6 +1452,7 @@ platform:
       action_session: "✅ Session"
       action_always: "✅ Toujours"
       action_deny: "❌ Refuser"
+      topic_failed: "L’approbation est indisponible. Vérifiez le sujet d’origine et ses paramètres de réponse. Cette carte ne permet de donner aucune autorisation."
       toast_invalid_data: "Données d'approbation invalides."
       toast_already_resolved: "Cette approbation a déjà été traitée."
       resolved_once: "✅ Approuvé une fois"

@@ -3,6 +3,7 @@ a single agent run on the latest event's state; unrelated or unkeyed events are 
 
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -145,3 +146,54 @@ async def test_disconnect_flushes_pending_groups(monkeypatch):
     assert len(admitted) == 1
     assert admitted[0].message_id == "pend"
     assert adapter._coalescer.pending == {}
+
+
+@pytest.mark.asyncio
+async def test_drain_flushes_accepted_events_and_leaves_new_delivery_retryable(monkeypatch):
+    from gateway.run_runtime import _stop_adapters_inbound
+
+    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=60)})
+    admitted = _capture_admissions(adapter, monkeypatch)
+    runner = SimpleNamespace(adapters={"webhook": adapter})
+    try:
+        first = await adapter._handle_webhook(_mock_request(_payload(7), delivery_id="accepted"))
+        assert first.status == 202 and not admitted
+        await _stop_adapters_inbound(runner)
+        assert [event.message_id for event in admitted] == ["accepted"]
+        refused = await adapter._handle_webhook(_mock_request(_payload(8), delivery_id="retry"))
+        assert refused.status == 503 and int(refused.headers["Retry-After"]) > 0
+        assert await adapter.connect(is_reconnect=True)
+        replay = await adapter._handle_webhook(_mock_request(_payload(8), delivery_id="retry"))
+        assert json.loads(replay.text)["status"] == "coalesced"
+    finally:
+        await adapter.disconnect()
+    assert [event.message_id for event in admitted] == ["accepted", "retry"]
+
+
+@pytest.mark.asyncio
+async def test_drain_during_route_script_cannot_ack_a_new_buffer(monkeypatch):
+    from gateway.run_runtime import _stop_adapters_inbound
+
+    route = dict(_coalesce_route(key="pull_request.number", window_seconds=60), script="transform")
+    adapter = _make_adapter(routes={"pr": route})
+    admitted = _capture_admissions(adapter, monkeypatch)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    resume = threading.Event()
+
+    def transform(script, payload):
+        loop.call_soon_threadsafe(started.set)
+        assert resume.wait(10)
+        return True, payload
+
+    monkeypatch.setattr(adapter._route_processor, "run_route_script", transform)
+    request = asyncio.create_task(adapter._handle_webhook(_mock_request(_payload(7), delivery_id="late")))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        await _stop_adapters_inbound(SimpleNamespace(adapters={"webhook": adapter}))
+    finally:
+        resume.set()
+        response = await request
+        await adapter.disconnect()
+    assert response.status == 503 and int(response.headers["Retry-After"]) > 0
+    assert not admitted

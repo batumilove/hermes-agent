@@ -60,7 +60,8 @@ def test_post_attach_reconnects_stop_at_budget_and_unregister(monkeypatch, unreg
 
     assert dials == budget + 1  # attach + budgeted reconnects
     final = [r.getMessage() for r in caplog.records if "stopped after" in r.getMessage()]
-    assert len(final) == 1 and f"{budget} failed reconnect" in final[0]
+    assert len(final) == 1 and f"stopped after {budget} reconnect attempt" in final[0]
+    assert "attempt budget" in final[0]
     assert supervisor.snapshot().active is False
     assert bs.SUPERVISOR_REGISTRY.get(supervisor.task_id) is None
 

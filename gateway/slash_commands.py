@@ -1110,7 +1110,7 @@ class GatewaySlashCommandsMixin(
             out = out[:3000] + t("gateway.skills.diff_truncated", pending_id=pending_id)
         return out
 
-    async def _handle_approvals_command(self, event: MessageEvent) -> str:
+    async def _handle_approvals_command(self, event: MessageEvent) -> Optional[str]:
         """Show or persist the profile-wide dangerous-command approval mode."""
         from gateway.slash_access import policy_for_runner_source
         from hermes_cli.approval_mode import run_approval_mode_command
@@ -1121,6 +1121,9 @@ class GatewaySlashCommandsMixin(
         policy = policy_for_runner_source(self, event.source)
         if requested and not policy.is_admin(event.source.user_id):
             return t("gateway.approvals.admin_only")
+        if requested == "test-card" and event.source.platform == Platform.TELEGRAM:
+            from gateway.telegram_approval_diagnostic import start_card_test
+            return start_card_test(self, event)
         # Approval checks load config dynamically; do not evict the cached agent or alter its
         # system prompt/tool schema (prompt-cache prefix is sacred).
         return run_approval_mode_command(requested).message

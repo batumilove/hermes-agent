@@ -208,3 +208,42 @@ async def test_runner_goal_hook_enqueues_into_the_key_the_adapter_drains(hermes_
         f"drains: pending keys={list(adapter._pending_messages)} "
         f"expected={adapter_key}"
     )
+    # Exercise the real hook's event, not a user-authored copy of its text.
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gateway.run_inbound_finalization import _claimed_turn_gate, _post_response_gate
+
+    event = adapter._pending_messages.pop(adapter_key)
+    coordination = MagicMock()
+    coordination.has_post_response_barrier.return_value = True
+    owner = SimpleNamespace(
+        async_session_store=SimpleNamespace(get_or_create_session=AsyncMock(return_value=session_entry)),
+        persistence=SimpleNamespace(coordination=coordination),
+        _delivery_adapter_for=lambda source: adapter,
+        _enqueue_fifo=runner._enqueue_fifo,
+        _persist_active_agents_async=AsyncMock(),
+        _hm_before_turn=AsyncMock(return_value=(False, None)),
+    )
+    owner._post_response_gate = _post_response_gate.__get__(owner)
+
+    async def admit(item):
+        return await _claimed_turn_gate(owner, item, src, False, adapter_key, 1)
+
+    with patch("gateway.run_inbound_finalization._wait_for_ready_finalization", return_value=False):
+        assert await admit(event) == (True, None)
+        assert adapter._pending_messages.pop(adapter_key) is event
+        human = MessageEvent(text=event.text, message_type=MessageType.TEXT, source=src)
+        assert "resend" in (await admit(human))[1]
+        from gateway.platforms.base import merge_pending_message_event
+        adapter._pending_messages[adapter_key] = event
+        merge_pending_message_event(adapter._pending_messages, adapter_key, human, merge_text=True)
+        assert adapter._pending_messages[adapter_key] is human
+        assert await admit(event) == (True, None)
+        assert adapter._pending_messages.pop(adapter_key) is human
+        owner._hm_before_turn.assert_not_awaited()
+
+    coordination.has_post_response_barrier.return_value = False
+    assert await admit(event) == (False, None)
+    GoalManager(session_entry.session_id).set("different goal")
+    assert await admit(event) == (True, None)
+    owner._hm_before_turn.assert_awaited_once()

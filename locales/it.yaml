@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ Sessione"
       action_always: "✅ Sempre"
       action_deny: "❌ Nega"
+      topic_failed: "Approvazione non disponibile. Controlla l’argomento originale e le relative impostazioni di risposta. Questa scheda non consente di autorizzare nulla."
       toast_invalid_data: "Dati di approvazione non validi."
       toast_already_resolved: "Questa approvazione è già stata risolta."
       resolved_once: "✅ Approvato una volta"
