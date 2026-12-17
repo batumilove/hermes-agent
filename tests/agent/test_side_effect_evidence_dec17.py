@@ -3,13 +3,16 @@ from agent.side_effect_evidence import build_side_effect_evidence_footer as foot
 
 def test_diagnostic_is_not_a_merge():
     assert not footer([], "GitHub returned the merge commit abcdef12 and merged state.")
+    assert not footer(
+        [], "GitHub returned the merge commit abcdef12 and merged state for PR #1."
+    )
     assert footer(
         [],
         "GitHub returned the merge commit abcdef12 and merged state. I merged PR #1.",
     )
 
 
-def test_partial_delivery():
+def merged_views():
     messages = [
         {
             "role": "tool",
@@ -40,6 +43,11 @@ def test_partial_delivery():
         }
         for name in "abc"
     ]
+    return messages
+
+
+def test_partial_delivery():
+    messages = merged_views()
     warning = footer(
         messages, "All three PRs are merged. Independent review passed.", turn_id="op"
     )
@@ -167,3 +175,86 @@ def test_child_to_parent_delivery():
     assert footer(
         history, "Earlier in operation op, " + claim + " " + claim, turn_id="next"
     )
+
+    for note in ("Review rate limited", "Review skipped"):
+        assert footer(
+            [delegate(json.dumps(dict(report, findings=[note])), [view, diff])],
+            claim,
+            turn_id="op",
+        )
+    combined = "All three PRs are merged. Independent review passed."
+    reviews = []
+    for name in "abcd":
+        repo = f"org/{name}"
+        child.session_id = "child-" + name
+        target = read(
+            f"gh pr view 1 --repo {repo} --json number,url,baseRefOid,headRefOid",
+            json.dumps(
+                dict(
+                    number=1,
+                    url=f"https://github.com/{repo}/pull/1",
+                    baseRefOid=base,
+                    headRefOid=head,
+                )
+            ),
+        )
+        patch = read(
+            f"gh api repos/{repo}/compare/{base}...{head} -H 'Accept: application/vnd.github.diff'",
+            diff["content"],
+        )
+        reviews.append(delegate(json.dumps(dict(report, repo=repo)), [target, patch]))
+    views = merged_views()
+    assert not footer(views + reviews[:3], combined, turn_id="op")
+    assert footer(views + reviews[1:], combined, turn_id="op")
+    assert footer(
+        views + reviews[:3],
+        "All three PRs are merged (org/a#1, org/b#1, org/d#1).",
+        turn_id="op",
+    )
+    views[0]["_side_effect_evidence_receipts"][0]["revision"] = base
+    assert footer(views + reviews[:3], combined, turn_id="op")
+    for msg in views:
+        msg["_side_effect_evidence_receipts"][0].update(
+            action="pr_merge", kind="mutation", revision=None
+        )
+    assert footer(views + reviews[3:], combined, turn_id="op")
+
+
+def test_failed_pending_and_inapplicable_stages():
+    from agent.side_effect_evidence import (
+        SideEffectReceipt,
+        extract_side_effect_receipts,
+    )
+    from agent.outcome_reporting import build_outcome_report_from_receipts, OutcomeStage
+
+    for status, expected in (
+        ("failed", "failed"),
+        ("pending", "pending"),
+        ("not_applicable", "n/a"),
+    ):
+        rec = SideEffectReceipt.from_dict(
+            dict(
+                domain="github",
+                action="pr_merge",
+                kind="mutation",
+                tool_name="terminal",
+                outcome=status,
+            )
+        )
+        assert (
+            build_outcome_report_from_receipts([rec]).stages[OutcomeStage.MERGED].value
+            == expected
+        )
+    for flag, expected in (("--auto", "pending"), ("--disable-auto", "unknown")):
+        receipts = extract_side_effect_receipts(
+            "terminal",
+            dict(command=f"gh pr merge 1 -R org/a {flag}"),
+            dict(exit_code=0),
+            succeeded=True,
+        )
+        assert (
+            build_outcome_report_from_receipts(receipts)
+            .stages[OutcomeStage.MERGED]
+            .value
+            == expected
+        )

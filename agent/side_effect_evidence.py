@@ -108,7 +108,7 @@ _QUOTED_PHRASE_RE = re.compile(
 _WARNING_PREFIXES = ("⚠️", "⚠", "⌛")
 
 ReceiptKind = Literal["mutation", "readback"]
-ReceiptOutcome = Literal["succeeded", "failed", "blocked", "timed_out", "truncated"]
+ReceiptOutcome = Literal["succeeded", "failed", "blocked", "timed_out", "truncated", "pending", "not_applicable"]
 
 
 @dataclass(frozen=True)
@@ -159,7 +159,7 @@ class SideEffectReceipt:
             isinstance(domain, str)
             and isinstance(action, str)
             and kind in ("mutation", "readback")
-            and outcome in ("succeeded", "failed", "blocked", "timed_out", "truncated")
+            and outcome in ("succeeded", "failed", "blocked", "timed_out", "truncated", "pending", "not_applicable")
             and isinstance(tool_name, str)
         ):
             return None
@@ -310,7 +310,7 @@ def _matching_claim_scopes(
             clause = raw_clause.strip()
             if not clause:
                 continue
-            if re.fullmatch(r"(?:the )?merged state[.!?]?", clause) and re.search(r"\bgithub returned the merge commit\b", sentence):
+            if re.fullmatch(r"(?:the )?merged state(?: for (?:pr #?\d+|[\w.-]+/[\w.-]+#\d+))?[.!?]?", clause) and re.search(r"\bgithub returned the merge commit\b", sentence):
                 continue
             heading_scope = clause
             if re.fullmatch(r"\s*#{1,6}\s+\d+[.)]\s*", previous):
@@ -622,6 +622,8 @@ def _parse_gh_segment(
             tok.split("=", 1)[0] in {"--auto", "--disable-auto"} for tok in tokens[3:]
         )
         action = "pr_auto_merge_config" if is_non_immediate_merge else f"pr_{verb}"
+        if verb == "merge" and any(t.split("=")[0] == "--disable-auto" or t == "--auto=false" for t in tokens):
+            action = "pr_auto_merge_disabled"
         state = (
             "MERGED"
             if verb == "merge" and not is_non_immediate_merge and outcome == "succeeded"
@@ -664,6 +666,8 @@ def _parse_gh_segment(
         )
 
     if noun in {"pr", "issue"} and verb in {"view", "checks", "status"}:
+        if any(t.split("=")[0] in {"--jq", "--template"} or t.startswith(("-q", "-t")) for t in tokens[3:]):
+            return None
         return _parse_gh_readback(
             noun, verb, tokens[3:], output, repo=repo, outcome=outcome,
             tool_name=tool_name, turn_id=turn_id, nested=nested,
@@ -701,6 +705,8 @@ def _parse_gh_readback(
     url: str | None = None
     checks: tuple[dict[str, Any], ...] = ()
 
+    requested_repo = repo
+    requested_number = next((t for t in rest if t.isdigit()), None)
     if parsed_out is not None:
         url = parsed_out.get("url") if isinstance(parsed_out.get("url"), str) else None
         if url:
@@ -710,6 +716,10 @@ def _parse_gh_readback(
                 target = f"{'pr' if m.group(2).lower() == 'pull' else 'issue'}#{m.group(3)}"
         if target is None and parsed_out.get("number") is not None:
             target = f"{noun}#{parsed_out['number']}"
+        if ((requested_repo and repo != requested_repo)
+                or (requested_number and target and target != f"{noun}#{requested_number}")
+                or (parsed_out.get("number") and target != f"{noun}#{parsed_out['number']}")):
+            outcome = "failed"
         if isinstance(parsed_out.get("state"), str):
             state = parsed_out["state"].upper()
         oid = parsed_out.get("headRefOid") or parsed_out.get("head_sha")
@@ -1154,16 +1164,27 @@ def _sentence_slice(text: str, start_pos: int, end_pos: int) -> str:
     return text[s_start:s_end].lower()
 
 
+_ALL_MERGED_RE = re.compile(r"\ball (three|two|\d+) prs are merged\b", re.I)
+
+
 def _missing_github_readback_evidence(
     cleaned_response: str, receipts: Sequence[SideEffectReceipt], turn_id: str | None
 ) -> bool:
     github_receipts = [r for r in receipts if r.domain == "github"]
-    for count in re.finditer(r"\ball (three|two|\d+) prs are merged\b", cleaned_response.lower()):
+    for count in _ALL_MERGED_RE.finditer(cleaned_response.lower()):
         expected = {"three": "3", "two": "2"}.get(count[1], count[1])
         merged = {(r.repo, r.target) for r in github_receipts if r.repo and r.target
                   and r.action in ("pr_view", "pr_merge") and r.state == "MERGED" and r.outcome == "succeeded"}
         if str(len(merged)) != expected:
             return True
+        scope = _sentence_slice(cleaned_response, count.start(), count.end())
+        for repo, target, revision in _extract_claimed_github_pairs(scope):
+            if (repo or target or revision) and not any(
+                _receipt_matches_claim(r, required_kind=None, required_state="MERGED",
+                    allowed_actions=frozenset({"pr_view", "pr_merge"}), repo=repo, target=target,
+                    revision=revision, turn_id=turn_id) for r in github_receipts
+            ):
+                return True
     for readback_match in _GITHUB_READBACK_VERIFY_RE.finditer(cleaned_response):
         prefix = cleaned_response[max(0, readback_match.start() - 40) : readback_match.start()]
         if _NEGATION_BEFORE_REVIEW_RE.search(prefix):
@@ -1279,7 +1300,17 @@ def _missing_independent_review_evidence(
             boundary = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=0)
             prior = [m for m in messages[:boundary] if m.get("role") == "tool"]
             _, candidates = _collect_turn_evidence(prior, turn_id=operation)
-        for repo, target, revision in _extract_claimed_github_pairs(scope):
+        pairs = _extract_claimed_github_pairs(scope)
+        if not historical and _ALL_MERGED_RE.search(cleaned_response[:match.start()]):
+            merged = {(r.repo, r.target) for r in candidates if r.action in ("pr_merge", "pr_view")
+                      and r.outcome == "succeeded" and r.state == "MERGED"}
+            heads = {(r.repo, r.target, r.revision) for r in candidates if r.action == "pr_view"
+                     and r.outcome == "succeeded" and r.state == "MERGED" and r.repo and r.target
+                     and re.fullmatch("[a-f0-9]{40}", r.revision or "")}
+            if not heads or {(repo, target) for repo, target, _ in heads} != merged:
+                return True
+            pairs = list(heads) + [pair for pair in pairs if any(pair)]
+        for repo, target, revision in pairs:
             if historical and not (repo and target and revision and len(revision) == 40):
                 return True
             groups = {}

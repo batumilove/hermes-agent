@@ -59,7 +59,7 @@ STAGE_LABELS: dict[OutcomeStage, str] = {
 
 _RATE_LIMIT_RE = re.compile(
     r"\b(?:review\s+rate[\s_-]*limited|rate[\s_-]*limit(?:ed)?|quota\s+exceeded|"
-    r"too\s+many\s+requests|throttled|review\s+skipped)\b",
+    r"too\s+many\s+requests|throttled|review\s+(?:was\s+)?skipped|skipped\s+review)\b",
     re.IGNORECASE,
 )
 _NON_REVIEW_AUDIT_RE = re.compile(
@@ -102,7 +102,7 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
     run_status = str(check.get("status") or "").strip().upper()
     blob = " ".join(
         str(check.get(key) or "")
-        for key in ("name", "context", "title", "summary", "description", "output")
+        for key in ("name", "context", "title", "summary", "description", "output", "findings")
     )
 
     if _RATE_LIMIT_RE.search(blob):
@@ -217,6 +217,8 @@ def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcom
                                  "pending": MilestoneStatus.PENDING, "not_applicable": MilestoneStatus.NOT_APPLICABLE
                                  }.get(outcome, MilestoneStatus.UNKNOWN)
             continue
+        if action == "pr_auto_merge_disabled" and stages[OutcomeStage.MERGED] == MilestoneStatus.PENDING:
+            stages[OutcomeStage.MERGED] = MilestoneStatus.UNKNOWN
         if action == "pr_auto_merge_config" and stages[OutcomeStage.MERGED] == MilestoneStatus.UNKNOWN:
             stages[OutcomeStage.MERGED] = MilestoneStatus.PENDING
         state = str(getattr(rec, "state", "") or "").upper()

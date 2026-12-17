@@ -156,7 +156,13 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "JSON Schema this child's final answer must validate against (told to the "
                             "child up front; parent validates with one bounded correction retry; result gains "
                             "schema_valid, plus schema_errors on failure — the child's raw text is still returned "
-                            "as summary, never discarded). Keep it forgiving — require only fields you will read.",
+                            "as summary, never discarded). Keep it forgiving — require only fields you will read. "
+                            "For independent PR evidence, use a joined read-only child per PR. Ask it to run only "
+                            "gh pr view N --repo OWNER/REPO --json number,url,baseRefOid,headRefOid then "
+                            "gh api repos/OWNER/REPO/compare/BASE...HEAD -H 'Accept: application/vnd.github.diff' "
+                            "with the returned full SHAs. Assess the diff and return JSON with repo (lowercase), "
+                            "target (pr#N), revision (full head SHA), verdict (PASS or FAIL), findings (nonempty "
+                            "list of strings). Report incomplete assessment honestly.",
                         ),
                         "images": _p(
                             "array",
