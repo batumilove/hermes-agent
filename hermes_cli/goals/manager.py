@@ -32,13 +32,13 @@ from hermes_cli.goals.continuation import (
     list_pending_goal_continuations,
 )
 from hermes_time import safe_strftime
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 logger = logging.getLogger(__name__)
 
 
 # ── Constants & defaults ──────────────────────────────────────────────
 
-DEFAULT_MAX_TURNS = 20
 DEFAULT_JUDGE_TIMEOUT = 30.0
 # Judge output budget. Reasoning models burn hidden-reasoning tokens before the visible one-line
 # JSON verdict; 200 (the original) reliably truncated it and tripped the auto-pause. 4096 covers
@@ -585,6 +585,9 @@ class GoalState:
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
     blocker_verify_pending: bool = False
+    # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
+    # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
+    round: int = 0
     # Durable continuation handoff written atomically with a ``continue`` / ``gate_failed`` verdict.
     pending_continuation: Optional[PendingGoalContinuation] = None
 
@@ -595,7 +598,7 @@ class GoalState:
     def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks")}
+        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
         return cls(
             goal=data.get("goal", ""),
@@ -1207,6 +1210,8 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
 
 # Paused goals stay paused until the user resumes them; every surface's paused row names this.
 GOAL_RESUME_HINT = "/goal resume to continue"
+# A budget pause's paused_reason starts with this; Desktop's Continue button keys on it (goal-display-state.ts).
+BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 # A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
@@ -1222,6 +1227,11 @@ _JUDGE_CONFIG_HINT = (
     "~/.hermes/config.yaml:\n  auxiliary:\n    goal_judge:\n      provider: {provider}\n      model: {model}\n"
     "Then /goal resume to continue."
 )
+
+
+def _identity(state: GoalState) -> tuple:
+    """What a slow judge's save must still match: the same goal, in the same round."""
+    return (state.created_at, state.goal, state.round)
 
 
 class GoalManager:
@@ -1243,7 +1253,7 @@ class GoalManager:
     def unless_replaced(self):
         """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
         local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
-        self._judged = (self._state.created_at, self._state.goal) if self._state is not None else None
+        self._judged = _identity(self._state) if self._state is not None else None
         try:
             yield
         finally:
@@ -1305,7 +1315,9 @@ class GoalManager:
             # Nothing else restarts this pause: name the way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            return f"⏸ Goal (paused — {GOAL_RESUME_HINT}, {meta}{extra}): {s.goal}"
+            hint = (f"/goal continue for {s.max_turns} more turns"
+                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
+            return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"
         return f"Goal ({s.status}, {meta}): {s.goal}"
@@ -1320,7 +1332,7 @@ class GoalManager:
             db, key = _get_session_db(), _meta_key(self.session_id)
             raw = db.state_meta.get(key) if db is not None else None
             current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or (current.created_at, current.goal) != self._judged:
+            if db is None or current is None or _identity(current) != self._judged:
                 self.superseded = True
                 return state
             self.superseded = not db.state_meta.replace(key, raw, state.to_json())
@@ -1377,17 +1389,24 @@ class GoalManager:
         self._state.clear_wait()   # a wait barrier is meaningless once paused
         return self._save()
 
-    def resume(self, *, reset_budget: bool = True) -> Optional[GoalState]:
+    def resume(self, *, reset_budget: bool = True, max_turns: Optional[int] = None) -> Optional[GoalState]:
+        """Reactivate the goal. A reset starts a fresh round of ``max_turns`` (the goal's own budget by default).
+        The round counter fences a judge still running from the previous round; every resume also starts
+        with no judge-failure streak, so a goal auto-paused for a broken judge gets its full budget again."""
         if not self._state:
             return None
+        if max_turns:
+            self._state.max_turns = int(max_turns)
         self._state.status = "active"
         self._state.paused_reason = None
         self._state.pending_continuation = None
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
+        self._state.consecutive_parse_failures, self._state.consecutive_transport_failures = 0, 0
         if reset_budget:
             self._state.turns_used = 0
+            self._state.round += 1
         return self._save()
 
     def clear(self) -> None:
@@ -1504,7 +1523,7 @@ class GoalManager:
             lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
-    def _check_gates(self) -> Optional[dict[str, Any]]:
+    def _check_gates(self, snapshot: Optional[tuple] = None) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
         Every eligible boundary re-executes a failed gate. A git HEAD+porcelain fingerprint used to
@@ -1512,13 +1531,24 @@ class GoalManager:
         of an untracked or already-modified file nor inputs outside the repo, so a repaired input
         was replayed as still-failing until retry exhaustion paused the goal (#110649). The
         retry cap below still bounds a genuinely stuck red suite.
+
+        With *snapshot* (``(created_at, goal, status, paused_reason)`` as read before the gates ran), a
+        pause, resume, clear or replacement that landed while a gate ran wins: nothing is saved over it.
         """
         state = self._state
         if state is None or not state.gates:
             return None
 
+        def _superseded() -> Optional[dict[str, Any]]:
+            if snapshot is not None and self._replaced_since(snapshot):
+                return _decision(self._state.status if self._state else None, False, None, "superseded",
+                                 "the goal changed while its gate ran", "")
+            return None
+
         gate_cwd, refusal = _gate_workspace()
         if refusal:
+            if (gone := _superseded()):
+                return gone
             return self._pause_decision(
                 f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",
                 f"⏸ Goal paused — quality gates not run: {refusal}. Fix the workspace or "
@@ -1550,6 +1580,8 @@ class GoalManager:
             gate.attempts += 1
             failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
             if gate.attempts > gate.max_retries:
+                if (gone := _superseded()):
+                    return gone
                 return self._pause_decision(
                     f"quality gate exhausted {gate.attempts - 1} retries: $ {gate.command}",
                     "gate_failed", f"gate exhausted retries: $ {gate.command}",
@@ -1569,6 +1601,8 @@ class GoalManager:
                     prompt=prompt,
                     created_at=time.time(),
                 )
+            if (gone := _superseded()):
+                return gone
             self._save()
             return _decision(
                 "active", True, prompt, "gate_failed",
@@ -1577,6 +1611,8 @@ class GoalManager:
                 f"attempt {gate.attempts}/{gate.max_retries}): $ {gate.command}",
             )
 
+        if (gone := _superseded()):
+            return gone
         self._save()
         return None
 
@@ -1698,9 +1734,9 @@ class GoalManager:
 
     def _budget_pause(self, state: GoalState, verdict: str, reason: str, note: str = "") -> dict[str, Any]:
         return self._pause_decision(
-            f"turn budget exhausted ({state.turns_used}/{state.max_turns})", verdict, reason,
+            f"{BUDGET_PAUSE_PREFIX} ({state.turns_used}/{state.max_turns})", verdict, reason,
             f"⏸ Goal paused — {state.turns_used}/{state.max_turns} turns used{note}. "
-            "Use /goal resume to keep going, or /goal clear to stop.",
+            f"Use /goal continue for {state.max_turns} more turns (or /goal continue <N>), or /goal clear to stop.",
         )
 
     def start_blocker_verify(self) -> dict[str, Any]:
@@ -1746,6 +1782,16 @@ class GoalManager:
         self._save()
         return _decision("paused", False, None, "needs_user", reason, "")
 
+    def _replaced_since(self, snapshot: tuple) -> bool:
+        """Another writer paused, resumed, cleared or replaced the goal while this manager's judge ran:
+        the row as it stands wins — the caller saves nothing and queues nothing. Sets ``superseded``
+        and reloads ``self._state`` so the caller's verdict is dropped on the floor."""
+        current = load_goal(self.session_id)
+        if current is not None and (current.created_at, current.goal, current.status, current.paused_reason) == snapshot:
+            return False
+        self._state, self.superseded = current, True
+        return True
+
     def check_blocker(self, last_response: str = "", *, count_miss: bool = True) -> dict[str, Any]:
         """One judge call on a needs-user pause, over a verify turn's report or the user's latest reply.
         Cleared resumes the goal (budget kept, as /goal resume without the reset). A verify turn's miss
@@ -1767,13 +1813,20 @@ class GoalManager:
             evidence = (f"User's latest message:\n{_truncate(str(user or ''), 2000)}\n\n"
                         f"Agent's latest response:\n{last_response}")
         # The goal judge itself: is "the blocker is cleared" DONE by this evidence?
-        verdict, reason, *_ = judge_goal(
+        verdict, reason, parse_failed, _wait, transport_failed = judge_goal(
             f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence)
-        current = load_goal(self.session_id)
-        if current is None or (current.created_at, current.goal, current.status, current.paused_reason) != snapshot:
-            self._state, self.superseded = current, True
-            return _decision(current.status if current else None, False, None, "superseded",
+        if self._replaced_since(snapshot):
+            return _decision(self._state.status if self._state else None, False, None, "superseded",
                              "the goal changed while its blocker was checked", "")
+        if parse_failed or transport_failed:
+            # The judge's fail-open "continue" after an error is no evidence the user did nothing: the
+            # check neither clears the blocker nor spends one of the counted checks (a flaky judge must not
+            # hold the goal after three errors), and unlike a miss it says so.
+            logger.info("goal %s: blocker check inconclusive (the judge did not answer): %s",
+                        self.session_id, _truncate(reason, 120))
+            return _decision("paused", False, None, "needs_user", reason,
+                             "⏸ Still waiting on you — the check could not run (the judge did not answer); "
+                             "reply again or /goal resume.")
         with self.unless_replaced():
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
 
@@ -1820,6 +1873,7 @@ class GoalManager:
             return self.check_blocker(last_response, count_miss=count_reply_misses)
         if state is None or state.status != "active":
             return _decision(state.status if state else None, False, None, "inactive", "no active goal", "")
+        snapshot = (state.created_at, state.goal, state.status, state.paused_reason)
 
         # Parked on a live process or an unexpired deadline: quiesce without burning a turn.
         if self.is_waiting():
@@ -1831,7 +1885,7 @@ class GoalManager:
 
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).
-        gate_decision = self._check_gates()
+        gate_decision = self._check_gates(snapshot)
         if gate_decision is not None:
             if gate_decision.get("should_continue") and state.turns_used >= state.max_turns:
                 return self._budget_pause(state, "gate_failed", gate_decision.get("reason", ""), note=" (a quality gate is still failing)")
@@ -1841,6 +1895,11 @@ class GoalManager:
             state.goal, last_response, subgoals=state.subgoals or None, background_processes=background_processes,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
         )
+        if self._replaced_since(snapshot):
+            # A /goal pause, resume, clear or replacement sent while the judge ran is the user's call:
+            # the compare-and-set identity alone only sees a replacement or a new round.
+            return _decision(self._state.status if self._state else None, False, None, "superseded",
+                             "the goal changed while the judge ran", "")
         state.last_verdict = verdict
         state.last_reason = reason
         # Parse failures reset on any usable reply INCLUDING transport errors, so a flaky network
@@ -1932,6 +1991,7 @@ class GoalManager:
 
 __all__ = [
     "BLOCKED_VERDICTS",
+    "BUDGET_PAUSE_PREFIX",
     "CONTINUATION_PROMPT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
