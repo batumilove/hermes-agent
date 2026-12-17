@@ -252,6 +252,15 @@ def test_child_to_parent_delivery():
         "All three PRs are merged (org/a#1, org/b#1, org/d#1).",
         turn_id="SessionX:TaskABC:d924da88",
     )
+    grouped_claims = (
+        "- All three PRs are merged\n- Independently reviewed.",
+        "All three PRs are merged. Each was independently reviewed.",
+        "1. All three PRs are merged.\n2. Independently reviewed.",
+    )
+    turn = "SessionX:TaskABC:d924da88"
+    for claim in grouped_claims:
+        assert not footer(views + reviews[:3], claim, turn_id=turn)
+        assert "independent_review" in footer(views + reviews[:1], claim, turn_id=turn)
     views[0]["_side_effect_evidence_receipts"][0]["revision"] = base
     assert footer(views + reviews[:3], combined, turn_id="SessionX:TaskABC:d924da88")
     for msg in views:
@@ -259,6 +268,11 @@ def test_child_to_parent_delivery():
             action="pr_merge", kind="mutation", revision=None
         )
     assert footer(views + reviews[3:], combined, turn_id="SessionX:TaskABC:d924da88")
+    for claim in grouped_claims:
+        assert "independent_review" in footer(views + reviews[:1], claim, turn_id=turn)
+    scoped = f"All three PRs are merged. Separately, independent review passed for org/a#1 at head {head}."
+    assert not footer(views + reviews[:1], scoped, turn_id=turn)
+
 
 
 def test_failed_pending_and_inapplicable_stages():
