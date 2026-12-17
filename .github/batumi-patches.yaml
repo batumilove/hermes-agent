@@ -1,4 +1,4 @@
-﻿version: 1
+version: 1
 upstream:
   repository: NousResearch/hermes-agent
   branch: main
@@ -1255,6 +1255,7 @@ patches:
   - tests/ci/test_plugin_catalog_ci_confinement.py
   - contributors/emails/batumilove@users.noreply.github.com
   - contributors/emails/kaiwolf@mac-horse.home.arpa
+  - contributors/emails/openclaw@mac-zebra.local
   - scripts/ci/classify_changes.py
   - .github/batumi-patches.yaml
   - .github/batumi-contracts.yaml
@@ -3428,19 +3429,22 @@ patches:
     backend, spot-editor writes use an exclusive random temp file, and a ``next=`` target is
     decoded repeatedly, stripped of backslashes and control characters, dot-segment-resolved and
     denied for the auth and ``/api`` routes.
+    Report exports use the same managed write resolution as the spot editor, including
+    literal filenames and session-owned sandbox paths.
     Re-pin fs_write_text only after reviewing its locked-root confinement and exclusive
     temporary-write implementation; keep the trusted-function integrity gate active.
   paths:
   - hermes_cli/dashboard_auth/request_utils.py
   - hermes_cli/dashboard_auth/routes.py
   - hermes_cli/web_routers/files.py
+  - hermes_cli/web_routers/report_export.py
   - hermes_cli/web_server_files.py
   - tests/hermes_cli/test_dashboard_auth_password_login.py
   - tests/hermes_cli/test_web_server_files.py
   - .github/codeql/trusted-functions.json
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_dashboard_auth_password_login.py
-    tests/hermes_cli/test_web_server_files.py
+    tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_report_export.py
   - python scripts/ci/check_codeql_trusted_functions.py
   retirement: Remove when upstream confines managed dashboard file access to a locked root with
     equivalent write, symlink and parent-segment refusal, bounded git-root discovery and decoded
@@ -3595,6 +3599,101 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_fork_overlay.py
   retirement: Remove when the official catalog plugin provides equivalent authenticated and bounded
     webhook ingress and quota behavior with reviewed install/update and tamper-refusal contracts.
+- id: identical-call-streak-halt
+  kind: core
+  rationale: Offer an opt-in hard stop for identical tool-call streaks. Upstream only steers a replayed
+    identical call and lets the turn continue (#96247), and with agent.max_turns unlimited a model
+    replaying the same successful call ran turns of 56-200 model round-trips (31-57 min) on production.
+    tool_loop_guardrails.hard_stop_after.identical_call (null = unchanged steer-only default) refuses the
+    call after N consecutive identical results and ends the turn through the existing guardrail_halt path;
+    pollers stay exempt, the refusal is a synthetic tool result (history is never mutated) and the halt
+    meters under the identical_call_streak loop guard.
+  paths:
+  - agent/tool_guardrails.py
+  - hermes_cli/config_defaults.py
+  - hermes_cli/observability/shared_metrics_harness.py
+  - cli-config.yaml.example
+  - apps/docs/content/en/user-guide/configuration.mdx
+  - tests/agent/test_tool_guardrails.py
+  - tests/agent/test_tool_call_guardrail_runtime.py
+  - tests/hermes_cli/test_shared_metrics_harness.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_tool_guardrails.py tests/agent/test_tool_call_guardrail_runtime.py
+  - scripts/run_tests.sh tests/hermes_cli/test_shared_metrics_harness.py tests/ci/test_docs_drift.py
+  - scripts/run-in-hermes-env python3 scripts/check --only health
+  retirement: Remove when upstream offers an equivalent opt-in hard stop for identical tool-call streaks.
+- id: queued-followup-seal-contract-test
+  kind: compatibility
+  rationale: Bind the LOCAL-viewer streamed-reply seal to a real GatewayRunner._run_agent run. When an
+    in-band queued follow-up starts, viewers receive exactly one message.interim frame with
+    already_streamed between the two turns' delta streams, so the first reply's box closes before the
+    follow-up appends. Upstream's regression tests for the backported seal cover the editor and steer
+    shapes, not the viewer frame sequence.
+  paths:
+  - tests/gateway/test_queued_followup_seals_stream.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_queued_followup_seals_stream.py
+  retirement: Remove when upstream ships an equivalent LOCAL-viewer frame-sequence test for the queued
+    follow-up seal.
+
+- id: semver-ghsa-rfgr-cjwv-66j6-pin
+  kind: operations
+  rationale: Keep semver outside GHSA-rfgr-cjwv-66j6 (CVE-2026-137201, quadratic CPU use in range
+    parsing) in every lockfile the vulnerability gate scans. pnpm-workspace.yaml overrides hold the
+    workspace lock at 7.8.6 and the 5.x consumer at 5.7.3; the docs site and the WhatsApp bridge pin
+    7.8.6 through their package.json overrides; the Nix node-gyp closure pins it in
+    node-gyp-overrides.json together with the matching direct-dependency rewrite npm requires.
+    Both fixed releases were older than the 14-day release-age window, so no exemption was added.
+    security-lock-floors.test.ts records the per-major floors for the npm lockfiles.
+  paths:
+  - pnpm-workspace.yaml
+  - pnpm-lock.yaml
+  - nix/pnpm-deps-hash
+  - apps/docs/package.json
+  - apps/docs/package-lock.json
+  - scripts/whatsapp-bridge/package.json
+  - scripts/whatsapp-bridge/package-lock.json
+  - nix/node-gyp-overrides.json
+  - nix/node-gyp-11-4-0-package-lock.json
+  - nix/node-gyp-11-4-0.nix
+  - tests-js/security-lock-floors.test.ts
+  tests:
+  - pnpm --dir tests-js exec vitest run security-lock-floors.test.ts pnpm-workspace-policy.test.mjs
+  - scripts/run_tests.sh tests/test_npm_security_policy.py tests/scripts/test_osv_scanner_workflow.py
+  - npm --prefix apps/docs audit
+  - npm --prefix scripts/whatsapp-bridge audit
+  - nix build .#pnpm-deps .#node-gyp --no-link
+  retirement: Remove when semver >= 7.8.6 / 5.7.3 is no longer flagged by the vulnerability gate and the overrides can drop out.
+
+- id: quarantined-unauthorized-inbox
+  kind: extension
+  rationale: Keep a quarantined copy of a message the allowlist refused, behind a per-platform
+    config key that defaults off, so Hermes' own WhatsApp number can receive mail from anyone
+    without giving the sender authority over the assistant. The copy is written at the gateway's
+    existing refusal point (gateway/run_inbound.py's deny branch) before the existing drop; it never
+    enters a session, a model turn or a tool, and the owner reads it only with `hermes quarantine`.
+    Sender JIDs stay in a 0700/0600 SQLite store under the authorizing profile's home; the log
+    line and the once-per-sender home-channel notice carry an opaque tag instead of the JID and
+    display name. Media is copied under a per-file cap and a global byte budget or recorded with
+    the reason it was not; retention, a row cap and a per-sender stored limit bound the store.
+    Allowlist, `*`, dm_policy and unauthorized_dm_behavior semantics are unchanged.
+  paths:
+  - gateway/quarantine_inbox.py
+  - gateway/run_inbound.py
+  - gateway/run_inbound_unauthorized.py
+  - hermes_cli/quarantine.py
+  - hermes_cli/main.py
+  - locales/en.yaml
+  - docs/whatsapp-quarantined-inbox.md
+  - apps/docs/content/en/user-guide/messaging/whatsapp.md
+  - tests/gateway/quarantine_inbox/__init__.py
+  - tests/gateway/quarantine_inbox/test_quarantine_inbox.py
+  - tests/hermes_cli/quarantine/__init__.py
+  - tests/hermes_cli/quarantine/test_quarantine_cli.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/quarantine_inbox/test_quarantine_inbox.py tests/hermes_cli/quarantine/test_quarantine_cli.py
+  retirement: Remove when upstream ships an equivalent quarantined store for refused senders with
+    the same no-model-turn guarantee, PII redaction and bounded media retention.
 - id: continuity-checkpoints
   kind: core
   rationale: Continuity checkpoints over the admission ledger so a turn lost to a crash, restart or provider

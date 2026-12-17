@@ -122,6 +122,12 @@ def _has_affirmative_side_effect_claim(
                 re.match(rf"^(?:successfully\s+)?{re.escape(verb)}\b", clause)
                 for verb in affirmative_verbs
             )
+            # A Markdown row can leave its closing pipe before the next claim.
+            if "scheduled" in affirmative_verbs and re.match(
+                r"^(?:\|\s*)?then\s+scheduled\s+(?:(?:the|a|an|my|our)\s+)?cron\s*job\b",
+                clause,
+            ):
+                starts_with_verb = True
             coordinated_scheduler_state = (
                 "scheduled" in affirmative_verbs
                 and sum(

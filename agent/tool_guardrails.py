@@ -4,10 +4,11 @@ The controller is side-effect free: it tracks per-turn tool-call observations
 and returns decisions. Runtime code decides whether a decision becomes warning
 guidance, a synthetic tool result, or a controlled turn halt.
 
-A repeated IDENTICAL call never ends the turn on any surface: past the threshold the
+A repeated IDENTICAL call never ends the turn on any surface by default: past the threshold the
 decision is a ``steer`` that tells the model, inside the tool result, how many times it
 made the call and that it must change approach or answer. The iteration budget is the
-backstop for a model that ignores it (#96247).
+backstop for a model that ignores it (#96247). ``hard_stop_after.identical_call`` opts into
+a hard stop: once the streak reaches it, the next identical call is refused and the turn ends.
 """
 
 from __future__ import annotations
@@ -86,6 +87,7 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
+    "identical_call_halt_after": ("hard_stop_after", "identical_call"),
 }
 
 # Per-turn caps on runaway-prone tools (counters reset in reset_for_turn).
@@ -132,7 +134,9 @@ class ToolCallGuardrailConfig:
     """Thresholds for per-turn tool-call loop detection. Warnings never prevent execution; the
     identical-call steer (``*_block_after`` / ``no_progress_block_after``) fires on every platform;
     ``hard_stop_enabled`` governs only the ``same_tool_failure`` turn halt (opt-in on interactive
-    platforms, default on for unattended gateway/cron platforms)."""
+    platforms, default on for unattended gateway/cron platforms). ``identical_call_halt_after``
+    is its own opt-in: once that many consecutive identical calls were observed, the next one is
+    refused and ends the turn; ``None`` keeps the steer-only default."""
 
     warnings_enabled: bool = True
     hard_stop_enabled: bool = False
@@ -143,6 +147,7 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    identical_call_halt_after: int | None = None
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -158,7 +163,7 @@ class ToolCallGuardrailConfig:
         if flags["non_interactive_hard_stop_enabled"] and _is_non_interactive_platform(platform):
             flags["hard_stop_enabled"] = True
 
-        def threshold(name: str, section_name: str, key: str) -> int:
+        def threshold(name: str, section_name: str, key: str) -> int | None:
             section = data.get(section_name)
             nested = section.get(key, data.get(name)) if isinstance(section, Mapping) else data.get(name)
             return _int_at_least(nested, getattr(d, name), 1)
@@ -286,6 +291,11 @@ _DECISION_MESSAGES: dict[str, str] = {
         "Stopped {tool_name}: it failed {count} times this turn. "
         "Stop retrying the same failing tool path and choose a different approach."
     ),
+    "identical_call_streak_halt": (
+        "Stopped {tool_name}: this exact call (identical arguments) was made {count} times in a row "
+        "and returned the same result each time, so this attempt was not run and the turn ends here. "
+        "Change approach or answer with what you already have."
+    ),
     "repeated_exact_failure_warning": (
         "{tool_name} has failed {count} times with identical arguments. This looks like a loop; "
         "inspect the error and change strategy instead of retrying it unchanged."
@@ -412,6 +422,11 @@ class ToolCallGuardrailController:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+        # Opt-in hard stop on an identical-call streak outranks the steers below: the call is not run
+        # and the turn ends (the loop caps' path).
+        identical_halt = self._identical_call_streak_halt(tool_name, signature)
+        if identical_halt is not None:
+            return identical_halt
 
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
@@ -440,6 +455,17 @@ class ToolCallGuardrailController:
 
     def _steer(self, code: str, tool_name: str, count: int, signature: ToolCallSignature, **fmt: Any) -> ToolGuardrailDecision:
         return self._decide("steer", code, tool_name, count, signature, **fmt)
+
+    def _identical_call_streak_halt(self, tool_name: str, signature: ToolCallSignature) -> ToolGuardrailDecision | None:
+        """``hard_stop_after.identical_call``: once ``observe_call`` has seen the threshold-th
+        consecutive identical call, the next identical call is refused and the turn ends. Pollers
+        stay exempt like the steer; ``None`` (default) never halts."""
+        threshold = self.config.identical_call_halt_after
+        if threshold is None or signature != self._identical_streak_sig or is_stall_guard_repeatable(tool_name):
+            return None
+        if self._identical_streak_count < threshold:
+            return None
+        return self._decide("halt", "identical_call_streak_halt", tool_name, self._identical_streak_count, signature)
 
     @_serialized
     def after_call(

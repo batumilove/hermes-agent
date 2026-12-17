@@ -666,6 +666,10 @@ tool_loop_guardrails:
     exact_failure: 5
     same_tool_failure: 8
     idempotent_no_progress: 5
+    # Opt-in hard stop for identical-call streaks: after N consecutive identical (tool,
+    # args, result) calls the next identical call is not run and the turn ends, on every
+    # platform. null (default) only steers and lets the turn continue.
+    identical_call: null
 
 # =============================================================================
 # Context Compression (Auto-shrinks long conversations)
