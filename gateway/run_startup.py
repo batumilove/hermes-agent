@@ -28,6 +28,7 @@ from gateway.session import SessionSource, build_session_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
+    resolve_systemd_timeout_stop_sec,
 )
 from gateway.run_shutdown import _log_suppressed, _send_error
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
@@ -100,6 +101,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
+        _restart_drain_timeout: float
         session_store: SessionStore
         def _loop_freeze_hard_deadline_s(self) -> Optional[float]: ...
         async def _persist_active_agents_async(self) -> None: ...
@@ -917,14 +919,32 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     def _start_log_systemd_timing_alignment(self) -> None:
         """Warn when systemd's TimeoutStopSec does not cover the drain window (a unit file from before
         an upgrade may encode the old default, so SIGKILL hits mid-drain). Never raises."""
+        _cron_drain_timeout = getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT)
+        # Publish the generated unit's budget before the live probe: on a loaded host the probe can
+        # be slow or fail, and without a budget the shutdown watchdog is armed at drain+grace (120s
+        # for a 60s drain) while systemd SIGKILLs at the generated unit's 90s TimeoutStopSec.
+        if os.environ.get("INVOCATION_ID") and getattr(self, "_systemd_timeout_stop_s", None) is None:
+            self._systemd_timeout_stop_s = float(
+                resolve_systemd_timeout_stop_sec(self._restart_drain_timeout, _cron_drain_timeout)
+            )
+            self._systemd_stop_budget_source = "generated"
         with _log_suppressed(logging.DEBUG, "check_systemd_timing_alignment failed: %s"):
             from gateway.shutdown_forensics import check_systemd_timing_alignment
             _alignment = check_systemd_timing_alignment(
                 self._restart_drain_timeout,
-                getattr(self, "_cron_drain_timeout", DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT),
+                _cron_drain_timeout,
             )
             if _alignment is not None:
                 self._systemd_timeout_stop_s = _alignment["timeout_stop_sec"]
+                self._systemd_stop_budget_source = "live"
+            elif getattr(self, "_systemd_stop_budget_source", None) == "generated":
+                logger.warning(
+                    "Could not read the live systemd TimeoutStopSec; using the generated unit's "
+                    "%.0fs stop budget for shutdown. Verify TimeoutStopSec on the active unit.",
+                    self._systemd_timeout_stop_s,
+                )
+            elif getattr(self, "_systemd_timeout_stop_s", None) is None:
+                self._systemd_stop_budget_source = "unknown"
             if _alignment is not None and _alignment.get("mismatch"):
                 logger.warning(
                     "Stale systemd unit detected: %s has TimeoutStopSec=%.0fs but drain_timeout=%.0fs "

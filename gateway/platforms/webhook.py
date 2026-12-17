@@ -210,6 +210,12 @@ def _json_error(message: str, status: int) -> web.Response:
     return web.json_response({"error": message}, status=status)
 
 
+def _draining_response():
+    response = _json_error("Gateway draining; retry this delivery", 503)
+    response.headers["Retry-After"] = "15"
+    return response
+
+
 def check_webhook_requirements() -> bool:
     """Check if webhook adapter dependencies are available."""
     return AIOHTTP_AVAILABLE
@@ -272,6 +278,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._dynamic_routes_stat: Optional[tuple] = None
         self._routes: dict[str, dict] = dict(self._static_routes)
         self._runner = None
+        self._inbound_stopped = False
         self._v1_signature_warned: set[str] = set()  # routes already warned about legacy V1 (once per route)
         # Keyed by session chat_id; read by EVERY send() (interim status messages AND the final
         # response) so never pop on send(). TTL-pruned on each POST.
@@ -746,10 +753,8 @@ class WebhookAdapter(BasePlatformAdapter):
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
-        if getattr(self, "_inbound_stopped", False):
-            response = _json_error("Gateway draining; retry this delivery", 503)
-            response.headers["Retry-After"] = "15"
-            return response
+        if self._inbound_stopped:
+            return _draining_response()
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
@@ -802,6 +807,10 @@ class WebhookAdapter(BasePlatformAdapter):
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
                 prompt = self._apply_skills(prompt, skills)
+        # A route script or MCP cursor write can yield across the final flush.
+        # Refuse before claiming the delivery ID so the provider can retry.
+        if self._inbound_stopped:
+            return _draining_response()
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
