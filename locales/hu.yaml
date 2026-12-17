@@ -1269,6 +1269,7 @@ platform:
       action_session: "✅ Munkamenet"
       action_always: "✅ Mindig"
       action_deny: "❌ Elutasít"
+      topic_failed: "A jóváhagyás nem érhető el. Ellenőrizd az eredeti témát és a válaszbeállításait. Ezzel a kártyával semmit sem engedélyezhetsz."
       toast_invalid_data: "Érvénytelen jóváhagyási adat."
       toast_already_resolved: "Ezt a jóváhagyást már elbírálták."
       resolved_once: "✅ Egyszer jóváhagyva"

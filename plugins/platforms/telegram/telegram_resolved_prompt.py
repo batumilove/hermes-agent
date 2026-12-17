@@ -28,7 +28,7 @@ async def edit_keeping_prompt(adapter: Any, query: Any, decision: str) -> None:
             return
         except BadRequest:  # too long / unparsable: the decision-only edit below still clears the buttons
             pass
-        except NetworkError as exc:  # network/timeout: the edit may have landed, so keep the prompt as is
-            logger.debug("Telegram resolved-prompt edit failed: %s", exc)
+        except NetworkError:  # network/timeout: the edit may have landed, so keep the prompt as is
+            logger.warning("Telegram resolved-prompt edit unconfirmed")
             return
     await adapter._edit_md_quiet(query, decision)

@@ -26,6 +26,21 @@ runs against that workspace. When neither is in a git repo, LSP
 stays dormant — useful for messaging gateways where the cwd is the
 user's home directory and there's no project to diagnose.
 
+### Git-backed Hermes homes
+
+If a scratch file resolves to the shared Hermes data directory or the
+active profile's home, Hermes skips language-server diagnostics for that
+root. It compares resolved paths before the edit check and again before
+starting a server, including a fallback server. This prevents a small edit
+from starting an index of the entire data directory.
+
+A project inside that directory can still receive diagnostics when the
+server resolves a distinct project root, for example a Python project with
+its own `pyproject.toml`. The usual workspace and trust checks still apply.
+An explicit `lsp.exclude_roots` entry also covers descendants. If a nested
+project stays silent, check for a broad exclusion in the active profile
+and look for the skipped root in `agent.log` before changing it.
+
 The check is layered: in-process syntax check first (microseconds),
 then LSP diagnostics second when syntax is clean. A flaky or missing
 language server can never break a write — every LSP failure path

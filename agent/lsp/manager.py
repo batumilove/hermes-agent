@@ -166,6 +166,12 @@ class LSPService:
         # ``None`` = misconfigured → fail closed (every root excluded) until the user fixes the key: a
         # bare string here means "exclude that workspace", and excluding nothing would re-pay the stall it
         # was meant to avoid.
+        from hermes_constants import get_default_hermes_root, get_hermes_home
+
+        # A Git-backed data directory can otherwise become a language server's entire workspace.
+        # Bind the owning profile now, before the service runs on its background loop.
+        home = get_hermes_home()
+        self._data_roots = {os.path.normcase(os.path.realpath(p)) for p in (home, get_default_hermes_root(home=home))}
         self._exclude_roots: Optional[list[str]] = _parse_exclude_roots(exclude_roots)
         self._trusted_workspaces: list[str] = parse_trusted_workspaces(trusted_workspaces)
         self._untrusted_skipped: set = set()  # (server_id, root) pairs denied by workspace trust
@@ -297,8 +303,7 @@ class LSPService:
         key = self._broken_key(srv, file_path)
         if key is None:
             return False
-        if self._root_excluded(key[1]):
-            eventlog.log_root_excluded(srv.server_id, key[1], file_path, invalid=self._exclude_roots is None)
+        if self._skip_root(srv.server_id, key[1], file_path):
             return False
         self._note_operator_roots()
         if self._untrusted_denied(srv, key[1], file_path, self._trusted(key[1])):
@@ -335,6 +340,15 @@ class LSPService:
             self._untrusted_skipped.add((srv.server_id, root))
         eventlog.log_untrusted_skipped(srv.server_id, root, file_path)
         return True
+
+    def _skip_root(self, server_id: str, root: str, file_path: str) -> bool:
+        if self._root_excluded(root):
+            eventlog.log_root_excluded(server_id, root, file_path, invalid=self._exclude_roots is None)
+            return True
+        if os.path.normcase(os.path.realpath(root)) in self._data_roots:
+            eventlog.log_data_root(server_id, root, file_path)
+            return True
+        return False
 
     def _root_excluded(self, root: str) -> bool:
         """True iff ``root`` matches an ``lsp.exclude_roots`` glob (or the key is misconfigured)."""
@@ -627,8 +641,7 @@ class LSPService:
         if root is None:
             eventlog.log_disabled(srv.server_id, file_path, "exclude marker hit (server gated off)")
             return None
-        if self._root_excluded(root):  # here, not only in enabled_for: a fallback resolves its own root
-            eventlog.log_root_excluded(srv.server_id, root, file_path, invalid=self._exclude_roots is None)
+        if self._skip_root(srv.server_id, root, file_path):  # here, not only in enabled_for: a fallback resolves its own root
             return None
         if self._untrusted_denied(srv, root, file_path, self._trusted(root)):
             return None

@@ -35,6 +35,71 @@ class TestRunConversationRecovery:
         agent.compression_enabled = False
         agent.save_trajectories = False
 
+    @pytest.mark.parametrize("case", [
+        "wrapped", "unwrapped", "overload", "ambiguous", "no_chain", "partial", "declined", "after_tool", "text_only",
+    ])
+    def test_proxy_quota_first_attempt(self, agent, case):
+        self._setup_agent(agent)
+        agent.api_mode = "chat_completions"
+        agent.provider = "custom"
+        agent._fallback_chain = [] if case == "no_chain" else [{"provider": "zai", "model": "glm-5.4"}]
+        agent._fallback_index = 0
+        message = (
+            "auth_unavailable: no auth available (providers=codex, model=gpt-6.3-astra; "
+            "last upstream error: usage_limit_reached: The usage limit has been reached)"
+        )
+        if case == "overload":
+            message = "server overloaded"
+        elif case == "ambiguous":
+            message = message.replace("last upstream error:", "previous error:")
+        body = {"message": message, "type": "server_error", "code": "internal_server_error"}
+        error = Exception(message)
+        error.status_code = 503
+        error.body = body if case == "unwrapped" else {"error": body}
+        if case == "text_only":
+            error.body = None
+        error.response = SimpleNamespace(headers={"retry-after": "600"})
+        fallback = MagicMock(base_url="https://fallback.example/v1", api_key="test-key")
+        calls = []
+
+        def respond(kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1 and case == "after_tool":
+                tool = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
+                return _mock_response(content="", finish_reason="tool_calls", tool_calls=[tool])
+            if len(calls) == (2 if case == "after_tool" else 1):
+                if case == "partial":
+                    agent._current_streamed_assistant_text = "Already sent"
+                raise error
+            return _mock_response(content="done", finish_reason="stop")
+
+        with (
+            patch.object(agent, "_interruptible_api_call", side_effect=respond),
+            patch("tools.calls.handle_function_call", return_value="search result") as execute,
+            patch("agent.auxiliary_client.resolve_provider_client",
+                  return_value=(None if case == "declined" else fallback, "glm-5.4")) as resolve,
+            patch("agent.turn_api_error.interruptible_backoff_sleep", return_value=None) as sleep,
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert result["completed"] and len(calls) == (3 if case == "after_tool" else 2)
+        if case == "after_tool":
+            execute.assert_called_once()
+            assert sum(m.get("tool_call_id") == "c1" for m in calls[-1]["messages"]) == 1
+        if case in {"wrapped", "unwrapped", "after_tool"}:
+            assert calls[-1]["model"] == "glm-5.4"
+            sleep.assert_not_called()
+        else:
+            sleep.assert_called_once()
+            assert sleep.call_args.args[1] == 600
+            if case == "declined":
+                resolve.assert_called_once()
+            else:
+                resolve.assert_not_called()
+
     def test_invalid_stored_tool_call_names_are_coerced_on_the_wire(self, agent):
         """A stored ``multi_tool_use.parallel`` / shell-command / empty function.name must reach the
         provider as ``^[A-Za-z0-9_-]{1,64}$`` on every request, and the persisted history must keep

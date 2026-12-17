@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ 本会话"
       action_always: "✅ 始终"
       action_deny: "❌ 拒绝"
+      topic_failed: "暂时无法审批。请检查原话题及其回复设置。此卡片无法授权任何操作。"
       toast_invalid_data: "审批数据无效。"
       toast_already_resolved: "这个审批已经处理过了。"
       resolved_once: "✅ 已批准一次"

@@ -24,6 +24,7 @@ from agent.deadline import run_bounded_async
 from agent.ssl_verify import platform_ssl_context
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal,
+    deduplicate_response_warnings as _deduplicate_response_warnings,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     mark_live_gate_baseline, platform_gate_env as _scoped_gate_env,
 )
@@ -207,7 +208,8 @@ from plugins.platforms.telegram.telegram_text_photo_pairing import (
     IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
     wait_text_flush)
 from plugins.platforms.telegram.text_recovery import TelegramTextRecoveryMixin
-from plugins.platforms.telegram.adapter_thread_retry import _private_reply_anchor
+from plugins.platforms.telegram.adapter_thread_retry import _private_reply_anchor, send_control_with_thread_fallback
+from plugins.platforms.telegram import approval_delivery
 from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window
@@ -620,8 +622,9 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         self._max_doc_bytes: int = 2 * 1024 * 1024 * 1024 if extra.get("base_url") else 20 * 1024 * 1024
         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
         self._choice_picker_state: dict[str, dict] = {}
-        self._approval_state: dict[int, str] = {}  # message_id → session_key
-        self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
+        self._approval_cards: dict[int, approval_delivery.TopicCard] = {}
+        self._approval_state: dict[int, str] = {}  # approval_id → session_key
+        self._approval_request_ids: dict[int, str] = {}  # approval_id → approval.gate request id
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
         self._clarify_multi: dict[str, set[int]] = {}  # clarify_id → checked indices (multi-select only)
@@ -3489,6 +3492,7 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         # Skip blank or invisible-only text (Telegram 400 empty-text, or a visually empty bubble).
         if is_visually_empty(content):
             return SendResult(success=True, message_id=None)
+        content = _deduplicate_response_warnings(content)
         # One chat at a time (held only around the API calls, never across the reconnect wait above), so
         # two concurrent split replies to one chat cannot interleave their chunks (#114396).
         async with self._chat_send_lock(chat_id):
@@ -3520,7 +3524,7 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         try:
             # Bot API 10.1 rich fast-path; falls through to legacy MarkdownV2 on permanent/capability
             # errors or DM-topic skips; returns directly on success or transient failure (no legacy resend).
-            rich_result = await send_rich_parts(self, chat_id, content, reply_to, metadata)
+            rich_result = None if (metadata or {}).get("_approval_detail") else await send_rich_parts(self, chat_id, content, reply_to, metadata)
             if rich_result is not None:
                 if rich_result.success:
                     await self._retrigger_typing(chat_id, metadata)
@@ -3550,6 +3554,9 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
                 # ambiguous timeouts raise instead, so the remainder is safe to resume from.
                 return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered)
             msg, used_thread_fallback = outcome
+            if (metadata or {}).get("_approval_detail") and (
+                    getattr(msg, "chat_id", None) != int(chat_id) or getattr(msg, "message_thread_id", None) != requested_thread_id):
+                return SendResult(success=False, error="Approval detail placement unverified")
             delivered.append(str(msg.message_id))
             # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
             await self._record_sent_text(chat_id, msg.message_id, quotable_text(chunk, mdv2=True))
@@ -3844,35 +3851,11 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         ``sendMessageDraft``; reusing ``draft_id`` animates the preview. The caller sends the final text."""
         return await _flood_window.send_draft(self, chat_id, draft_id, content, metadata)
 
-    async def _send_message_with_thread_fallback(self, **kwargs):
-        """Send a control-style message (approval prompts, pickers, update prompts) that can carry a stale
-        thread_id from a DM reply chain: on a missing topic, a private chat goes to the root without the anchor;
-        a forum retries without message_thread_id. A reply anchored in a Hermes private topic lane keeps that
-        anchor and its binding, as the text ladder does: the anchor alone re-opens the lane.
-        ``_send_chunk_with_retries`` has its own.
-        """
-        if not self._bot:
-            raise RuntimeError("Not connected")
-        message_thread_id = kwargs.get("message_thread_id")
-        try:
-            return await _await_with_thread_deadline(
-                self._bot.send_message(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
-        except Exception as send_err:
-            if (message_thread_id is not None and self._is_bad_request_error(send_err) and self._is_thread_not_found_error(send_err)):
-                logger.warning(
-                    "[%s] Thread %s not found for control message, retrying without message_thread_id", self.name, message_thread_id)
-                if not _private_reply_anchor(kwargs.get("chat_id"), kwargs.get("reply_to_message_id"), kwargs):
-                    self._prune_stale_dm_topic_binding(kwargs.get("chat_id"), message_thread_id)
-                # Drop only the rejected thread; an anchor or explicit native route still owns delivery.
-                retry_kwargs = {key: value for key, value in kwargs.items() if key != "message_thread_id"}
-                return await _await_with_thread_deadline(
-                    self._bot.send_message(**retry_kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send",
-                    dump_on_blocked_loop=False)
-            raise
+    _send_message_with_thread_fallback = send_control_with_thread_fallback
 
     async def _send_control_message(
         self, chat_id: str, text: str, *, parse_mode: Any, thread_id: Optional[str], metadata: Optional[dict[str, Any]],
-        reply_markup: Any = None, reply_to_mode: Optional[str] = None):
+        reply_markup: Any = None, reply_to_mode: Optional[str] = None, approval=None):
         """Send a control-style message (prompt/picker) with topic routing + thread fallback."""
         reply_to_id = self._reply_to_message_id_for_send(None, metadata, reply_to_mode=reply_to_mode)
         kwargs: dict[str, Any] = {
@@ -3882,6 +3865,9 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         kwargs["reply_to_message_id"] = reply_to_id
         kwargs.update(self._thread_kwargs_for_send(
             chat_id, thread_id, metadata, reply_to_message_id=reply_to_id, reply_to_mode=reply_to_mode))
+        if approval is not None:
+            kwargs["allow_sending_without_reply"] = False
+            return await self._send_message_with_thread_fallback(approval=approval, **kwargs)
         return await self._send_message_with_thread_fallback(**kwargs)
 
     async def _send_prompt(self, what: str, chat_id: str, metadata: Optional[dict[str, Any]], build, *,
@@ -3962,26 +3948,48 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         # Shorter than the base wording on purpose: two buttons share a row on mobile.
         return {choice: t(f"platform.telegram.approval.action_{choice}") for choice in ("once", "session", "always", "deny")}
 
+    async def send_exec_approval(
+        self, chat_id: str, command: str, session_key: str, description: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None, allow_permanent: bool = True, allow_session: bool = True,
+        smart_denied: bool = False, request_id: Optional[str] = None,
+    ) -> SendResult:
+        # A truncated preview first sends the full command through send(). Keep that send on the
+        # same private thread. The scheduled-topic strict route otherwise prefers the native DM id.
+        if not approval_delivery.private_topic(self, chat_id, metadata):
+            return await super().send_exec_approval(
+                chat_id, command, session_key, description, metadata, allow_permanent, allow_session, smart_denied, request_id)
+        try:
+            metadata = {**(metadata or {}), "strict_topic": True, "_approval_detail": True}
+            metadata.pop("direct_messages_topic_id", None)
+            metadata.pop("telegram_direct_messages_topic_id", None)
+            return await super().send_exec_approval(
+                chat_id, command, session_key, description, metadata, allow_permanent, allow_session, smart_denied, request_id)
+        except Exception:  # health: allow BLE001 -- a renderer failure must never resend protected text or log the payload
+            logger.warning("Telegram topic approval unavailable request_id=%s", request_id)
+            return SendResult(success=False, error="Approval topic unavailable", raw_response={"no_fallback": True})
+
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Inline-keyboard approval prompt; buttons call ``resolve_gateway_approval()`` like the
         text ``/approve`` flow."""
-        def build():
-            # Short ids in callback_data map back to session_key; restart-unique (prompt_id_counter).
-            counter = getattr(self, "_approval_counter", None)
-            if counter is None:
-                counter = prompt_id_counter()
-                self.__dict__["_approval_counter"] = counter
-            approval_id = next(counter)
-            buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
-                       for label, choice, _ in prompt.actions]
-            def on_sent(_msg):
-                self._approval_state[approval_id] = prompt.session_key
-                if prompt.request_id:
-                    self._approval_request_ids[approval_id] = prompt.request_id
-            return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
+        if not hasattr(self, "_approval_counter"):
+            self._approval_counter = prompt_id_counter()
+        approval_id = next(self._approval_counter)
+        buttons = [InlineKeyboardButton(label, callback_data=f"ea:{choice}:{approval_id}")
+                   for label, choice, _ in prompt.actions]
+        keyboard = InlineKeyboardMarkup(self._rows_of_two(buttons))
+        if approval_delivery.private_topic(self, prompt.chat_id, prompt.metadata):
+            return await approval_delivery.send_topic_card(self, prompt, approval_id, keyboard)
+
+        def on_sent(_msg):
+            self._approval_state[approval_id] = prompt.session_key
+            if prompt.request_id:
+                self._approval_request_ids[approval_id] = prompt.request_id
+
         return await self._send_prompt(
-            "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
-            thread_id=self._metadata_thread_id(prompt.metadata), reply_to_mode=self._reply_to_mode)
+            "send_exec_approval", prompt.chat_id, prompt.metadata, lambda: (prompt.text, keyboard, on_sent),
+            parse_mode=ParseMode.HTML, thread_id=self._metadata_thread_id(prompt.metadata), reply_to_mode=self._reply_to_mode)
+
+    retire_exec_approval = approval_delivery.retire_topic_card
 
     async def send_slash_confirm(
         self, chat_id: str, title: str, message: str, session_key: str, confirm_id: str,
@@ -4461,6 +4469,8 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
             ("update_prompt:", self._handle_update_prompt_callback, True)):
             if data.startswith(prefix):
                 if needs_card and query.message is None:
+                    if prefix == "ea:":
+                        logger.info("Telegram approval callback refused reason=unbound_card")
                     await answer_callback(query, _toast("platform.telegram.slash_confirm.already_resolved"))
                 else:
                     await handler(query, data, cb)
@@ -4489,11 +4499,18 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
             await answer_callback(query, _toast("platform.telegram.approval.toast_invalid_data"))
             return
         resolved = _toast("platform.telegram.approval.toast_already_resolved")
+        logger.info("Telegram approval callback received request_id=%s message_id=%s",
+                    self._approval_request_ids.get(approval_id), parse_telegram_message_id(getattr(query.message, "message_id", None)))
         if not (session_key := await self._claim_callback_state(
                 query, cb, self._approval_state, approval_id, _unauthorized(), resolved, pop=False)):
             return
         from gateway.approval_actor import approval_refusal, refusal_text
         request_id = self._approval_request_ids.get(approval_id)
+        card = self._approval_cards.get(approval_id)
+        if card and not card.accepts(query.message, choice):
+            logger.warning("Telegram approval callback refused request_id=%s reason=card_mismatch", request_id)
+            await answer_callback(query, resolved)
+            return
         if requester := approval_refusal(session_key, getattr(query.from_user, "id", ""), extra=self.config.extra, request_id=request_id, choice=choice):
             await answer_callback(query, refusal_text(requester)[:_TOAST_LIMIT], show_alert=True)
             return
@@ -4501,14 +4518,16 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
             await answer_callback(query, resolved)
             return
         self._approval_request_ids.pop(approval_id, None)
+        self._approval_cards.pop(approval_id, None)
         user_display = getattr(query.from_user, "first_name", None) or t("platform.telegram.user_fallback")
         try:  # resolve FIRST, render after: a tap after the wait timed out (count == 0) is not "Approved" (#63501)
             from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(session_key, choice, request_id,
                                                   actor_id=getattr(query.from_user, "id", ""), extra=self.config.extra)
-            logger.info("Telegram button resolved %d approval(s) for session %s (choice=%s, user=%s)", count, session_key, choice, getattr(query.from_user, "id", None))
-        except Exception as exc:
-            logger.error("Failed to resolve gateway approval from Telegram button: %s", exc)
+            logger.info("Telegram approval callback request_id=%s message_id=%s resolved=%d",
+                        request_id, parse_telegram_message_id(getattr(query.message, "message_id", None)), count)
+        except Exception:  # health: allow BLE001 -- never expose an approval payload in a resolver traceback
+            logger.error("Telegram approval callback failed request_id=%s", request_id)
             count = 0
         if count:
             label_key = {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(
@@ -4518,11 +4537,13 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         else:
             label = t("platform.telegram.approval.expired")
             edit_text = t("platform.telegram.approval.expired_detail", label=label)
-        await answer_callback(query, label[:_TOAST_LIMIT])
-        await edit_keeping_prompt(self, query, edit_text)
-        # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.
+        # Retire local state before either feedback call can fail or stall.
+        if card:
+            self._dm_prompt_index.forget(card.chat_id, card)
         if count and cb["chat_id"] is not None:
             self.resume_typing_for_chat(str(cb["chat_id"]))
+        await approval_delivery.answer_decision(query, label[:_TOAST_LIMIT], request_id)
+        await edit_keeping_prompt(self, query, edit_text)
 
     async def _handle_slash_confirm_callback(self, query, data: str, cb: dict[str, Any]) -> None:
         """``sc:<choice>:<confirm_id>`` — resolve a slash-command confirmation."""

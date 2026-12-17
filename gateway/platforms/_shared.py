@@ -779,3 +779,10 @@ def loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int |
             except (IndexError, ValueError):
                 continue
     return None
+
+
+def deduplicate_response_warnings(content: str) -> str:
+    """Collapse identical repeated warning blocks within one outbound response."""
+    from agent.side_effect_evidence import deduplicate_response_warnings as _dedup  # health: allow PLC0415 -- avoid agent import at gateway boot
+
+    return _dedup(content)

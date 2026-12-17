@@ -236,6 +236,10 @@ def test_command_hands_off_after_existing_main_switch(update_tree, monkeypatch, 
     run = subprocess.run
 
     def local_git_only(command, *args, **kwargs):
+        # The macOS Git resolver checks the active developer directory before
+        # trusting /usr/bin/git, even when all repositories are local.
+        if list(command) == ["/usr/bin/xcode-select", "-p"]:
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {"git", "git.exe"}, command
         assert Path(kwargs["cwd"]).resolve() in {t.clone, t.origin}, command
         return run(command, *args, **kwargs)
