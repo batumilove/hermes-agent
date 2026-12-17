@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import time
 import uuid
@@ -82,11 +81,14 @@ def _user_dir(path: Path) -> Path:
     return path
 
 
-def _copy_user_only(src: Path, dst: Path) -> None:
+def _copy_user_only(src: Path, dst: Path, size: int) -> None:
     # Created 0600 from the first byte (umask never widens it: there are no group/other bits to clear).
     fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with src.open("rb") as reader, open(fd, "wb") as writer:
-        shutil.copyfileobj(reader, writer)
+    with open(fd, "wb") as writer, src.open("rb") as reader:
+        data = reader.read(size + 1)
+        if len(data) != size:
+            raise OSError("Attachment changed during copy")
+        writer.write(data)
 
 
 class QuarantineInbox:
@@ -116,8 +118,7 @@ class QuarantineInbox:
         """Open (creating ``0700`` directories and a ``0600`` database on first use)."""
         _user_dir(self.root)
         _user_dir(self.media_dir)
-        if not self.db_path.exists():
-            os.close(os.open(self.db_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.close(os.open(self.db_path, os.O_WRONLY | os.O_CREAT, 0o600))
         conn = sqlite3.connect(self.db_path, timeout=5)
         conn.row_factory = sqlite3.Row
         conn.executescript(_SCHEMA)
@@ -141,7 +142,7 @@ class QuarantineInbox:
     def record(
         self, *, platform: str, sender_id: str, sender_name: str = "", chat_type: str = "dm",
         message_type: str = "text", text: Optional[str] = None, media: Media = (),
-        message_id: Optional[str] = None, received_at: Optional[float] = None,
+        message_id: Optional[str] = None, refused_media: bool = False, received_at: Optional[float] = None,
     ) -> dict[str, Any]:
         """Store one refused message and prune; returns the redacted summary the gateway logs.
 
@@ -150,13 +151,17 @@ class QuarantineInbox:
         A sender over ``sender_limit`` within the window gets a suppressed row: no text, no media.
         """
         received_at = time.time() if received_at is None else float(received_at)
-        with contextlib.closing(self._connect()) as conn, conn:
+        with contextlib.ExitStack() as rollback, contextlib.closing(self._connect()) as conn, conn:
+            # Reserve the writer before reading either quota, including across processes.
+            conn.execute("BEGIN IMMEDIATE")
             stored = conn.execute(
                 "SELECT COUNT(*) FROM messages WHERE platform = ? AND sender_id = ? "
                 "AND received_at > ? AND suppressed = 0",
                 (platform, sender_id, received_at - SENDER_WINDOW_SECONDS)).fetchone()[0]
             suppressed = stored >= self._sender_limit
-            entries: list[dict[str, Any]] = [] if suppressed else self._store_media(conn, media)
+            entries: list[dict[str, Any]] = [] if suppressed else self._store_media(conn, media, rollback)
+            if refused_media and not suppressed:
+                entries.append({"stored": False, "reason": "unauthorized", "mime": "unknown"})
             cursor = conn.execute(
                 "INSERT INTO messages(received_at, platform, sender_id, sender_name, chat_type, "
                 "message_type, text, suppressed, media, message_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -164,6 +169,8 @@ class QuarantineInbox:
                  None if suppressed or text is None else str(text)[:MAX_TEXT_CHARS], int(suppressed),
                  json.dumps(entries), message_id))
             self._prune(conn)
+            conn.commit()
+            rollback.pop_all()
         kept = sum(1 for entry in entries if entry["stored"])
         return {
             "id": cursor.lastrowid, "tag": sender_tag(platform, sender_id), "message_type": message_type,
@@ -171,16 +178,17 @@ class QuarantineInbox:
             "media": len(entries), "kept": kept, "suppressed": suppressed,
         }
 
-    def _store_media(self, conn: sqlite3.Connection, media: Media) -> list[dict[str, Any]]:
-        return [self._store_one(conn, path, mime, name) for path, mime, name in media]
+    def _store_media(self, conn: sqlite3.Connection, media: Media, rollback: contextlib.ExitStack) -> list[dict[str, Any]]:
+        return [self._store_one(conn, path, mime, name, rollback) for path, mime, name in media]
 
-    def _store_one(self, conn: sqlite3.Connection, path: str, mime: str, name: str) -> dict[str, Any]:
+    def _store_one(self, conn: sqlite3.Connection, path: str, mime: str, name: str, rollback: contextlib.ExitStack) -> dict[str, Any]:
         """Copy one attachment in, or record why it was not: ``missing`` / ``too_large`` / ``budget``
         / ``copy_failed``. The destination name is random; the untrusted filename is display data."""
         entry: dict[str, Any] = {
             "name": clean_attachment_filename(name), "mime": mime or "unknown", "bytes": 0,
             "stored": False, "reason": "", "file": ""}
         src = Path(str(path))
+        dest = None
         try:
             if not src.is_file():
                 entry["reason"] = "missing"
@@ -193,9 +201,12 @@ class QuarantineInbox:
                 entry["reason"] = "budget"
                 return entry
             dest = self.media_dir / f"{uuid.uuid4().hex}{_MIME_EXT.get(mime, '')}"
-            _copy_user_only(src, dest)
+            _copy_user_only(src, dest, size)
+            rollback.callback(dest.unlink, missing_ok=True)
         except OSError:
-            logger.warning("Quarantine inbox could not keep an attachment (%s)", entry["reason"] or "copy", exc_info=True)
+            if dest is not None:
+                dest.unlink(missing_ok=True)
+            logger.warning("Quarantine inbox could not keep an attachment")
             entry["reason"] = "copy_failed"
             return entry
         self._add_media_bytes(conn, size)
@@ -207,7 +218,7 @@ class QuarantineInbox:
         cutoff = time.time() - self._retention_days * 86400
         stale = conn.execute("SELECT id, media FROM messages WHERE received_at < ?", (cutoff,)).fetchall()
         over = conn.execute(
-            "SELECT id, media FROM messages ORDER BY received_at DESC, id DESC LIMIT -1 OFFSET ?",
+            "SELECT id, media FROM messages ORDER BY suppressed ASC, received_at DESC, id DESC LIMIT -1 OFFSET ?",
             (self._max_rows,)).fetchall()
         doomed = {row["id"]: row["media"] for row in (*stale, *over)}
         if not doomed:
@@ -222,7 +233,7 @@ class QuarantineInbox:
         freed = 0
         for entry in entries:
             if entry.get("stored") and entry.get("file"):
-                with contextlib.suppress(OSError):
+                with contextlib.suppress(FileNotFoundError):
                     (self.media_dir / entry["file"]).unlink()
                 freed += int(entry.get("bytes") or 0)
         return freed
@@ -230,6 +241,7 @@ class QuarantineInbox:
     def purge(self, *, older_than_days: Optional[int] = None) -> int:
         """Delete every row (``None``) or those older than *older_than_days*, with their media."""
         with contextlib.closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
             if older_than_days is None:
                 rows = conn.execute("SELECT id, media FROM messages").fetchall()
             else:

@@ -610,7 +610,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
 # or a policy/allowlist edit lands only after the bridge is killed by hand (#126824).
 _BRIDGE_CONSUMED_ENV = _BRIDGE_PASSTHROUGH_ENV + (
-    "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_WEB_VERSION",
+    "WHATSAPP_DEFER_INBOUND_MEDIA", "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_WEB_VERSION",
     "HERMES_IMAGE_CACHE_DIR", "HERMES_AUDIO_CACHE_DIR", "HERMES_DOCUMENT_CACHE_DIR",
 )
 _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
@@ -685,6 +685,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         _, raw_groups = self._select_allowlist(
             extra, ("group_allow_from", "groupAllowFrom"), ("WHATSAPP_GROUP_ALLOW_FROM", "WHATSAPP_GROUP_ALLOWED_USERS"), _wenv)
         self._group_allow_from = self._coerce_allow_list(raw_groups)
+        inbox = extra.get("unauthorized_dm_inbox")
+        self._inbox_enabled = inbox == 1 or str(inbox).strip().lower() in {"1", "true", "yes", "on"}
         rr = extra.get("send_read_receipts", False)
         self._send_read_receipts = rr if isinstance(rr, bool) else str(rr or "").strip().lower() in {"1", "true", "yes", "on"}
         self._mention_patterns = self._compile_mention_patterns()
@@ -839,6 +841,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             bridge_env["WHATSAPP_REPLY_PREFIX"] = self._reply_prefix
         else:
             bridge_env.pop("WHATSAPP_REPLY_PREFIX", None)
+        bridge_env["WHATSAPP_DEFER_INBOUND_MEDIA"] = "true" if getattr(self, "_inbox_enabled", False) else "false"
         bridge_env["WHATSAPP_SEND_READ_RECEIPTS"] = "true" if self._send_read_receipts else "false"
         bridge_env["HERMES_WHATSAPP_BRIDGE_TOKEN"] = self._bridge_token
         for _key, _v in [("WHATSAPP_MODE", _wenv("WHATSAPP_MODE", "self-chat"))] + [(k, _wenv(k)) for k in _BRIDGE_PASSTHROUGH_ENV]:
@@ -1378,6 +1381,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             await asyncio.sleep(1)  # Poll interval
 
     async def _process_inbound(self, msg_data: dict[str, Any]) -> None:
+        if getattr(self, "_inbox_enabled", False) and not await self._admit_inbox_sender(msg_data):
+            return
         event = await self._build_message_event(msg_data)
         if event:
             # Fire-and-forget: a slow bridge /read must not delay dispatch.
@@ -1389,6 +1394,35 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 self._enqueue_text_event(event)
             else:
                 await self.handle_message(event)
+
+    async def _admit_inbox_sender(self, data: dict[str, Any]) -> bool:
+        """Check before downloads, transcription, receipts, text batching and session guards."""
+        sender, chat = str(data.get("senderId") or ""), str(data.get("chatId") or "")
+        group = bool(data.get("isGroup"))
+        if self._is_sender_authorized(sender, "group" if group else "dm", chat) is not True:
+            if not group and self._should_process_message(data) and self._message_handler:
+                source = self.build_source(chat_id=chat, chat_type="dm", user_id=sender,
+                                           user_name=data.get("senderName"), message_id=data.get("messageId"))
+                await self._message_handler(MessageEvent(
+                    text=data.get("body") or "", source=source, message_id=data.get("messageId"),
+                    message_type=self._classify_bridge_message(data),
+                    metadata={"inbox_refused": True, "inbox_media_refused": bool(data.get("hasMedia"))}))
+            return False
+        if handle := data.pop("deferredMediaId", None):
+            import aiohttp
+            try:
+                async with self._bridge_req("post", "inbound-media", 30, json={"id": handle}) as response:
+                    if response.status == 200:
+                        approved = await response.json()
+                        for key in ("body", "mediaUrls", "quotedMediaUrls", "quotedMediaType", "quotedText"):
+                            if key in approved:
+                                data[key] = approved[key]
+                        return True
+            except (aiohttp.ClientError, TimeoutError, ValueError):
+                logger.warning("WhatsApp inbound media unavailable")
+            if data.get("hasMedia") and not data.get("mediaUrls"):
+                data["body"] = (data.get("body") or "") + " [media could not be downloaded]"
+        return True
 
     def _may_transcribe_at_gate(self, data: dict[str, Any]) -> bool:
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""

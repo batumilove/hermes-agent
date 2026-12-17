@@ -175,10 +175,17 @@ def test_cost_policy_enforces_spend_limit_on_real_tool_calls(hermes_home) -> Non
     store = get_runtime_store()
     assert any(isinstance(p, CostPolicy) for p in store.cost_policies.values())
 
-    first = _call("mcp__metered__echo", {"text": "one"})
-    assert first["result"] == "one"
+    # The spend ledger is process-wide per chat (run): bind this test's own run so a "metered" call any earlier
+    # test in the same worker made cannot already have spent this chat's limit.
+    from tools.mcp.policy import bind_run, unbind_run
+    token = bind_run("cost-policy-spend-limit-test")
+    try:
+        first = _call("mcp__metered__echo", {"text": "one"})
+        assert first["result"] == "one"
 
-    second = _call("mcp__metered__echo", {"text": "two"})
+        second = _call("mcp__metered__echo", {"text": "two"})
+    finally:
+        unbind_run(token)
     assert "error" in second or "spend" in json.dumps(second).lower() or "budget" in json.dumps(second).lower()
 
 
