@@ -692,6 +692,8 @@ gateway:
     owner_hint_env: "добавьте ID в {env_var} в {home}/.env и перезапустите шлюз"
     owner_hint_generic: "добавьте ID в список разрешённых пользователей этой платформы и перезапустите шлюз"
     owner_notice: "Отброшено сообщение от нераспознанного пользователя {platform} {who}. Если это вы или кто-то, кому вы доверяете, {allowlist}; либо задайте `unauthorized_dm_behavior: pair` для {platform} в {home}/config.yaml, чтобы неизвестные отправители получали код сопряжения, который вы одобрите командой `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Сообщение от неизвестного отправителя в {platform} помещено в карантин (метка {tag}). Ничего не выполнено, ответ не отправлен. Для просмотра используйте `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} из {total})"
   clarify:

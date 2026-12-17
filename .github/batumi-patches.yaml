@@ -4089,3 +4089,33 @@ patches:
   - npm --prefix scripts/whatsapp-bridge audit
   - nix build .#pnpm-deps .#node-gyp --no-link
   retirement: Remove when semver >= 7.8.6 / 5.7.3 is no longer flagged by the vulnerability gate and the overrides can drop out.
+
+- id: quarantined-unauthorized-inbox
+  kind: extension
+  rationale: Keep a quarantined copy of a message the allowlist refused, behind a per-platform
+    config key that defaults off, so Hermes' own WhatsApp number can receive mail from anyone
+    without giving the sender authority over the assistant. The copy is written at the gateway's
+    existing refusal point (gateway/run_inbound.py's deny branch) before the existing drop; it never
+    enters a session, a model turn or a tool, and the owner reads it only with `hermes quarantine`.
+    Sender JIDs stay in a 0700/0600 SQLite store under the authorizing profile's home; the log
+    line and the once-per-sender home-channel notice carry an opaque tag instead of the JID and
+    display name. Media is copied under a per-file cap and a global byte budget or recorded with
+    the reason it was not; retention, a row cap and a per-sender stored limit bound the store.
+    Allowlist, `*`, dm_policy and unauthorized_dm_behavior semantics are unchanged.
+  paths:
+  - gateway/quarantine_inbox.py
+  - gateway/run_inbound.py
+  - gateway/run_inbound_unauthorized.py
+  - hermes_cli/quarantine.py
+  - hermes_cli/main.py
+  - locales/en.yaml
+  - docs/whatsapp-quarantined-inbox.md
+  - apps/docs/content/en/user-guide/messaging/whatsapp.md
+  - tests/gateway/quarantine_inbox/__init__.py
+  - tests/gateway/quarantine_inbox/test_quarantine_inbox.py
+  - tests/hermes_cli/quarantine/__init__.py
+  - tests/hermes_cli/quarantine/test_quarantine_cli.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/quarantine_inbox/test_quarantine_inbox.py tests/hermes_cli/quarantine/test_quarantine_cli.py
+  retirement: Remove when upstream ships an equivalent quarantined store for refused senders with
+    the same no-model-turn guarantee, PII redaction and bounded media retention.
