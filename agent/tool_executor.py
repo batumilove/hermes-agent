@@ -1,9 +1,7 @@
 """Tool-call execution: sequential and concurrent dispatch, extracted from AIAgent.
 
-Functions take the parent ``AIAgent`` first; ``run_agent`` keeps thin wrappers and is
-reached lazily via ``_ra()`` so ``run_agent._set_interrupt`` patches still work. Every
-call's identity travels as a ``_ToolCallRef``; both executors end in the same
-observe → commit → project pipeline so the tool-result wire shape is produced once.
+Both executors carry a ``_ToolCallRef`` through observe → commit → project.
+Resolve ``run_agent`` lazily via ``_ra()`` so patches to ``_set_interrupt`` still work.
 """
 
 from __future__ import annotations
@@ -35,10 +33,8 @@ from agent.display import (
 from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
 from agent import side_effect_evidence as evidence
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
-from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
-from agent import plugin_live_notes, session_worktrees
-from agent import turn_tool_tally
+from agent import plugin_live_notes, session_worktrees, turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
@@ -52,7 +48,7 @@ from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
     _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
 )
-from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
+from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary, coalesce_tool_call_id
 from terminal_backends.lifecycle import get_active_env
 from tools.context import propagate_context_to_thread
 from tools.results import (
