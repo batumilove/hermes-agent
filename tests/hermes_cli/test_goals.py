@@ -1180,26 +1180,34 @@ class TestBlockedVerdict:
         assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
         assert stored.pending_continuation is None and stored.last_verdict is None
 
-    def test_a_manual_pause_sent_while_a_quality_gate_runs_is_never_undone(self, hermes_home):
-        """Gates run before the judge and can take minutes: a /goal pause that lands meanwhile wins over
+    @pytest.mark.parametrize("command", ["pause", "resume"])
+    def test_user_command_during_a_quality_gate_wins(self, hermes_home, command):
+        """Gates run before the judge and can take minutes: a pause or resume that lands meanwhile wins over
         both a failing gate's continuation and a passing gate's save."""
         from hermes_cli.goals.manager import GoalManager, load_goal
 
         for passes in (False, True):
-            sid = f"pause-gate-race-{passes}"
+            sid = f"{command}-gate-race-{passes}"
             mgr = GoalManager(session_id=sid)
             mgr.set("ship the release")
             mgr.add_gate("scripts/run_tests.sh tests/")
 
-            def gate_while_the_user_pauses(*_a, **_k):
-                GoalManager(session_id=sid).pause(reason="user-paused")
+            def gate_during_command(*_a, **_k):
+                other = GoalManager(session_id=sid)
+                if command == "resume":
+                    other.resume(max_turns=17)
+                else:
+                    other.pause(reason="user-paused")
                 return (passes, 0 if passes else 1, "" if passes else "1 failed")
 
-            with patch("hermes_cli.goals.manager.run_gate", side_effect=gate_while_the_user_pauses):
+            with patch("hermes_cli.goals.manager.run_gate", side_effect=gate_during_command):
                 decision = mgr.evaluate_after_turn("ran the tests.")
             assert decision["verdict"] == "superseded" and not decision["continuation_prompt"]
             stored = load_goal(sid)
-            assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
+            if command == "resume":
+                assert (stored.status, stored.round, stored.turns_used, stored.max_turns) == ("active", 1, 0, 17)
+            else:
+                assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
             assert stored.pending_continuation is None
 
     def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):

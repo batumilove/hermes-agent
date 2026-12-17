@@ -1094,6 +1094,11 @@ def _identity(state: GoalState) -> tuple:
     return (state.created_at, state.goal, state.round)
 
 
+def _evaluation_snapshot(state: GoalState) -> tuple:
+    """A gate may persist its own turn count before judging, but cannot change rounds."""
+    return (_identity(state), state.status, state.paused_reason)
+
+
 class GoalManager:
     """Per-session goal state + continuation decisions.
 
@@ -1392,7 +1397,7 @@ class GoalManager:
         was replayed as still-failing until retry exhaustion paused the goal (#110649). The
         retry cap below still bounds a genuinely stuck red suite.
 
-        With *snapshot* (``(created_at, goal, status, paused_reason)`` as read before the gates ran), a
+        With the goal identity and pause state captured before the gates ran, a
         pause, resume, clear or replacement that landed while a gate ran wins: nothing is saved over it.
         """
         state = self._state
@@ -1647,7 +1652,7 @@ class GoalManager:
         the row as it stands wins — the caller saves nothing and queues nothing. Sets ``superseded``
         and reloads ``self._state`` so the caller's verdict is dropped on the floor."""
         current = load_goal(self.session_id)
-        if current is not None and (current.created_at, current.goal, current.status, current.paused_reason) == snapshot:
+        if current is not None and _evaluation_snapshot(current) == snapshot:
             return False
         self._state, self.superseded = current, True
         return True
@@ -1661,7 +1666,7 @@ class GoalManager:
         state = self._state
         if state is None or not self.awaiting_user():
             return _decision(state.status if state else None, False, None, "inactive", "not waiting on the user", "")
-        snapshot = (state.created_at, state.goal, state.status, state.paused_reason)
+        snapshot = _evaluation_snapshot(state)
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
         verify = state.blocker_verify_pending
         if verify:
@@ -1733,7 +1738,7 @@ class GoalManager:
             return self.check_blocker(last_response, count_miss=count_reply_misses)
         if state is None or state.status != "active":
             return _decision(state.status if state else None, False, None, "inactive", "no active goal", "")
-        snapshot = (state.created_at, state.goal, state.status, state.paused_reason)
+        snapshot = _evaluation_snapshot(state)
 
         # Parked on a live process or an unexpired deadline: quiesce without burning a turn.
         if self.is_waiting():
