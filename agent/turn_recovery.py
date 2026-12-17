@@ -25,6 +25,7 @@ from agent.model_metadata import is_output_cap_error, parse_available_output_tok
 from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
+from agent.turn_recovery_proxy import should_switch_for_proxy_quota
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -1925,17 +1926,10 @@ def route_classified_error(
                 return _verdict("break")
         # Compression exhausted or didn't help: fall through to normal error handling.
 
-    # Eager fallback: rate-limit/billing switch immediately (primary won't recover in
-    # the retry window); transport errors get 1 retry first.
+    # Transport failures get one retry unless the proxy identified exhausted quota.
     is_rate_limited = classified.reason in _RATE_LIMIT_REASONS
-    # Some relays wrap upstream output-cap 400s as 429 (rate_limit). Only the max_tokens
-    # clamp fixes it. Parsed once; gates the eager-fallback exemption and overflow entry.
-    # Relay-wrapped output-cap errors: some gateways wrap an upstream "[400]: max_tokens (...) exceeds
-    # model's maximum output tokens (...)" as HTTP 429, which classifies as rate_limit. The failure is a
-    # deterministic request-shape problem — falling back to another provider (or burning generic retries)
-    # can't fix it, but the output-cap clamp below can, in one retry (#72281). Parse once here; the result
-    # gates both the eager-fallback exemption and the widened is_context_length_error entry, and is reused
-    # as available_out inside the handler.
+    # A relay may wrap an output-cap 400 as a 429. Let the max_tokens clamp
+    # use the parsed budget before spending a fallback slot (#72281).
     _wrapped_output_cap_budget = (
         parse_available_output_tokens_from_error(error_msg)
         if classified.reason == FailoverReason.rate_limit else None
@@ -1947,22 +1941,28 @@ def route_classified_error(
     if _is_zai_coding_overload:
         max_retries = max(max_retries, zai_coding_overload_retry_ceiling())
     _err_ctx = getattr(classified, "error_context", None) or {}
+    proxy_quota = should_switch_for_proxy_quota(
+        agent, api_error, classified.reason, messages, retry_count=retry_count,
+        status_code=status_code, output_cap_error=_is_output_cap_error,
+    )
     _should_fallback = (
-        (is_rate_limited and _wrapped_output_cap_budget is None)
+        proxy_quota
+        or (is_rate_limited and _wrapped_output_cap_budget is None)
         or (_is_transport_failure and retry_count >= 2)
     ) and not _err_ctx.get("usage_window") and not _err_ctx.get("hook_declines_fallback")  # never switch models on a plan limit or hook opt-out
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
-        # upstream-aggregator 429 — the pool can't help, always fall back.
+        # upstream quota failure — the pool can't help, always fall back.
         # Fixes #11314.
-        _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
+        _is_upstream = proxy_quota or classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
             False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
             reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
-            if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
+            reason = FailoverReason.upstream_rate_limit if proxy_quota else classified.reason
+            if agent._try_activate_fallback(reason=reason, reset_at=reset_at):
                 return _fallback_break()
 
     # A 401/403 surviving credential refresh means a broken credential or endpoint:

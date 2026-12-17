@@ -293,8 +293,8 @@ class SessionBindingRepository(Protocol):
         """The stored creation receipt; no receipt, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
         ...
 
-    def local_session_ids(self) -> list[SessionId]:
-        """Every id holding a creation receipt, in store order."""
+    def local_session_ids(self, *, open_source: str | None = None) -> list[SessionId]:
+        """Receipt owners, optionally restricted to open targets of the given source."""
         ...
 
     def list_lineages(self) -> list[LocalLineage]:

@@ -194,6 +194,35 @@ class TestGatewayResumeRestartsWork:
         assert state.turns_used == 0
 
     @pytest.mark.asyncio
+    async def test_resume_continuation_carries_the_goal_identity_for_the_admission_gate(self, hermes_home):
+        """The queued resume turn is a goal turn (#389948): it carries (session_id, created_at,
+        turns_used, round) so the admission gate re-checks it and defers it behind an unfinished response
+        finalization instead of answering "please resend shortly" and dropping it. A kickoff — a new
+        /goal text — is not a resume and carries no identity."""
+        runner, adapter = _make_runner()
+        _exhaust_budget(_GW_SID)
+        created = goals.GoalManager(_GW_SID).state.created_at
+
+        await GatewayRunner._handle_goal_command(runner, _resume_event())
+
+        pending = adapter._pending_messages[_GW_KEY]
+        assert pending._goal_origin == (_GW_SID, created, 0, 1)
+        assert pending.message_id is None and pending.internal is False
+        assert GatewayRunner._is_goal_continuation_event(pending)  # /goal pause still clears it
+
+        runner2, adapter2 = _make_runner()
+        kickoff = MessageEvent(
+            text="/goal ship the release",
+            message_type=MessageType.TEXT,
+            source=_resume_event().source,
+            message_id="msg-goal-set",
+        )
+        await GatewayRunner._handle_goal_command(runner2, kickoff)
+        kickoff_turn = adapter2._pending_messages[_GW_KEY]
+        assert kickoff_turn is not None and kickoff_turn._goal_origin is None
+        assert kickoff_turn.message_id == "msg-goal-set"
+
+    @pytest.mark.asyncio
     async def test_resume_without_goal_enqueues_nothing(self, hermes_home):
         runner, adapter = _make_runner()
 

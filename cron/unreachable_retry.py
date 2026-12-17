@@ -6,7 +6,7 @@ for example right after the computer wakes behind a VPN."
 
 The classes are deliberately narrow:
 
-* model-unreachable: a transient network/DNS failure with zero completed API calls;
+* model-unreachable: a gateway unavailable before submission or a transient network/DNS failure with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
   tool call or tool result in the current turn (#138160).
 
@@ -73,10 +73,14 @@ def retry_enabled(cfg: Optional[dict] = None) -> bool:
 
 
 def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
-    """True when *exc* is a transient network/DNS failure and *agent* (may be ``None``)
-    never completed a model call — the run consumed nothing and executed nothing."""
+    """True when *exc* is a transient network/DNS failure, or the gateway client's
+    ``GatewayUnavailableError`` (no ready owner to dial: draining while an update holds the
+    install, still starting, inaccessible — nothing was submitted), and *agent* (may be
+    ``None``) never completed a model call — the run consumed nothing and executed nothing."""
     if int(getattr(agent, "session_api_calls", 0) or 0) > 0:
         return False
+    if _is_gateway_unavailable(exc):
+        return True
     from cron.scheduler_preflight import _is_transient_provider_resolve_error
 
     return _is_transient_provider_resolve_error(exc)
@@ -138,6 +142,24 @@ def _retry_cause(job: dict[str, Any]) -> str:
 
 def _retry_delays(cause: Any) -> tuple[int, ...]:
     return _RETRY_DELAYS_BY_CAUSE[_normalize_cause(cause)]
+
+
+def _is_gateway_unavailable(exc: BaseException) -> bool:
+    """``GatewayUnavailableError`` anywhere in the cause chain: the client never dialled a
+    ready owner, so the turn — and every model call — never began. A job that fires while
+    ``hermes update`` or a restart is draining the gateway fails this way."""
+    try:
+        from hermes_cli.gateway_client import GatewayUnavailableError
+    except ImportError:  # a cron-only install without the CLI client
+        return False
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, GatewayUnavailableError):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def _ladder_applies(job: dict[str, Any]) -> bool:

@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ セッション中"
       action_always: "✅ 常に"
       action_deny: "❌ 拒否"
+      topic_failed: "承認できません。元のトピックとその返信設定を確認してください。このカードでは何も承認できません。"
       toast_invalid_data: "承認データが無効です。"
       toast_already_resolved: "この承認はすでに処理されています。"
       resolved_once: "✅ 一度だけ承認"

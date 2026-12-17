@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import logging
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
+from urllib.parse import urlsplit
 
+from agent.proxy_bypass import loopback_connect_kwargs
 from browser.supervisor_dialogs import (
     DEFAULT_DIALOG_POLICY, DEFAULT_DIALOG_TIMEOUT_S, RECENT_DIALOGS_MAX, _VALID_POLICIES, DialogRecord,
     DialogSupervisionMixin, PendingDialog,
@@ -38,7 +41,20 @@ logger = logging.getLogger(__name__)
 # reconnects.  A locally owned browser endpoint, however, is gone for good
 # once its process exits; leave enough room for the former without leaking a
 # supervisor thread and warnings forever for the latter.
+#
+# Post-attach recovery has two bounds.  A definitive handshake rejection keeps
+# the short budget; a transient upstream answer (HTTP 502/503/504 from a CDP
+# proxy whose browser is restarting) gets more dials, but the whole episode is
+# capped by wall clock so a flapping endpoint cannot reset the budget forever.
 MAX_POST_ATTACH_RECONNECT_FAILURES = 5
+MAX_TRANSIENT_RECONNECT_FAILURES = 10
+MAX_RECONNECT_WINDOW_S = 120.0
+# A connection that stays up this long starts a fresh recovery episode when it
+# drops; a shorter one keeps the current episode's window.
+_RECONNECT_STABLE_S = 30.0
+_RECONNECT_BACKOFF_START_S = 0.5
+_RECONNECT_BACKOFF_CAP_S = 10.0
+_TRANSIENT_HTTP_STATUSES = frozenset({502, 503, 504})
 
 
 def _redact_cdp_error_text(exc: object) -> str:
@@ -52,6 +68,79 @@ def _redact_cdp_error_text(exc: object) -> str:
         return redact_cdp_url(str(exc))
     except Exception:
         return "<error redacted>"
+
+
+def _endpoint_label(url: str) -> str:
+    """``scheme://host[:port]`` only: no userinfo, path token or query, safe for every log line."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        return f"{parts.scheme}://{host}{port}" if host else "<endpoint>"
+    except ValueError:
+        return "<endpoint>"
+
+
+class _NoPageTarget(RuntimeError):
+    """Recovery refused to create a page: re-attach only, never a new tab."""
+
+
+@dataclass(frozen=True)
+class ConnectFailure:
+    """A sanitized connect/attach failure: category for logs, detail safe to print, hint for the operator."""
+
+    category: str
+    detail: str
+    hint: str
+    transient: bool = False
+
+
+def classify_connect_failure(exc: BaseException) -> ConnectFailure:
+    """Classify a supervisor connect/attach failure for logs and the operator.
+
+    ``detail`` never carries the endpoint URL or a response body: handshake rejections keep
+    only the status code, other failures use a category or exception class only."""
+    if isinstance(exc, _NoPageTarget):
+        return ConnectFailure("no_page_target", "browser has no page target",
+                              "recovery only re-attaches to an existing page; a later browser call creates one",
+                              True)
+    from websockets.exceptions import InvalidStatus  # health: allow PLC0415 -- optional browser dependency loaded only on connection failure
+
+    if isinstance(exc, InvalidStatus):
+        code = int(getattr(getattr(exc, "response", None), "status_code", 0) or 0)
+        detail = f"HTTP {code}" if code else type(exc).__name__
+        if code in _TRANSIENT_HTTP_STATUSES:
+            return ConnectFailure(
+                "upstream_unavailable", detail,
+                "the CDP endpoint answered but its browser is unavailable; check the browser/proxy "
+                "service and that Chrome is running", True)
+        if code in (401, 403):
+            return ConnectFailure("auth_rejected", detail,
+                                  "the CDP endpoint rejected the handshake credentials; reconnect with "
+                                  "`/browser connect` or fix browser.cdp_url")
+        if code in (404, 410):
+            return ConnectFailure("endpoint_gone", detail,
+                                  "the browser restarted and its DevTools URL changed; a new browser call "
+                                  "re-resolves the endpoint")
+        return ConnectFailure("handshake_rejected", detail,
+                              "the CDP endpoint rejected the WebSocket handshake; check browser.cdp_url")
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        return ConnectFailure("connect_timeout", "connect timed out",
+                              "the CDP endpoint did not complete the handshake; check the browser/proxy service",
+                              True)
+    if isinstance(exc, OSError):
+        detail = type(exc).__name__
+        code = getattr(exc, "errno", None)
+        if code == errno.ECONNREFUSED:
+            return ConnectFailure("endpoint_down", detail,
+                                  "nothing is listening on the CDP endpoint; check that the browser service "
+                                  "is running")
+        if code in (errno.ECONNRESET, errno.EPIPE):
+            return ConnectFailure("connection_reset", detail,
+                                  "the CDP endpoint closed the connection during the handshake; retrying", True)
+        return ConnectFailure("connect_error", detail, "check the CDP endpoint and proxy configuration")
+    return ConnectFailure("connect_error", type(exc).__name__,
+                          "check the CDP endpoint and proxy configuration")
 
 
 class _LoopUnavailable(RuntimeError):
@@ -122,9 +211,11 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         # Supervisor loop machinery — populated in start().
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
+        self._run_task: Optional[asyncio.Task] = None
         self._ready_event = threading.Event()
         self._start_error: Optional[BaseException] = None
         self._stop_requested = False
+        self._finished = False  # set when _run returns, before the thread exits
         # CDP call tracking (runs on supervisor loop only).
         self._next_call_id = 1
         self._pending_calls: dict[int, asyncio.Future] = {}
@@ -147,28 +238,38 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         if self._thread and self._thread.is_alive():
             return
         self._ready_event.clear()
-        self._start_error, self._stop_requested = None, False
+        self._start_error, self._stop_requested, self._finished = None, False, False
         self._thread = threading.Thread(target=self._thread_main, name=f"cdp-supervisor-{self.task_id}", daemon=True)
         self._thread.start()
         if not self._ready_event.wait(timeout=timeout):
             self.stop()
             raise TimeoutError(f"CDP supervisor did not attach within {timeout}s "
-                               f"(cdp_url={_redact_cdp_error_text(self.cdp_url)[:80]}...)")
+                               f"(cdp_url={_endpoint_label(self.cdp_url)})")
         if (err := self._start_error) is not None:
             self.stop()
             # ``err`` is a raw ``websockets`` exception embedding the full cdp_url (token /
-            # userinfo): re-raise redacted, ``from None`` so the traceback chain leaks nothing.
-            raise RuntimeError(f"CDP supervisor failed to start: {_redact_cdp_error_text(err)}") from None
+            # userinfo): classify and re-raise redacted, ``from None`` so the traceback chain
+            # leaks nothing.
+            failure = classify_connect_failure(err)
+            raise RuntimeError(
+                f"CDP supervisor failed to start ({failure.category}: {failure.detail}) at "
+                f"{_endpoint_label(self.cdp_url)}: {failure.hint}") from None
 
     def stop(self, timeout: float = 5.0) -> None:
         """Cancel the supervisor task and join the thread."""
         self._stop_requested = True
         loop = self._loop
         if loop is not None and loop.is_running():
+            # A supervisor in backoff has no socket to close. Interrupt its
+            # pending sleep or dial so it cannot outlive a replacement.
+            if self._ws is None and self._run_task is not None:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self._run_task.cancel)
             # Close the WebSocket from inside the loop so ``async for raw in self._ws``
             # returns cleanly, ``_run`` hits its ``finally``, THEN the thread exits.
-            with contextlib.suppress(Exception):  # loop already shutting down / close timed out
-                _schedule(self._close_ws(), loop, timeout=2.0)
+            elif self._ws is not None:
+                with contextlib.suppress(Exception):  # loop already shutting down / close timed out
+                    _schedule(self._close_ws(), loop, timeout=2.0)
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         self._set_active(False)
@@ -430,10 +531,14 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         self._loop = loop
         try:
             asyncio.set_event_loop(loop)
-            loop.run_until_complete(self._run())
+            self._run_task = loop.create_task(self._run())
+            loop.run_until_complete(self._run_task)
+        except asyncio.CancelledError:
+            if not self._stop_requested:
+                raise
         except BaseException as e:
             if not self._fail_start(e):
-                logger.warning("CDP supervisor %s crashed: %s", self.task_id, e)
+                logger.warning("CDP supervisor %s crashed: %s", self.task_id, type(e).__name__)
         finally:
             # Cancel + flush remaining tasks before closing the loop to avoid
             # "Task was destroyed but it is pending" warnings.
@@ -445,6 +550,8 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
             with contextlib.suppress(Exception):
                 loop.close()
+            self._run_task = None
+            self._finished = True
             self._set_active(False)
 
     def _fail_start(self, e: BaseException) -> bool:
@@ -462,94 +569,163 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
             with contextlib.suppress(Exception):
                 await ws.close()
 
-    def _reconnect_budget_spent(self, failures: int, e: BaseException) -> bool:
-        """True once ``failures`` consecutive post-attach reconnects failed: log ONE final line
-        and drop this supervisor from the registry so a dead endpoint (its Chrome exited with
-        the task) leaves neither a retrying thread nor a stale registry entry behind. A later
-        browser call for the task starts a fresh supervisor via ``get_or_start``."""
-        if failures < MAX_POST_ATTACH_RECONNECT_FAILURES:
+    def _reconnect_budget_spent(self, *, attempts: int, failures: int, failure: ConnectFailure,
+                                elapsed: float) -> bool:
+        """True when the bounded recovery episode is over: log ONE final, actionable line and
+        drop this supervisor from the registry so a dead endpoint leaves neither a retrying
+        thread nor a stale registry entry behind. A later browser call starts a fresh supervisor
+        via ``get_or_start``. ``attempts`` counts every dial of the episode; ``failures`` only
+        consecutive failed dials (a definitive rejection keeps the short budget, a transient
+        upstream answer gets the longer one)."""
+        budget = MAX_TRANSIENT_RECONNECT_FAILURES if failure.transient else MAX_POST_ATTACH_RECONNECT_FAILURES
+        if failures < budget and elapsed < MAX_RECONNECT_WINDOW_S:
             return False
-        logger.warning("CDP supervisor %s: stopped after %s failed reconnect attempts: %s",
-                       self.task_id, failures, _redact_cdp_error_text(e))
-        if SUPERVISOR_REGISTRY.get(self.task_id) is self:
-            SUPERVISOR_REGISTRY._pop(self.task_id)
+        stopped_by = "attempt budget" if failures >= budget else "recovery window"
+        logger.warning(
+            "CDP supervisor %s: stopped after %s reconnect attempt(s) over %.1fs at %s (%s; last: %s: %s): %s "
+            "A later browser call starts a fresh supervisor.",
+            self.task_id, attempts, elapsed, _endpoint_label(self.cdp_url), stopped_by,
+            failure.category, failure.detail, failure.hint)
+        SUPERVISOR_REGISTRY._pop(self.task_id, expected=self)
         return True
+
+    async def _finish_connection(self, reader_task: asyncio.Task) -> None:
+        """Fail pending calls on the old socket before attempting another connection."""
+        self._set_active(False)
+        if not reader_task.done():
+            reader_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader_task
+        for handle in self._dialog_watchdogs.values():
+            handle.cancel()
+        self._dialog_watchdogs.clear()
+        await self._close_ws()
+        # Replies to calls still in flight died with the socket: fail them now
+        # instead of letting each caller sit out its full timeout.
+        for fut in self._pending_calls.values():
+            if not fut.done():
+                fut.set_exception(ConnectionError("CDP connection closed before reply"))
+        self._pending_calls.clear()
+
+    def _log_attempt(self, phase: str, failures: int, failure: ConnectFailure, elapsed: float) -> None:
+        budget = MAX_TRANSIENT_RECONNECT_FAILURES if failure.transient else MAX_POST_ATTACH_RECONNECT_FAILURES
+        logger.warning("CDP supervisor %s: %s (attempt %s/%s, %s, %.1fs into recovery): %s",
+                       self.task_id, phase, failures, budget, failure.category, elapsed, failure.detail)
 
     async def _run(self) -> None:
         """Top-level reconnecting supervisor coroutine. Browserbase tears down the CDP
         socket whenever a short-lived client (a per-call browser_cdp or harness CDP connection)
         disconnects, so on drop we reset per-session ids, re-attach, and keep going.
-        A failure before the first successful attach is fatal for ``start()``."""
-        reconnect_failures, last_success_at, backoff = 0, 0.0, 0.5
-        import websockets  # deferred: only supervisors that connect pay the import
-        from agent.proxy_bypass import loopback_connect_kwargs
+        A failure before the first successful attach is fatal for ``start()``.
+
+        Recovery is bounded two ways: consecutive failed dials (short for definitive
+        rejections, longer for transient upstream 502/503/504) and a wall-clock window over the
+        whole episode, which a flapping endpoint cannot reset. Re-attach only ever uses an
+        existing page target, so a reconnect never opens a tab or replays a tool action."""
+        reconnect_failures = 0
+        episode_started_at: Optional[float] = None
+        episode_attempts = 0
+        attached_at = 0.0
+        connected = False
+        backoff = _RECONNECT_BACKOFF_START_S
+        import websockets  # health: allow PLC0415 -- optional dependency costs 22 ms on gateway startup
         connect_kwargs = {"max_size": 50 * 1024 * 1024, **loopback_connect_kwargs(self.cdp_url)}
         while not self._stop_requested:
+            dial_timeout = 10.0
+            if episode_started_at is not None:
+                elapsed = time.monotonic() - episode_started_at
+                if elapsed >= MAX_RECONNECT_WINDOW_S:
+                    self._reconnect_budget_spent(
+                        attempts=episode_attempts, failures=reconnect_failures, elapsed=elapsed,
+                        failure=ConnectFailure("connection_dropped", "recovery deadline reached",
+                                               "check the browser service", True))
+                    return
+                dial_timeout = min(dial_timeout, MAX_RECONNECT_WINDOW_S - elapsed)
+                episode_attempts += 1
             try:
-                self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs), timeout=10.0)
-            except Exception as e:
+                self._ws = await asyncio.wait_for(websockets.connect(self.cdp_url, **connect_kwargs),
+                                                  timeout=dial_timeout)
+            except Exception as e:  # health: allow BLE001 -- sanitize all transport failures because tracebacks can expose CDP tokens
                 if self._fail_start(e):
                     return
                 reconnect_failures += 1
-                if self._reconnect_budget_spent(reconnect_failures, e):
+                now = time.monotonic()
+                if episode_started_at is None:
+                    episode_started_at = now
+                failure = classify_connect_failure(e)
+                if self._reconnect_budget_spent(attempts=episode_attempts, failures=reconnect_failures,
+                                                failure=failure, elapsed=now - episode_started_at):
                     return
-                logger.warning("CDP supervisor %s: connect failed (attempt %s/%s): %s",
-                               self.task_id, reconnect_failures, MAX_POST_ATTACH_RECONNECT_FAILURES,
-                               _redact_cdp_error_text(e))
-                await asyncio.sleep(min(backoff, 10.0))
-                backoff = min(backoff * 2, 10.0)
+                self._log_attempt("connect failed", reconnect_failures, failure, now - episode_started_at)
+                await asyncio.sleep(min(backoff, max(0.0, episode_started_at + MAX_RECONNECT_WINDOW_S - time.monotonic())))
+                backoff = min(backoff * 2, _RECONNECT_BACKOFF_CAP_S)
                 continue
 
             reader_task = asyncio.create_task(self._read_loop(), name="cdp-reader")
+            connected = False
             try:
                 # Reset the per-connection page session id; ``_pending_dialogs`` / ``_frames``
                 # are deliberately kept — they reconcile as fresh events arrive (worst case a
                 # stale dialog entry is rejected with "no dialog is showing", logged only).
                 self._page_session_id = None
-                await self._attach_initial_page()
+                if episode_started_at is None:
+                    await self._attach_initial_page()
+                else:
+                    remaining = episode_started_at + MAX_RECONNECT_WINDOW_S - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("recovery deadline reached")
+                    await asyncio.wait_for(self._attach_initial_page(create_if_missing=False), timeout=remaining)
                 self._set_active(True)
-                last_success_at = time.time()
+                attached_at = time.monotonic()
+                connected = True
+                if episode_started_at is not None and reconnect_failures:
+                    logger.info("CDP supervisor %s: recovered after %s failed attempt(s) over %.1fs",
+                                self.task_id, reconnect_failures, attached_at - episode_started_at)
                 reconnect_failures = 0
-                backoff = 0.5  # reset after a successful attach
                 self._ready_event.set()
                 await reader_task
-            except BaseException as e:
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # health: allow BLE001 -- sanitize all transport failures because tracebacks can expose CDP tokens
                 if self._fail_start(e):
                     raise
                 reconnect_failures += 1
-                if self._reconnect_budget_spent(reconnect_failures, e):
+                now = time.monotonic()
+                if episode_started_at is None or (connected and now - attached_at >= _RECONNECT_STABLE_S):
+                    episode_started_at = now
+                    episode_attempts = 0
+                failure = classify_connect_failure(e)
+                if self._reconnect_budget_spent(attempts=episode_attempts, failures=reconnect_failures,
+                                                failure=failure, elapsed=now - episode_started_at):
                     return
-                logger.warning("CDP supervisor %s: session dropped after %.1fs (attempt %s/%s): %s",
-                               self.task_id, time.time() - last_success_at, reconnect_failures,
-                               MAX_POST_ATTACH_RECONNECT_FAILURES, _redact_cdp_error_text(e))
+                phase = "session dropped" if connected else "re-attach failed"
+                self._log_attempt(phase, reconnect_failures, failure, now - episode_started_at)
             finally:
-                self._set_active(False)
-                if not reader_task.done():
-                    reader_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await reader_task
-                for handle in self._dialog_watchdogs.values():
-                    handle.cancel()
-                self._dialog_watchdogs.clear()
-                await self._close_ws()
-                # Replies to calls still in flight died with the socket: fail them now
-                # instead of letting each caller sit out its full timeout.
-                for fut in self._pending_calls.values():
-                    if not fut.done():
-                        fut.set_exception(ConnectionError("CDP connection closed before reply"))
-                self._pending_calls.clear()
+                await self._finish_connection(reader_task)
 
             if self._stop_requested:
                 return
+            # A connection that stayed up past the stability threshold starts a fresh recovery
+            # episode when it drops; a flapping one keeps the original window and its grown backoff.
+            if connected and time.monotonic() - attached_at >= _RECONNECT_STABLE_S:
+                episode_started_at, episode_attempts = None, 0
+                backoff = _RECONNECT_BACKOFF_START_S
+            now = time.monotonic()
+            if episode_started_at is None:
+                episode_started_at = now
             logger.debug("CDP supervisor %s: reconnecting in %.1fs...", self.task_id, backoff)
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 10.0)
+            await asyncio.sleep(min(backoff, max(0.0, episode_started_at + MAX_RECONNECT_WINDOW_S - time.monotonic())))
+            backoff = min(backoff * 2, _RECONNECT_BACKOFF_CAP_S)
 
-    async def _attach_initial_page(self) -> None:
-        """Find (or create) a page target, attach flattened, enable domains, install dialog bridge."""
+    async def _attach_initial_page(self, *, create_if_missing: bool = True) -> None:
+        """Find (or on the first attach create) a page target, attach flattened, enable domains,
+        install the dialog bridge. Recovery never creates a target: it re-attaches to an existing
+        page so a reconnect cannot open a tab or duplicate an effect."""
         targets = (await self._cdp("Target.getTargets")).get("result", {}).get("targetInfos", [])
         page_target = next((t for t in targets if t.get("type") == "page"), None)
         if page_target is None:
+            if not create_if_missing:
+                raise _NoPageTarget("browser has no page target to re-attach to")
             page_target = (await self._cdp("Target.createTarget", {"url": "about:blank"}))["result"]
         attach = await self._cdp("Target.attachToTarget", {"targetId": page_target["targetId"], "flatten": True})
         self._page_session_id = sid = attach["result"]["sessionId"]
@@ -597,7 +773,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
                     if result is not None:
                         await result
         except Exception as e:
-            logger.debug("CDP read loop exited: %s", e)
+            logger.debug("CDP read loop exited: %s", type(e).__name__)
 
     # CDP event → handler(self, params, session_id). Async handlers return an
     # awaitable that ``_read_loop`` awaits; sync handlers return None.
@@ -618,8 +794,10 @@ class _SupervisorRegistry:
         with self._lock:
             return self._by_task.get(task_id)
 
-    def _pop(self, task_id: str) -> Optional[CDPSupervisor]:
+    def _pop(self, task_id: str, *, expected: Optional[CDPSupervisor] = None) -> Optional[CDPSupervisor]:
         with self._lock:
+            if expected is not None and self._by_task.get(task_id) is not expected:
+                return None
             self._home_by_task.pop(task_id, None)
             return self._by_task.pop(task_id, None)
 
@@ -640,7 +818,8 @@ class _SupervisorRegistry:
             existing = self._by_task.get(task_id)
             if existing is not None:
                 thread, loop = existing._thread, existing._loop
-                healthy = thread is not None and thread.is_alive() and loop is not None and loop.is_running()
+                healthy = (thread is not None and thread.is_alive() and loop is not None and loop.is_running()
+                           and not existing._stop_requested and not existing._finished)
                 if existing.cdp_url == cdp_url and healthy:
                     return existing
                 self._by_task.pop(task_id, None)

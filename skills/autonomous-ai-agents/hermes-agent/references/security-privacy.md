@@ -45,6 +45,12 @@ Per-invocation bypass without changing config:
 
 Note: YOLO / `approvals.mode: off` does NOT turn off secret redaction. They are independent.
 
+### Telegram approval cards
+
+In a private topic, each button belongs to a particular chat, topic, message and approval request. Hermes checks the offered choice and the sender's authority. A real pending approval can also accept a typed decision in its session. Never treat consent in a different chat as a button tap.
+
+When a request expires, the operation stays blocked even if Telegram still displays the buttons. Never replay an expired request or change the approval mode to troubleshoot delivery. For an authorized display check, use the isolated `/approvals test-card` procedure in `references/troubleshooting.md`. Neither button runs an operation or writes a grant. Typed replies cannot resolve the test.
+
 ### "Reset permissions" / "make Hermes ask again"
 
 The user usually means: wipe the accumulated "Always allow" state — NOT yolo

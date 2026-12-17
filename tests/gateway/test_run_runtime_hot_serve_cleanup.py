@@ -270,7 +270,7 @@ async def test_shutdown_slow_receipt_scan_cannot_block_ticket_revocation(monkeyp
 
     released = threading.Event()
     revoked = []
-    def slow_ids():
+    def slow_ids(*, open_source):
         released.wait(1)
         return []
     bindings = SimpleNamespace(local_session_ids=slow_ids)
@@ -282,7 +282,8 @@ async def test_shutdown_slow_receipt_scan_cannot_block_ticket_revocation(monkeyp
     loop = asyncio.get_running_loop()
     start = loop.time()
     try:
-        await run_runtime.settle_gateway_runtime(runner, budget=0.15)
+        # Past the tail reserve the sweep gets a slice, and the slow scan may spend only that slice.
+        await run_runtime.settle_gateway_runtime(runner, budget=run_runtime.STOP_TAIL_RESERVE_SECONDS + 0.15)
         assert loop.time() - start < 0.6
         assert revoked == [True]
     finally:

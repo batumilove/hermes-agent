@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ Sessie"
       action_always: "✅ Altyd"
       action_deny: "❌ Weier"
+      topic_failed: "Goedkeuring is nie beskikbaar nie. Gaan die oorspronklike onderwerp en die antwoordinstellings daarvan na. Hierdie kaart kan niks magtig nie."
       toast_invalid_data: "Ongeldige goedkeuringsdata."
       toast_already_resolved: "Hierdie goedkeuring is reeds afgehandel."
       resolved_once: "✅ Eenmalig goedgekeur"

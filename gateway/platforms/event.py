@@ -159,6 +159,9 @@ class MessageEvent:
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
 
+    # Process-local only; a user copying a continuation prompt cannot request retries.
+    _goal_origin: Optional[tuple[str, float, int, int]] = field(default=None, init=False, repr=False, compare=False)
+    _goal_barrier_retries: int = field(default=0, init=False, repr=False, compare=False)
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The

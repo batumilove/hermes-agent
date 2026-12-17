@@ -1535,6 +1535,7 @@ patches:
   - tests/providers/test_provider_plugin_update.py
   - tests/providers/test_registry_home_scope.py
   - tests/persistence_sqlite/core/conftest.py
+  - tests/hermes_cli/test_webapp_access.py
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_update_launchd_fleet_restart.py tests/hermes_cli/test_update_posix_pause.py
     tests/hermes_cli/test_update_fleet_restart_pending.py
@@ -2203,6 +2204,15 @@ patches:
   - persistence/sqlite/conversation/messages.py
   - persistence/conversation/messages.py
   - tests/contracts/housekeeping/test_session_export_helpers.py
+  - agent/outcome_reporting.py
+  - docs/side-effect-evidence-regulator.md
+  - gateway/platforms/_shared.py
+  - gateway/run_turn_runner_approval_settle.py
+  - plugins/platforms/telegram/adapter.py
+  - tests/agent/test_side_effect_evidence_attribution.py
+  - tests/gateway/test_telegram_protected_approval_and_rendering.py
+  - tools/builtin/files/guards.py
+  - tools/code_execution_rpc.py
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
@@ -2404,6 +2414,7 @@ patches:
   - tests/gateway/relay/test_relay_restored_delivery.py
   - tests/gateway/test_clean_shutdown_marker.py
   - tests/gateway/test_platform_allow_silence.py
+  - tests/gateway/test_crash_left_reply_dedupe.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py
     tests/persistence_sqlite/authority/test_coordination_obligations.py tests/persistence_sqlite/authority/test_delivery_claim_recovery.py
@@ -2886,6 +2897,9 @@ patches:
   - tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - tests/gateway/test_session_hygiene_turnhold_adoption.py
   - tests/gateway/test_status_command.py
+  - plugins/platforms/telegram/telegram_send_path_recovery.py
+  - tests/gateway/test_telegram_recovery_topic_notice.py
+  - tests/gateway/test_telegram_send_path_recovery_sweep.py
   tests:
   - scripts/run_tests.sh tests/contracts/authority/test_delivery_claim_generation_contract.py tests/contracts/authority/test_post_response_contract.py tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - scripts/run_tests.sh tests/gateway/test_post_response_runtime_scope.py
@@ -3662,6 +3676,11 @@ patches:
     shapes, not the viewer frame sequence.
   paths:
   - tests/gateway/test_queued_followup_seals_stream.py
+  - cron/delivery_outcome.py
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_queued_followup_seals_stream.py
   retirement: Remove when upstream ships an equivalent LOCAL-viewer frame-sequence test for the queued
@@ -3734,6 +3753,376 @@ patches:
   - scripts/run_tests.sh tests/gateway/quarantine_inbox/test_quarantine_inbox.py tests/hermes_cli/quarantine/test_quarantine_cli.py
   retirement: Remove when upstream ships an equivalent quarantined store for refused senders with
     the same no-model-turn guarantee, PII redaction and bounded media retention.
+- id: systemd-post-teardown-budget
+  kind: core
+  rationale: A long drain can leave less time than the normal executor grace and
+    cleanup timeout. Keep both waits inside the original systemd stop budget.
+  paths:
+  - gateway/run_bootstrap.py
+  - gateway/run_exit_backstop.py
+  - tests/gateway/test_gateway_process_exit.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_gateway_process_exit.py tests/gateway/test_signal_shutdown_exit_code.py
+  retirement: Remove once upstream bounds the post-teardown wait and cleanup by
+    the remaining service stop time across repeated termination signals.
+- id: telegram-rich-fence-scan
+  kind: core
+  rationale: Keep Telegram rich reply formatting responsive for long lines of
+    unmatched backticks while preserving pipe tables and fenced code verbatim.
+  paths:
+  - plugins/platforms/telegram/rich_markdown.py
+  - tests/gateway/test_telegram_rich_newlines.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
+  retirement: Remove when upstream scans unmatched fence openers without repeated
+    suffix searches and retains the existing rich newline behavior.
+- id: browser-reattach-window
+  kind: core
+  rationale: Bound supervisor recovery during proxy outages and avoid creating new page targets on reattach.
+  paths:
+  - browser/supervisor.py
+  - tests/browser/test_browser_supervisor_healthcheck.py
+  - tests/browser/test_browser_supervisor_reconnect.py
+  - tests/browser/test_browser_supervisor_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/browser/test_browser_supervisor_healthcheck.py tests/browser/test_browser_supervisor_reconnect.py tests/browser/test_browser_supervisor_recovery.py
+  retirement: Remove when upstream handles transient handshake failures within a bounded reattachment window.
+- id: ci-cache-log-key-classification
+  kind: operations
+  rationale: Distinguish exact cache hits from fallback hits using the restore-key marker
+    before the colon. A primary key can contain the same text without being a fallback.
+    Show small cache sizes and signed changes in KiB so nonzero values stay visible.
+  paths:
+  - scripts/ci/cache_report.py
+  - tests/ci/test_cache_report.py
+  tests:
+  - scripts/run_tests.sh tests/ci/test_cache_report.py
+  - python3 scripts/check_fork_delta.py
+  retirement: Remove when upstream distinguishes the log marker from key text and covers
+    exact and fallback hits with and without a declared input key. Require equivalent
+    coverage for small sizes and signed changes at the byte, KiB and MiB boundaries.
+- id: completion-retry-test-clock
+  kind: compatibility
+  rationale: Advance simulated retry time only after the retained delivery task settles.
+    Exercise a watcher tick that ends before delivery finishes, independently of orphan sweeps.
+  paths:
+  - tests/gateway/test_completion_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_completion_delivery.py
+  retirement: Remove when upstream synchronizes the retry tests with batch completion.
+- id: deploy-full-update-backup-cap
+  kind: core
+  rationale: Estimate the size of a full update backup before archiving so oversized backups
+    do not hold the update fence for an unbounded period.
+  paths:
+  - hermes_cli/update_cmd_maint.py
+  - tests/hermes_cli/test_update_full_backup_cap.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_update_full_backup_cap.py
+  retirement: Remove when upstream enforces a configurable full-backup size cap before archiving.
+- id: deploy-skill-write-admission-fence
+  kind: core
+  rationale: Bind skill writes to the persisted admission epoch and check repair ownership
+    inside the transaction that mutates the skill store.
+  paths:
+  - docs/skill-write-admission-fence.md
+  - tests/tools/test_skill_write_fence.py
+  - tools/skill_manager_batch.py
+  - tools/skill_manager_tool.py
+  - tools/skill_write_fence.py
+  tests:
+  - scripts/run_tests.sh tests/tools/test_skill_write_fence.py
+  retirement: Remove when upstream enforces equivalent ownership and epoch checks on skill writes.
+- id: gateway-independent-bounded-stderr
+  kind: core
+  rationale: Keep gateway stderr writes and formatting off the event loop using an
+    independent bounded console queue, without blocking file logging or lifecycle
+    operations behind stalled stderr. Preserve bounded console close and natural
+    process exit; file I/O shutdown bounds are deliberately outside this patch.
+    Offline tests require the existing repository venv and candidate source cwd;
+    no live gateway, credentials, dependency installation or restart is required.
+  paths:
+  - gateway/run_bootstrap.py
+  - hermes_logging.py
+  - tests/test_gateway_logging_nonblocking.py
+  - tests/test_hermes_logging.py
+  tests:
+  - scripts/run_tests.sh tests/test_gateway_logging_nonblocking.py tests/test_hermes_logging.py tests/test_log_isolation.py tests/gateway/test_multiplex_log_routing.py tests/hermes_cli/test_profile_delete_log_handlers.py tests/hermes_cli/test_web_logs_async.py
+  retirement: Remove when upstream provides equivalent independent bounded stderr
+    production and close, stalled-stream file/lifecycle isolation and natural-exit
+    regression coverage without changing file logging ownership.
+- id: lsp-hermes-data-roots
+  kind: core
+  rationale: A Git-backed Hermes home can become the fallback language server workspace
+    for scratch files. Skip the shared and active profile data directories by exact
+    resolved path while keeping diagnostics available to projects nested inside them.
+  paths:
+  - agent/lsp/eventlog.py
+  - agent/lsp/manager.py
+  - tests/agent/lsp/test_root_policy.py
+  tests:
+  - scripts/run_tests.sh tests/agent/lsp/test_root_policy.py
+  retirement: Remove when upstream guards both preflight and server startup against
+    using the shared or profile home as the workspace without excluding nested projects.
+- id: proxy-quota-eager-fallback
+  kind: core
+  rationale: Try the configured fallback before a long transport retry when a
+    proxy explicitly reports exhausted upstream quota in a structured 503.
+  paths:
+  - agent/turn_recovery.py
+  - agent/turn_recovery_proxy.py
+  - tests/agent/test_run_agent_conversation_recovery.py
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  tests:
+  - scripts/run_tests.sh tests/agent/test_run_agent_conversation_recovery.py tests/agent/test_error_classifier.py
+  retirement: Remove when upstream handles proxy-wrapped quota exhaustion before
+    transport backoff while preserving ordinary 503 retries and partial replies.
+- id: settled-admission-scan
+  kind: core
+  rationale: Index pending and steering admissions so the hourly writer avoids scanning settled history.
+  paths:
+  - persistence/sqlite/_schema_ddl.py
+  - persistence/sqlite/housekeeping/_settled_results.py
+  - tests/persistence_sqlite/housekeeping/test_settled_result_compaction.py
+  tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/housekeeping/test_settled_result_compaction.py
+  retirement: Remove when upstream bounds compaction scan work independently of settled admission history.
+- id: vm-managed-kanban-workers
+  kind: core
+  rationale: Preserve the VM worker handoff and allow parent-owned local delivery
+    to finish idle scheduled tasks only when their recorded identity still matches.
+  paths:
+  - hermes_cli/kanban_db.py
+  - hermes_cli/kanban_completion_guards.py
+  - hermes_cli/kanban_worker_backend.py
+  - hermes_cli/kanban_worker_client.py
+  - tests/hermes_cli/test_kanban_managed_workers.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_kanban_managed_workers.py tests/hermes_cli/test_kanban_worker_self_register.py
+  retirement: Remove when native dispatch supports the VM handoff and guarded scheduled completion.
+- id: worker-swap-inheritance
+  kind: core
+  rationale: Retain a finite launcher swap ceiling when moving background work into sibling scopes.
+  paths:
+  - gateway/systemd_scope.py
+  - tests/gateway/test_worker_scope_memory.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_worker_scope_memory.py
+  retirement: Remove when upstream bounds swap for transient worker scopes and preserves RAM isolation on older systems.
+- id: telegram-private-topic-approvals
+  kind: operations
+  rationale: Verify that Telegram approval cards reach the intended private topic,
+    retire expired cards, and allow an authorized owner to test placement with an inert card.
+  paths:
+  - apps/docs/content/en/reference/slash-commands.md
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/user-guide/security.md
+  - skills/autonomous-ai-agents/hermes-agent/references/security-privacy.md
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
+  - gateway/run_turn_runner.py
+  - gateway/run_turn_runner_approval_settle.py
+  - gateway/slash_commands.py
+  - gateway/telegram_approval_diagnostic.py
+  - locales/af.yaml
+  - locales/ar.yaml
+  - locales/de.yaml
+  - locales/en.yaml
+  - locales/es.yaml
+  - locales/fr.yaml
+  - locales/ga.yaml
+  - locales/hu.yaml
+  - locales/it.yaml
+  - locales/ja.yaml
+  - locales/ko.yaml
+  - locales/pt.yaml
+  - locales/ru.yaml
+  - locales/tr.yaml
+  - locales/uk.yaml
+  - locales/zh.yaml
+  - locales/zh-hant.yaml
+  - plugins/platforms/telegram/adapter.py
+  - plugins/platforms/telegram/adapter_thread_retry.py
+  - plugins/platforms/telegram/approval_delivery.py
+  - plugins/platforms/telegram/telegram_resolved_prompt.py
+  - tests/gateway/test_approval_delivery_observability.py
+  - tests/gateway/test_telegram_approval_diagnostic.py
+  - tests/gateway/test_telegram_approval_placement.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_i18n.py
+  - scripts/run_tests.sh tests/gateway/test_approval_delivery_observability.py tests/gateway/test_telegram_approval_diagnostic.py tests/gateway/test_telegram_approval_placement.py
+  retirement: Remove when upstream verifies private-topic delivery, retires expired approval cards
+    and provides an equivalent owner-only placement diagnostic.
+- id: antigravity-cli-and-gemini-provider-guidance
+  kind: skill
+  rationale: Document how to verify an Antigravity CLI turn and choose the correct
+    Google sign-in for delegated work or for Gemini as the Hermes provider.
+  paths:
+  - apps/docs/content/en/guides/google-gemini.md
+  - apps/docs/content/en/user-guide/skills/optional/autonomous-ai-agents/autonomous-ai-agents-antigravity-cli.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/SKILL.md
+  - optional-skills/autonomous-ai-agents/antigravity-cli/references/cli-docs.md
+  - skills/autonomous-ai-agents/hermes-agent/references/providers-and-models.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_generate_skill_docs.py tests/skills/test_authoring_standards.py
+  - just docs-check
+  retirement: Remove when upstream documents CLI JSON response verification,
+    target-host sign-in and the separate Google provider setup for forks.
+- id: gateway-reply-diagnostics-docs
+  kind: operations
+  rationale: Explain how to distinguish a delayed model response from a connector
+    failure and how the fork protects Hermes data roots during diagnostics.
+  paths:
+  - apps/docs/content/en/user-guide/features/lsp.md
+  - apps/docs/content/en/user-guide/features/fallback-providers.md
+  - apps/docs/content/en/user-guide/messaging/telegram.md
+  - apps/docs/content/en/developer-guide/gateway-monitoring.md
+  tests:
+  - scripts/run_tests.sh tests/docs_site/test_content_syntax.py tests/docs_site/test_check_doc_links.py
+  - python3 apps/docs/scripts/check_doc_links.py
+  retirement: Remove when upstream documents equivalent root selection and the
+    distinction between gateway health, provider delays and confirmed delivery.
+- id: goal-finalization-retry
+  kind: operations
+  rationale: Preserve synthetic goal continuations through transient delivery barriers without merging human messages into them.
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/platforms/base.py
+  - gateway/platforms/event.py
+  - tests/gateway/test_goal_continuation_drain.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
+- id: goal-unattended-finalization-and-durable-continuation
+  kind: core
+  rationale: Reuse one persistence handle per DB in PostResponseWorker and avoid writer
+    locks on idle claims (P0); add conservative twice-sampled stalled-goal audit and
+    guarded bounded recovery (P1); persist durable deterministic goal continuations
+    through authoritative admission with backoff, restart recovery, and unknown-outcome
+    fail-closed pauses (P2); tighten judge acceptance criteria and transport-error
+    accounting (P3).
+  paths:
+  - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/user-guide/features/goals.md
+  - gateway/post_response.py
+  - gateway/run_goal_continuation.py
+  - gateway/run_goals.py
+  - gateway/run_idle_gates.py
+  - hermes_cli/goals/__init__.py
+  - hermes_cli/goals/continuation.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/goals/stall_recovery.py
+  - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - tests/gateway/test_goal_durable_continuation.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  - tests/hermes_cli/test_goal_stall_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  retirement: Remove when upstream provides equivalent post-response store reuse,
+    conservative stalled-goal audit/recovery, durable authoritative goal continuation,
+    and judge rigor guarantees.
+- id: cron-unconfirmed-send
+  kind: core
+  rationale: Preserve ambiguous adapter results through routing to avoid replaying a possibly delivered report.
+  paths:
+  - cron/scheduler_delivery.py
+  - gateway/delivery.py
+  - tests/cron/test_cron_reconnect_only_rejection.py
+  - tests/gateway/test_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_cron_reconnect_only_rejection.py tests/gateway/test_delivery.py
+  retirement: Remove when upstream persists uncertain send outcomes without replaying text or creating new topics.
+- id: deploy-cron-drain-retry-and-delivery-alert
+  kind: core
+  rationale: Retry recurring fires that were refused before submission during a drain, and
+    notify the owner when a completed cron result cannot reach its delivery target.
+  paths:
+  - cron/delivery_outcome.py
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py tests/cron/test_cron_failure_deliver.py
+  retirement: Remove when upstream retries drain-refused fires and reports undelivered results
+    with equivalent deduplication and regression coverage.
+- id: deploy-cron-profile-rescan
+  kind: compatibility
+  rationale: Backport PR 606 scheduler selection and cancellation for hosts gaining
+    a second profile. Keep independent stop signals for the ticker and housekeeping.
+  paths:
+  - apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md
+  - cron/scheduler_provider.py
+  - gateway/run_bootstrap.py
+  - gateway/run_profile_reconcile.py
+  - tests/cron/test_external_scheduler_multi_profile.py
+  - tests/gateway/test_single_profile_host_serves_new_profile.py
+  - tests/gateway/test_bootstrap_identity_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_external_scheduler_multi_profile.py tests/gateway/test_single_profile_host_serves_new_profile.py tests/gateway/test_bootstrap_identity_cleanup.py
+  retirement: Remove after deploy absorbs the upstream scheduler changes through 6a64afc01e and retains cancellation cleanup coverage.
+- id: bounded-profile-shutdown
+  kind: core
+  rationale: Stop profile polling before the final writer join and restrict the idle ACP sweep
+    to receipts targeting open ACP sessions so shutdown cost stays bounded across profiles.
+  paths:
+  - gateway/post_response.py
+  - gateway/run_shutdown_budget.py
+  - gateway/session_acp_lifecycle.py
+  - persistence/authority/bindings.py
+  - persistence/sqlite/authority/_local.py
+  - persistence/sqlite/authority/bindings.py
+  - tests/contracts/_reference/authority/bindings.py
+  - tests/contracts/authority/test_bindings_contract.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/gateway/test_shutdown_aggregate_budget_contract.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_shutdown_aggregate_budget_contract.py tests/gateway/test_shutdown_settle_leash.py
+  - scripts/run_tests.sh tests/contracts/authority/test_bindings_contract.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream limits shutdown scans to open ACP targets and stops worker polling before the join.
+- id: gateway-stop-budget-attribution
+  kind: core
+  rationale: Carry a finite systemd stop estimate through a slow timing lookup and account for SIGTERM scheduling delay.
+  paths:
+  - gateway/run_bootstrap.py
+  - gateway/run_fork_contracts.py
+  - gateway/run_shutdown_budget.py
+  - gateway/run_startup.py
+  - tests/gateway/test_gateway_systemd_stop_budget.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_gateway_systemd_stop_budget.py
+  retirement: Remove when upstream accounts for signal scheduling and bounds teardown when the live probe fails.
+- id: gateway-webhook-drain-acp-settlement
+  kind: core
+  rationale: Flush buffered webhooks before handler withdrawal and refuse new deliveries during
+    shutdown. Keep idle ACP bookkeeping off the event loop within a shared shutdown deadline.
+  paths:
+  - gateway/platforms/webhook.py
+  - gateway/run_runtime.py
+  - gateway/session_acp_lifecycle.py
+  - tests/gateway/test_webhook_coalescing.py
+  - tests/gateway/test_shutdown_settle_leash.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_webhook_coalescing.py tests/gateway/test_shutdown_settle_leash.py tests/acp_adapter/test_gateway_acp_session_end.py
+  retirement: Remove when upstream drains webhook buffers before admission closes and bounds idle ACP cleanup across profiles.
+- id: startup-resume-and-systemd-teardown
+  kind: operations
+  rationale: Record a short session digest when a startup resume task is dispatched and give
+    systemd time to finish SIGTERM teardown before a forced update escalates.
+  paths:
+  - gateway/run_startup.py
+  - hermes_cli/update_cmd_force_stop.py
+  - tests/gateway/test_turn_origin.py
+  - tests/hermes_cli/test_update_force_stop.py
+  - apps/docs/content/en/getting-started/updating.md
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_turn_origin.py tests/hermes_cli/test_update_force_stop.py
+  retirement: Remove once upstream provides equivalent resume attribution and supervisor deadlines.
 - id: continuity-checkpoints
   kind: core
   rationale: Continuity checkpoints over the admission ledger so a turn lost to a crash, restart or provider
@@ -3791,6 +4180,60 @@ patches:
   retirement: Remove when upstream ships an equivalent claim-bound, status-preserving continuity authority for lost
     turns (verified reads reused, completed children recovered, effects reconciled by authoritative readback) with
     the same barrier, FIFO and approval guarantees on both backends.
+- id: goal-waits-on-you-reply-check-resume
+  kind: core
+  rationale: On messaging platforms a waits-on-you goal's reply check counted a judge that
+    failed open (timeout, API error, bad JSON) as a miss until the three-check hold; the
+    /goal resume turn carried no goal identity, so the post-response barrier answered
+    "please resend shortly" and dropped it (goal active and idle); a manual /goal pause sent
+    during a slow judge or quality gate could be undone by the verdict. Ports upstream
+    /goal continue [N] with the round compare-and-set (PR 169665) and the 250-turn default
+    (PR 169669).
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/slash_commands_goals.py
+  - hermes_cli/cli_loops_mixin.py
+  - hermes_cli/config_defaults.py
+  - hermes_cli/goal_command.py
+  - hermes_cli/goals/judge_prompts.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/kanban_parser.py
+  - locales/af.yaml
+  - locales/ar.yaml
+  - locales/de.yaml
+  - locales/en.yaml
+  - locales/es.yaml
+  - locales/fr.yaml
+  - locales/ga.yaml
+  - locales/hu.yaml
+  - locales/it.yaml
+  - locales/ja.yaml
+  - locales/ko.yaml
+  - locales/pt.yaml
+  - locales/ru.yaml
+  - locales/tr.yaml
+  - locales/uk.yaml
+  - locales/zh-hant.yaml
+  - locales/zh.yaml
+  - session_rules/automation.py
+  - tests/gateway/test_goal_approval_boundary.py
+  - tests/gateway/test_goal_reply_check.py
+  - tests/gateway/test_goal_resume_admission.py
+  - tests/gateway/test_goal_resume_restart.py
+  - tests/gateway/test_session_authoring_commands.py
+  - tests/gateway/test_session_viewer_automation.py
+  - tests/hermes_cli/test_gateway_automation.py
+  - tests/hermes_cli/test_goal_dispatch.py
+  - tests/hermes_cli/test_goals.py
+  - tools/kanban_tools_schemas.py
+  - tui_gateway/methods_tools.py
+  - tui_gateway/prompt_turn.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_reply_check.py tests/gateway/test_goal_resume_admission.py tests/gateway/test_goal_approval_boundary.py tests/gateway/test_goal_resume_restart.py tests/hermes_cli/test_goals.py tests/hermes_cli/test_goal_dispatch.py
+  retirement: Remove once the deployment branch includes upstream PRs 169665 and 169669 and
+    upstream adopts the reply-check, resume-deferral and pause-race fixes
+    (NousResearch/hermes-agent#171756).
 
 - id: deploy-branch-push-guards
   kind: operations

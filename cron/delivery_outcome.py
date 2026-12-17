@@ -137,9 +137,9 @@ def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
     """Where a delivery-failure notice goes (None for nowhere), and whether this code built bare
     platform names into it (a home fallback or an expanded ``all``) rather than the user.
 
-    The job's ``failure_deliver`` when set; else the home channel of each platform the output went
-    to, kept only where it is a DIFFERENT destination from the targets that refused: the notice
-    never re-sends to the target that refused."""
+    An explicit failure lane takes precedence. Otherwise prefer the profile's Telegram home,
+    the original platforms' other homes, then another configured home. Always exclude refused
+    destinations, including aliases for the same chat and thread."""
     from cron.scheduler_delivery import (
         _expand_routing_tokens, _normalize_deliver_value, _resolve_delivery_targets)
 
@@ -161,8 +161,12 @@ def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
         parts = [platform for part in written for platform in _expand_routing_tokens(part)]
         built = any(_expand_routing_tokens(part) != [part] for part in written)
     else:
-        parts = list(dict.fromkeys(str(target["platform"]).lower() for target in refused))
-        built = True
+        homes = _expand_routing_tokens("all")
+        if "telegram" in homes and elsewhere("telegram"):
+            return "telegram", True
+        original = dict.fromkeys(str(target["platform"]).lower() for target in refused)
+        same_platform = ",".join(part for part in original if elsewhere(part))
+        return same_platform or next((home for home in homes if elsewhere(home)), None), True
     return ",".join(part for part in parts if elsewhere(part)) or None, built
 
 

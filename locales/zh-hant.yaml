@@ -1252,6 +1252,7 @@ platform:
       action_session: "✅ 本次工作階段"
       action_always: "✅ 永遠允許"
       action_deny: "❌ 拒絕"
+      topic_failed: "目前無法批准。請檢查原始話題及其回覆設定。此卡片無法授權任何操作。"
       toast_invalid_data: "批准資料無效。"
       toast_already_resolved: "此批准已處理完畢。"
       resolved_once: "✅ 已批准一次"

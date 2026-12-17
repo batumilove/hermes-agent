@@ -147,14 +147,16 @@ class _CacheLogParser:
 
     def _restore_event(self, phase: dict, line: str):
         entry = phase["entry"]
-        hit = re.fullmatch(r"Cache hit for(?: restore-key)?: (.+)", line)
+        hit = re.fullmatch(r"Cache hit for( restore-key)?: (.+)", line)
         restored = re.fullmatch(r"Cache restored from key: (.+)", line)
         miss = re.fullmatch(r"Cache not found for input keys: (.+)", line)
         lookup = re.fullmatch(r"Cache found and can be restored from key: (.+)", line)
         if hit or restored or lookup:
-            entry["matched_key"] = (hit or restored or lookup)[1]
-            if entry["requested_key"] is None and hit and "restore-key" not in line:
-                entry["requested_key"] = hit[1]
+            entry["matched_key"] = hit[2] if hit else (restored or lookup)[1]
+            # Only the message marker marks a fallback; a primary key that
+            # merely contains "restore-key" is still an exact hit.
+            if entry["requested_key"] is None and hit and not hit[1]:
+                entry["requested_key"] = hit[2]
         if restored or line == "Cache restored successfully":
             phase["restored"] = True
         if miss:
@@ -238,8 +240,10 @@ def _bytes(value: int | None, *, signed: bool = False) -> str:
     exact = f"{value:+,}" if signed else f"{value:,}"
     if abs(value) < 1024:
         return f"{exact} B"
-    mib = f"{value / (1024 * 1024):+.2f}" if signed else f"{value / (1024 * 1024):.2f}"
-    return f"{mib} MiB"
+    fmt = "+.2f" if signed else ".2f"
+    if abs(value) < 1024 * 1024:
+        return f"{value / 1024:{fmt}} KiB"
+    return f"{value / (1024 * 1024):{fmt}} MiB"
 
 
 def _archive_size(entry: dict | None) -> int | None:
@@ -314,8 +318,8 @@ def _notes(view: dict) -> list[str]:
 
 
 def _link(entry: dict) -> str:
-    url = entry.get("job_url", "")
-    if not url.startswith(("https://", "http://")):
+    url = entry.get("job_url")
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return "unavailable"
     number = entry.get("step_number")
     label = "view step" if number is not None else "view job"

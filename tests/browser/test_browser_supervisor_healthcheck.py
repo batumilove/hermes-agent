@@ -48,6 +48,8 @@ def _make_fake_supervisor(cdp_url: str, *, thread_alive: bool, loop_running: boo
         _thread=t,
         _loop=_FakeLoop(loop_running),
         stop=lambda: stop_calls.append(True),
+        _stop_requested=False,
+        _finished=False,
     )
     fake._stop_calls = stop_calls  # type: ignore[attr-defined]
     return fake
@@ -81,6 +83,8 @@ def stub_cdp_supervisor(monkeypatch):
             self._loop = _FakeLoop(True)
             self.start_called = False
             self.stop_called = False
+            self._stop_requested = False
+            self._finished = False
             created.append(self)
 
         def start(self, timeout: float = 15.0) -> None:
@@ -131,3 +135,17 @@ def test_missing_thread_and_loop_attrs_trigger_recreate(
     assert fresh is not broken
     assert isolated_registry._by_task["t4"] is fresh
     fresh.stop()
+
+
+def test_finished_supervisor_is_replaced(isolated_registry, stub_cdp_supervisor):
+    """A supervisor whose loop returned but whose thread is still cleaning up must not be handed
+    out again: the next browser call gets a fresh one."""
+    first = isolated_registry.get_or_start(task_id="t-finished", cdp_url="http://h/1")
+    first._finished = True
+
+    second = isolated_registry.get_or_start(task_id="t-finished", cdp_url="http://h/1")
+
+    assert second is not first
+    assert isolated_registry._by_task["t-finished"] is second
+    first.stop()
+    second.stop()
