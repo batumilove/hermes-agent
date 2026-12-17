@@ -284,6 +284,52 @@ class InMemoryCheckpointRepository:
                                              expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
         return _record(plan)
 
+    def record_read(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep, value: bytes,
+                    now: float | None = None) -> StepRecord:
+        if not isinstance(step, CheckpointStep) or step.kind != "read":
+            raise AuthorityRefusal("invalid_params", field="kind")
+        validate_steps([step])
+        _admission_id(admission_id)
+        if not isinstance(value, bytes) or len(value) > CHECKPOINT_VALUE_MAX_BYTES:
+            raise AuthorityRefusal("invalid_params", field="value")
+        clock = _clock(now)
+        authority = self._state().snapshot
+        row = self._live_claim(authority, epoch, admission_id, generation)
+        plan = self._plan(admission_id, row["owner_epoch"], generation)
+        if plan is None:
+            raise AuthorityRefusal("not_found", field="plan")
+        if not plan["active"]:
+            raise _conflict("plan", "inactive")
+        if plan["exhausted"]:
+            raise _conflict("plan", "exhausted")
+        if plan["expires_at"] <= clock:
+            raise _conflict("plan", "expired")
+        planned = decode_steps(json.dumps(plan["steps"]))
+        if planned is None:
+            raise _conflict("plan", "provenance")
+        row_steps = [list(steps) for steps in plan["steps"]]
+        if [step.kind, step.name, step.digest] not in row_steps:
+            if len(planned) + 1 > CHECKPOINT_PLAN_MAX_STEPS:
+                raise AuthorityRefusal("invalid_params", field="steps")
+            row_steps.append([step.kind, step.name, step.digest])
+        index = row_steps.index([step.kind, step.name, step.digest])
+        table = self._steps().setdefault((admission_id, plan["owner_epoch"], generation), {})
+        state = table.get(index)
+        if state is not None and state["state"] != "open":
+            if state["value"] != value:
+                raise _conflict("value")
+            return _step_record(plan, index, state)
+        digest = value_digest(value)
+        if step.digest is not None and digest != step.digest:
+            raise _conflict("digest")
+        plan["steps"] = row_steps
+        plan["provenance"] = plan_provenance(admission_id=admission_id, owner_epoch=plan["owner_epoch"], generation=generation,
+                                             scope=plan["scope"], steps=decode_steps(json.dumps(row_steps)), max_attempts=plan["max_attempts"],
+                                             expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
+        table[index] = {"step": index, "state": "recorded", "value": value, "digest": digest, "attempts": state["attempts"] if state else 0,
+                        "updated_at": clock}
+        return _step_record(plan, index, table[index])
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         _admission_id(admission_id)
         if type(step) is not int or step < 0:

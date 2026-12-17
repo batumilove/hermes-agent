@@ -470,6 +470,79 @@ class SQLiteCheckpointRepository:
                 return found
             return holder._execute_write(write)
 
+    def record_read(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep, value: bytes,
+                    now: float | None = None) -> StepRecord:
+        if not isinstance(step, CheckpointStep) or step.kind != "read":
+            raise AuthorityRefusal("invalid_params", field="kind")
+        validate_steps([step])
+        _admission_id(admission_id)
+        if not isinstance(value, bytes) or len(value) > CHECKPOINT_VALUE_MAX_BYTES:
+            raise AuthorityRefusal("invalid_params", field="value")
+        _given(now)
+        holder = self._store.holder()
+
+        def standing(conn, clock):
+            """``(plan, planned, state)`` under the live claim: the step's index in ``planned`` (appended when absent)
+            and its row, a recorded one being the exact retry's replay."""
+            row = _live_claim(conn, epoch, admission_id, generation)
+            plan = _plan(conn, admission_id, row["owner_epoch"], generation)
+            if plan is None:
+                raise AuthorityRefusal("not_found", field="plan")
+            if not plan["active"]:
+                raise _conflict("plan", "inactive")
+            if plan["exhausted"]:
+                raise _conflict("plan", "exhausted")
+            if plan["expires_at"] <= clock:
+                raise _conflict("plan", "expired")
+            planned = decode_steps(plan["steps_json"])
+            if planned is None:
+                raise _conflict("plan", "provenance")
+            if step not in planned:
+                return plan, planned, None, True
+            index = planned.index(step)
+            state = _step(conn, admission_id, plan["owner_epoch"], generation, index)
+            if state is not None and state["state"] != "open" and state["value"] != value:
+                raise _conflict("value")
+            return plan, planned, state, False
+
+        def write(conn):
+            clock = _clock(now)
+            plan, planned, state, appended = standing(conn, clock)
+            if state is not None and state["state"] != "open":
+                return _step_record(plan, planned.index(step), state)
+            if len(planned) + int(appended) > CHECKPOINT_PLAN_MAX_STEPS:
+                raise AuthorityRefusal("invalid_params", field="steps")
+            digest = value_digest(value)
+            if step.digest is not None and digest != step.digest:
+                raise _conflict("digest")
+            if appended:
+                planned = planned + (step,)
+                steps_text = canonical_dumps([[s.kind, s.name, s.digest] for s in planned])
+                provenance = plan_provenance(admission_id=admission_id, owner_epoch=plan["owner_epoch"], generation=generation,
+                                             scope=plan["scope"], steps=planned, max_attempts=plan["max_attempts"],
+                                             expires_at=plan["expires_at"], producer=plan["producer"], registered_at=plan["registered_at"])
+                conn.execute(f"UPDATE checkpoint_plans SET steps_json=?,provenance=? WHERE {_PLAN_KEY}",
+                             (steps_text, provenance, admission_id, plan["owner_epoch"], generation))
+            index = planned.index(step)
+            conn.execute(
+                "INSERT INTO checkpoint_steps(admission_id,owner_epoch,generation,step,state,value,digest,attempts,updated_at) "
+                "VALUES(?,?,?,?,'recorded',?,?,0,?) ON CONFLICT(admission_id,owner_epoch,generation,step) DO UPDATE SET "
+                "state='recorded',value=excluded.value,digest=excluded.digest,updated_at=excluded.updated_at "
+                "WHERE checkpoint_steps.state='open'",
+                (admission_id, plan["owner_epoch"], generation, index, value, digest, clock))
+            return _step_record(_plan(conn, admission_id, plan["owner_epoch"], generation), index,
+                                _step(conn, admission_id, plan["owner_epoch"], generation, index))
+
+        def decide(conn, clock):
+            plan, planned, state, _appended = standing(conn, clock)
+            return None if state is None or state["state"] == "open" else _step_record(plan, planned.index(step), state)
+
+        with refused():
+            found = _decided(holder, decide, now)
+            if found is not None:
+                return found
+            return holder._execute_write(write)
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         _admission_id(admission_id)
         _given(now)

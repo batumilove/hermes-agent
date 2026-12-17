@@ -212,6 +212,14 @@ class CheckpointRepository(Protocol):
         """
         ...
 
+    def record_read(self, *, epoch: int, admission_id: str, generation: int, step: CheckpointStep, value: bytes,
+                    now: float | None = None) -> StepRecord:
+        """A ``read`` joins the live claim's plan and is recorded with its ``value`` in one write (the ``record`` fence: active, unexpired, unexhausted).
+
+        The step is found by ``(kind, name)``: absent, it is appended (the plan within :data:`CHECKPOINT_PLAN_MAX_STEPS`, ``invalid_params`` field ``steps``; the provenance recomputed) and recorded; present and open, it is recorded; present and recorded or recovered, the same ``value`` replays and another is ``admission_conflict`` (field ``value``). A read never waits for an earlier open step — it depends on no child — so a plan's later children are never wedged behind a read its owner made while they ran; the resume still walks the steps in order. A step that is not a ``read`` is ``invalid_params`` (field ``kind``); the value's limits and the step's pinned digest are ``record``'s.
+        """
+        ...
+
     def fail(self, *, epoch: int, admission_id: str, generation: int, step: int, now: float | None = None) -> CheckpointRecord:
         """Count the live owner's failed attempt at the next open ``step`` (every earlier ``child`` or ``effect`` step recorded or recovered, ``admission_conflict`` field ``step``; a step already recorded or recovered likewise): one more on its row, the plan ``exhausted`` once the count reaches its bound; past the bound, or on an inactive or expired plan (``admission_conflict``, field ``plan``), nothing is written. Past the bound the record answers as it is."""
         ...

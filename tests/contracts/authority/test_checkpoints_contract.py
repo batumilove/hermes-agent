@@ -8,6 +8,7 @@ process killed mid-turn, concurrent resumers, rollback, the clock inside the wri
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from types import SimpleNamespace
@@ -74,8 +75,6 @@ def test_register_record_and_resume_over_a_lost_claim(backend, scope_a):
     store = backend.open(scope_a)
     claimed = _claim(backend, scope_a, epoch)
     steps = [CheckpointStep("read", "inventory"), CheckpointStep("child", "d-1"), CheckpointStep("effect", "PR-407", "b" * 64)]
-    import hashlib
-
     steps[2] = CheckpointStep("effect", "PR-407", hashlib.sha256(b"merged").hexdigest())
     plan, created = store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
                                                steps=steps, expires_at=NOW + 3600, now=NOW)
@@ -269,3 +268,39 @@ def test_a_plan_under_an_unknown_claim_is_never_pruned(backend, scope_a):
     assert store.admissions.recover(epoch=next_epoch) == 1
     assert store.checkpoints.prune(now=NOW + 365 * 86400) == 0  # however old: the person's barrier keeps it
     assert store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation) is not None
+
+
+def test_a_read_joins_and_records_behind_an_open_child_in_one_write(backend, scope_a):
+    _require(backend)
+    epoch, _ = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    claimed = _claim(backend, scope_a, epoch)
+    store.checkpoints.register(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                               steps=[CheckpointStep("child", "d-1")], expires_at=NOW + 3600, now=NOW)
+    _complete_child(store, "d-1", state=None)  # still running
+    # A read made while the child runs joins the plan and is recorded at once: it never waits for the child.
+    read = CheckpointStep("read", "read_file:0123456789ab")
+    recorded = store.checkpoints.record_read(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                             step=read, value=b"contents", now=NOW)
+    assert (recorded.step, recorded.state, recorded.digest) == (1, "recorded", hashlib.sha256(b"contents").hexdigest())
+    assert [s.name for s in store.checkpoints.plan(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation).steps] == ["d-1", read.name]
+    # The exact retry replays; another value for the same read conflicts; a non-read step is refused.
+    assert store.checkpoints.record_read(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                         step=read, value=b"contents", now=NOW) == recorded
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.record_read(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                      step=read, value=b"other", now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "value")
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.record_read(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                      step=CheckpointStep("child", "d-9"), value=b"x", now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("invalid_params", "kind")
+    # The lost turn resumes over the read and the completed child alike, in order, and nothing is wedged.
+    store.coordination.record_delegation_completion(delegation_id="d-1", state="completed", completed_at=NOW, event={}, result=CHILD_RESULT)
+    next_epoch = store.runtime.begin_epoch(instance_id="owner-2")
+    assert store.admissions.recover(epoch=next_epoch) == 1
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("progress", 0, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("progress", 1, None)
+    assert _resume(store, claimed, next_epoch) == ResumeOutcome("ready", None, None)
+    assert [(a.kind, a.value) for a in store.checkpoints.artifacts(admission_id=claimed.admission_id, owner_epoch=epoch, generation=claimed.generation)] == [
+        ("child", json.dumps(CHILD_RESULT).encode()), ("read", b"contents")]
