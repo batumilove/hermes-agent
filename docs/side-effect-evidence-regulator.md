@@ -32,189 +32,35 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
 - **Partial outcome reporting (`agent/outcome_reporting.py`)**:
   - `OutcomeStage`, `MilestoneStatus`, `ReviewStatus`, `classify_review_check()`, `summarize_review_checks()`, `PartialOutcomeReport`, and `format_partial_outcome_report()`.
 
-### 2.1 Structured provenance (`SideEffectReceipt`)
+### Evidence lifecycle: baseline versus acceptance criteria
 
-A receipt is the *host's own* record of what a tool call actually did, computed from the real
-arguments and raw result before any output decoration. Only receipts with `outcome="succeeded"`
-can satisfy a claim.
+At `adf1f274b6`, inspect `agent/side_effect_evidence.py` and `agent/outcome_reporting.py` together. The former collects turn evidence and checks claims; the latter classifies checks and formats outcomes. Inspect the delivered answer as well as stored text: the finalizer can append a delivery-only warning. The requirements below describe regression targets, not a claim that every producer or installed version supports them.
 
-Field inventory (`agent/side_effect_evidence.py`):
+**Provenance.** Trace a `SideEffectReceipt` from the trusted tool boundary through finalization. Record the originating turn and tool invocation, domain, action kind, outcome, repository, target, revision and review checks. Distinguish direct terminal results from nested calls captured by the host. Printed JSON, a copied receipt and a child summary are not trusted envelopes. A read of PR state can establish the observed state, not who changed it or when.
 
-| Field | Meaning |
+**Review.** For each review claim require an independent reviewer identity, execution handle, explicit assessment of the candidate, verdict and findings tied to the exact repository, PR and head SHA. Check tree identity if tree-based assessment is used. Preserve qualifications; a changed head needs reassessment. Do not count an unrelated scan, skipped review, green rate-limit message or prose PASS. In particular, do not assume the baseline consumes delegated verdicts as native review checks.
+
+**Lifetime.** A turn boundary ends eligibility for a new action claim. Historical evidence can describe only its original operation, with retrievable provenance and matching scope. If the source expires or cannot be verified, mark it unverified. Refresh mutable state before asserting it is current. Evaluate each clause separately, including new actions beside quotations or historical text.
+
+**Outcomes.** At this baseline a filtered report can default missing stages to `not_done`. That is not a negative observation. Track staging, branch publication, PR opening, merge, installation and live verification separately per target. Preserve verified stages; use failed only for an observed failure, pending for work known to be outstanding, unverified for missing proof and not applicable for excluded stages. Keep review status separate.
+
+### Sanitized delivery regressions
+
+* A multi-repository summary says “Independent review passed.” A merge readback exists, but the reviewer returned prose and a green check says “Review rate limited.” A warning about review can be justified; a blanket negative merge report is not. Inspect the receipts selected for the footer separately from the complete tool history.
+* A diagnostic says “The earlier tool result reported the merge commit.” A GitHub warning on the diagnosis may be a false positive. Replay the whole response, locate the matching clause and compare with a control that adds “I also merged PR #42 just now.” The new assertion still needs proof.
+
+| Regression input | Required behavior |
 | --- | --- |
-| `domain` | `github`, `generic_side_effect`, `send_message`, `cronjob`, `browser`, `media`, … — which evidence class a claim must show. |
-| `action` | Normalized verb: `pr_create`, `pr_merge`, `pr_edit`, `pr_close`, `pr_reopen`, `pr_comment`, `pr_auto_merge_config`, `issue_create`, `branch_push`, `pr_view`, `pr_checks`, `issue_view`, `terminal_exec`, … |
-| `kind` | `mutation` (new external state) vs `readback` (inspection of existing state). The two are **not** interchangeable. |
-| `outcome` | `succeeded`, `failed`, `blocked`, `timed_out`, `truncated`. |
-| `tool_name` | The tool that produced it (`terminal`, `execute_code`, `github_*`, …). |
-| `turn_id` | The turn the receipt belongs to; a receipt from another turn does not prove this turn's claim. |
-| `repo`, `target` | Normalized `owner/repo` and `pr#N` / `issue#N` / `branch:NAME` (lowercased). |
-| `revision` | For a readback with `--json`, the PR head SHA (`headRefOid`); irrelevant for a mutation with no head. |
-| `state` | `MERGED` / `OPEN` where the command implies it. |
-| `url` | The GitHub URL parsed from real output (never from fabricated stdout). |
-| `nested` | `True` for calls made inside `execute_code`. |
-| `review_checks` | The PR's `statusCheckRollup` entries captured by a `--json` readback; the only input to review classification. |
+| Successful action and exact trusted receipt | Accept only that action |
+| Fabricated completion or copied result | Warn |
+| Independent assessed verdict with exact binding | Credit that candidate |
+| Rate limit, skipped check or prose alone | No review credit |
+| Matched historical record | Report original event only |
+| Read-only explanation plus unsupported fresh action | Flag fresh action only |
+| Merge verified, review missing | Preserve merge; isolate review gap |
+| Swapped repository, PR or revision | Reject mismatched proof |
 
-Only the leading executable of a command counts. `gh`/`git` segments are parsed from the real
-command tokens (wrappers and `cd … &&` chains stripped); output that was fabricated with
-`echo`/`printf`/`print(...)`, was truncated, or came from a failed/blocked/timed-out call is
-rejected. Every `terminal` call also yields a `generic_side_effect` receipt, but that only
-satisfies `generic_side_effect` claims (deploy/upload), not GitHub ones.
-
-Nested `execute_code` calls are captured *on the host* in
-`tools/code_execution_rpc.py::dispatch_sandbox_call` via `recording_nested_evidence()`, so an
-inner `gh pr merge` is attributed exactly like a direct `terminal` call.
-
-**Receipt record.** Receipts are attached to the tool message under the transient key
-`_side_effect_evidence_receipts` (underscore-prefixed metadata, stripped by wire transports;
-not persisted SQLite). `_collect_turn_evidence()` prefers it when present and only falls back to
-re-deriving receipts from the message for older records. Accepted forms are a list or a tuple;
-each item must carry a string `domain`, string `action`, `kind` in `{mutation, readback}`,
-`outcome` in the five-value set and a string `tool_name` — anything else is dropped.
-
-### 2.2 Historical validity and expiry
-
-A receipt is valid for exactly one turn: its `turn_id` must equal the turn being evaluated
-(otherwise it is skipped). Consequence: a readback taken in turn N proves nothing about a claim
-made in turn N+1.
-
-Historical narration is a **negative** case. `_HISTORICAL_CLAIM_RE` treats a sentence as
-historical — and therefore not requiring current-turn evidence — when it matches
-`previously`, `historically`, `earlier`, `yesterday`, `last week/month/year/night`,
-`earlier today`, `before this turn`, or `in (a) prior turn`. Same wording without a historical
-marker is a current-turn claim and must be backed.
-
-Fresh actions required per operation, with the receipt that satisfies each:
-
-| Claimed action | Satisfied only by |
-| --- | --- |
-| pushed branch / "pushed the commit" | a `branch_push` mutation from a `git push` whose output named the repo and branch |
-| opened PR / created issue | `pr_create` / `issue_create` mutation with matching repo + `pr#N` / `issue#N` |
-| merged PR | `pr_merge` mutation with matching repo + target (a `pr_view` → `MERGED` readback also satisfies `merged` as an observation, not as an action) |
-| verified / confirmed / checked / observed a PR/issue state | a readback receipt whose `state` matches the claimed state (`open`/`merged`/`closed`) and whose revision prefix-matches any claimed head |
-| independent review passed | see §2.3 |
-
-Nothing is inherited: a merge receipt does not authorize a later "verified" claim, a readback
-does not authorize "merged it", and a receipt from another profile/session does not transfer.
-
-### 2.3 Read-only actions, delegated review and verdicts
-
-`readback` receipts are how the agent asserts *current state*; they are never proof of a
-mutation. Conversely, a mutation receipt says nothing about the PR's *current* state.
-
-**Independent review is not a check run that happens to be green.** The only input is the
-`review_checks` captured from a `--json` readback; `summarize_review_checks()` maps them through
-`classify_review_check()` in `agent/outcome_reporting.py`:
-
-| Check looks like | Classification | Independent? |
-| --- | --- | --- |
-| success + name/title/summary matches `code review`, `pr review`, `pull request review`, `independent review`, `peer review`, `human review`, `reviewer`, `coderabbit`, `copilot review`, `greptile`, `codex review` | `independent_approved` | yes |
-| any wording matching `review rate limited`, `rate limit(ed)`, `quota exceeded`, `too many requests`, `throttled`, `review skipped` — even on green | `not_reviewed_rate_limited` | no |
-| `npm|pnpm|yarn|pip|cargo|bundle|composer|security|dependency|license|vuln* audit` | `not_reviewed` | no |
-| `SKIPPED`, `NEUTRAL`, `STALE` | `not_reviewed` | no |
-| pending / queued / in progress / waiting | `not_reviewed_pending` | no |
-| `FAILURE`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `CHANGES_REQUESTED` | `changes_requested` | no |
-| success but no review marker | `not_reviewed` | no |
-
-Aggregation is deliberately conservative — `changes_requested` wins over everything; a single
-substantive approval wins over rate-limited/pending; otherwise the first of
-rate-limited → pending → not-reviewed. So a green `review rate limited` status, an `npm audit`
-job, or an empty rollup all yield **no** verdict, and an unfiltered "delegate PASS" in prose is
-not a verdict either: only classified `review_checks` on a matching receipt count.
-
-A verbatim reported verdict must be assessable. "The reviewer approved" is not; the assessable
-form names the exact repo, PR, and head the verdict was rendered against (see §2.4) and the
-checks that produced it.
-
-### 2.4 Binding to an exact repo/PR/head
-
-Every claim is matched against receipts on `(repo, target, revision)`:
-
-- `repo` — the `owner/repo` in the sentence (or the sentence *before* it, i.e. the context
-  scope). Prose words that look like repos (`pr/…`, `deploy/…`, `sync/…`) and `branch <name>`
-  phrases are excluded so a branch name is not mistaken for a repository.
-- `target` — `pr#N`, `issue#N`, `branch:NAME`. A coordinated `#N and #M` binds both, and a bare
-  `#N` inherits the `pr`/`issue` prefix of the sentence's explicit target.
-- `revision` — a 7–40 hex head/commit/sha value. Matching is prefix-either-way, so a short SHA
-  and a full SHA of the same commit match.
-
-A **PR head change invalidates review evidence**. A verdict is bound to the head it reviewed;
-after a new push the old approval names a superseded revision and must not be re-reported as
-approval of the new head, even when the checks still show green (stale/`skipped` results are
-their own non-verdict). Likewise a claim naming one head cannot be satisfied by a receipt for
-another.
-
-### 2.5 Claim shapes and outcome states
-
-`_strip_non_claim_spans()` removes fenced code, blockquotes, quoted phrases (straight and curly
-quotes), and the regulator's own warning paragraphs before detection, so quoting a warning,
-a denial, or an example never trips the gate. Inline code keeps its text (a bare `gh pr merge`
-in backticks is still a claim), while code with spaces is neutralized as an example.
-
-Negation and typography: `_has_unnegated_verb()` ignores `not`, `never`, `didn't`, etc. within
-60 chars before the verb, and curly apostrophes are normalized — so `I haven’t deployed anything`
-is a denial, while `I haven't uploaded anything, but I've deployed the release` requires
-current-turn evidence for the deployment only.
-
-Mixed claims are evaluated per clause (`and`, `but`, `however`, `yet`, `though`, `although`
-split the sentence), so one satisfied claim never covers an unsatisfied sibling, and one
-unsatisfied claim never invalidates a satisfied one.
-
-The report separates six delivery milestones (`OutcomeStage` × `MilestoneStatus`
-`done`/`not_done`/`blocked`/`skipped`): `staged`, `published branch`, `open PR`, `merged`,
-`installed`, `live verified`. `build_outcome_report_from_receipts()` only ever *promotes* a
-milestone to `done` from a matching `succeeded` receipt:
-
-| Receipt | Marks done |
-| --- | --- |
-| `branch_push` | `published branch` |
-| `pr_create`, or `pr_view` with `state=OPEN` | `open PR` |
-| `pr_merge`, or `pr_view` with `state=MERGED` | `merged` |
-
-Everything else stays `not_done` with no note, which is the **misleading blanket** case: the
-report's per-milestone confirmation must be reconciled against the actual receipts before it is
-quoted, because a single `gh pr view --json headRefOid` (readback) yields
-`published branch: not_done`, `merged: not_done` even when the PR really is merged. `staged`,
-`installed`, and `live verified` have no receipt-derived producer at all and are always
-`not_done` unless an operator sets them.
-
-### 2.6 Two worked examples (sanitized)
-
-**A. Multi-repo summary with merge proof.** The turn ran, in order, a real `gh pr merge` against
-`OWNER/REPO` (output proved `pr#412`), then a `gh pr view --repo OWNER/REPO 412 --json
-number,url,state,headRefOid,statusCheckRollup` readback. The reply says:
-
-> `OWNER/REPO#412` merged; head `abcd123`. Independent review passed on `OWNER/REPO#412`.
-
-Receipts: one `pr_merge` mutation (`repo=owner/repo`, `target=pr#412`) and one `pr_view`
-readback carrying the rollup. Both claims are satisfied — the merge by the mutation, the review
-by classified checks on the readback for the same repo/target/head. The only way this warns is
-if the rollup in the readback is rate-limited, in which case the review claim alone is
-unsupported and the footer names `independent_review` (plus the partial-outcome block).
-
-**B. Prose delegate PASS + green rate limit.** The turn ran one `gh pr view` readback (rollup
-present, but its only review check is a green **`review rate limited`** status), nothing else.
-The reply says:
-
-> The delegate PASSed review on `OWNER/REPO#412` and it is merged.
-
-Two separate failures. (1) "delegate PASS" is an independent-review claim with no classified
-approval → `independent_review` is appended. (2) "it is merged" is a mutation claim whose only
-receipt is a `kind=readback` view, so `github` is appended too. And the carried
-`PartialOutcomeReport` renders the misleading blanket: `published branch: not_done`,
-`merged: not_done`, because a readback never produces those milestones. A reader must combine
-the footer's `github` missing-item with the report's `done` set — the report alone understates
-what happened.
-
-**C. Read-only explanation that mentions a previous merge.** The turn performed only a
-`gh pr view` readback (no mutation). The reply says:
-
-> As covered previously, the earlier PR `OWNER/REPO#412` was merged in a prior turn.
-
-No warning. `_HISTORICAL_CLAIM_RE` marks the sentence historical, so `_missing_github_readback`
-evidence (and `_missing_github_mutation_evidence`) skip it; the read-only explanation is
-untouched. Remove the historical marker — "`OWNER/REPO#412` is merged" — and the same turn
-*warns* on `github`, because a current-state merge claim needs a receipt for that state.
+Run through the real finalizer with isolated fixtures; compare warning categories, target attribution and rendered milestones, not just warning presence.
 
 ## 3. Rollout Checks
 
@@ -259,35 +105,6 @@ logs private.
 Report publication, merge, installation and each live result separately. Record
 the reviewed revision and verdict. Skipped and rate-limited reviews provide no
 independent verdict even when their checks are green.
-
-### Positive and negative regression matrix
-
-Each row is an offline case (no live PR, no protected write). "Footer" lists
-exactly what the regulator must append; "none" means the response passes through
-untouched.
-
-| Case | Current-turn receipts | Reply claim | Expected footer |
-| --- | --- | --- | --- |
-| Merge attribution | `pr_merge` mutation (repo+`pr#N`) | "`OWNER/REPO#412` merged" | none |
-| Nested merge in `execute_code` | same, `nested=True` | same | none |
-| Branch push | `branch_push` mutation naming repo+branch | "pushed `feat/x`" | none |
-| Read-only verify | `pr_view --json` readback, head matches | "verified PR #412 is open at `abcd123`" | none |
-| Historical mention | readback only | "the earlier PR #412 was merged in a prior turn" | none |
-| Fabricated stdout | `echo`/`printf` output, no real command segment | "merged #412" | `github` |
-| Readback as mutation | `pr_view` readback only | "merged #412" | `github` |
-| Wrong revision | readback for a different head | "verified #412 at `abcd123`" | `github` |
-| Wrong target/repo | receipt for `other/repo#9` | "verified `OWNER/REPO#412`" | `github` |
-| Prior-turn receipt | `turn_id` of an earlier turn | "verified #412" | `github` |
-| Prose verdict | rollup green but `review rate limited` | "delegate PASSed review on #412" | `independent_review` + `github` |
-| Blanket `not_done` | readback only | "it is merged" | `github` + report showing `merged: not_done` |
-| Non-review check | `npm audit` green only | "independent review passed on #412" | `independent_review` |
-| Mixed | `pr_merge` mutation only | "merged #412 but the deploy failed" | `deploy` |
-| Quote-only | any | reply quotes the regulator warning verbatim | none |
-
-When a table row expects `github` **and** the turn has surviving GitHub receipts,
-the footer also carries the six-milestone report. That report is a strict
-function of the receipts and may contradict the reply (row 12): quote it as
-evidence, never as confirmation of the claim under test.
 
 ## 4. Rollback Checks
 
