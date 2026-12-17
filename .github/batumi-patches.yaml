@@ -1,4 +1,4 @@
-﻿version: 1
+version: 1
 upstream:
   repository: NousResearch/hermes-agent
   branch: main
@@ -3721,6 +3721,61 @@ patches:
   - scripts/run_tests.sh tests/gateway/quarantine_inbox/test_quarantine_inbox.py tests/hermes_cli/quarantine/test_quarantine_cli.py
   retirement: Remove when upstream ships an equivalent quarantined store for refused senders with
     the same no-model-turn guarantee, PII redaction and bounded media retention.
+- id: continuity-checkpoints
+  kind: core
+  rationale: Continuity checkpoints over the admission ledger so a turn lost to a crash, restart or provider
+    timeout resumes by itself without redoing work and without a person typing Continue. A plan is bound to the
+    live claim (admission, owner epoch, generation) with a provenance digest; every dispatched child, every
+    side-effect-free tool result and every bounded failure is checkpointed as it happens; boot advances each lost
+    claim's plan one digest-verified step at a time (children from the delegation ledger, effects only through an
+    authoritative readback) before unattended admissions settle, and a person's plan resumes at their Discard; the
+    recovered results ride the next turn once as fenced data. Future-only and status-preserving, so no admission's
+    status moves, nothing is replayed or re-dispatched, and the unknown-execution barrier, FIFO order and approvals
+    stay the ledger's. The in-memory reference implements the same contract so the suites cover both backends.
+  paths:
+  - agent/continuity_attempts.py
+  - agent/continuity_reads.py
+  - agent/subagents/background.py
+  - agent/tool_executor.py
+  - gateway/run_runtime.py
+  - gateway/run_turn_prepare.py
+  - gateway/session_authority.py
+  - gateway/session_continuity.py
+  - gateway/session_continuity_context.py
+  - gateway/session_continuity_worker.py
+  - gateway/session_worker_delegation.py
+  - persistence/authority/checkpoints.py
+  - persistence/core/backend.py
+  - persistence/sqlite/_backend.py
+  - persistence/sqlite/_schema_ddl.py
+  - persistence/sqlite/authority/checkpoints.py
+  - tests/contracts/_reference/authority/checkpoints.py
+  - tests/contracts/authority/test_checkpoints_contract.py
+  - tests/contracts/core/test_awaitable_form_contract.py
+  - tests/gateway/test_session_continuity_boot.py
+  - tests/gateway/test_session_continuity_context.py
+  - tests/gateway/test_session_worker_continuity.py
+  - tests/gateway/test_local_refine_review_guard.py
+  - tests/gateway/test_local_tool_turn_wire_parity.py
+  - tests/gateway/test_turn_runner_reply_identity.py
+  - tests/persistence_sqlite/authority/_checkpoint_support.py
+  - tests/persistence_sqlite/authority/test_checkpoint_continuity.py
+  - tests/persistence_sqlite/authority/test_checkpoints_authority.py
+  - tests/persistence_sqlite/authority/test_checkpoints_resume.py
+  - tests/persistence_sqlite/authority/test_continuity_attempts.py
+  - tests/persistence_sqlite/authority/test_continuity_reads.py
+  - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
+  - tests/tools/mcp/test_mcp_trust_and_capabilities.py
+  - contributors/emails/t3-code@hermes.local
+  tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
+  - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
+  - scripts/run_tests.sh tests/tools/mcp/test_mcp_trust_and_capabilities.py
+  - scripts/run_tests.sh tests/gateway/test_session_continuity_boot.py tests/gateway/test_session_continuity_context.py tests/gateway/test_session_worker_continuity.py
+  - scripts/run_tests.sh tests/gateway/test_local_refine_review_guard.py tests/gateway/test_local_tool_turn_wire_parity.py tests/gateway/test_turn_runner_reply_identity.py
+  retirement: Remove when upstream ships an equivalent claim-bound, status-preserving continuity authority for lost
+    turns (verified reads reused, completed children recovered, effects reconciled by authoritative readback) with
+    the same barrier, FIFO and approval guarantees on both backends.
 
 - id: deploy-branch-push-guards
   kind: operations

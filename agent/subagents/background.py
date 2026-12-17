@@ -175,6 +175,8 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
             parent_session_id=record.get("parent_session_id"), dispatched_at=record["dispatched_at"],
             owner=OwnerStamp(pid=os.getpid(), started_at=owner_started_at), task=task_payload,
             origin_session_id=record.get("origin_session_id", ""))
+    from gateway.session_continuity import dispatch_persisted  # health: allow PLC0415 -- optional seam, owner process only
+    dispatch_persisted(record)  # joins the claim's continuity plan when the owner set the hook; never raises here
     try:
         _prune_durable_records()
     except Exception:  # health: allow BLE001 -- Retention failure must not veto an already committed dispatch.
@@ -1104,6 +1106,9 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
                      "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
+    else:
+        from agent.continuity_attempts import child_failed  # health: allow PLC0415 -- best-effort, after the ledger holds the end
+        child_failed(record, status)  # a definite failure counts at the claim's plan; never raises into this path
     if silent:
         logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
                     record.get("delegation_id"))
