@@ -1060,12 +1060,12 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
   return { ...request, passive: true }
 }
 
-function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+function callApiCoalesced<T>(request: HermesApiRequest, fresh = false): Promise<T> {
   const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
-  if (method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
+  if (fresh || method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
     return transport<T>(resolved)
   }
 
@@ -1165,8 +1165,8 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  pin — `'local'` included — so a pin always overrides the ambient tag spread
  *  underneath it. (It used to omit the key for 'local', which made the pin
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
-export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
-  return callApiCoalesced<T>({ ...connectionScoped(), ...request })
+export function hermesApi<T>(request: HermesApiRequest, options?: { fresh?: boolean }): Promise<T> {
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, options?.fresh)
 }
 
 // ── Capability scope: (connection, profile) routing for the Capabilities
