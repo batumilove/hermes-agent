@@ -13,7 +13,6 @@ from functools import wraps
 from pathlib import Path
 import argparse
 import hashlib
-import inspect
 import json
 import os
 import secrets
@@ -189,35 +188,40 @@ def _capture(names):
     return binding
 
 
-def _entry_names(arguments):
-    default = arguments.get("name") or arguments.get("default_name")
-    operations = arguments.get("operations")
+def _entry_names(default, operations):
     if isinstance(operations, list):
         return _names(op.get("name") or default for op in operations if isinstance(op, dict))
     return _names([default])
 
 
-def guard_entry(function):
-    """Capture before staging/guards; recursive batch calls retain the epoch."""
-    signature = inspect.signature(function)
+@contextmanager
+def guard_entry(default, operations):
+    """Capture before staging/guards. Recursive batch calls retain the epoch."""
+    names = _entry_names(default, operations)
+    token = None
+    try:
+        binding = _admission.get()
+        if binding is None:
+            binding = _capture(names)
+            token = _admission.set(binding)
+        else:
+            _check(binding, names, _read())
+        yield
+    finally:
+        if token is not None:
+            _admission.reset(token)
 
+
+def guard_batch(function):
+    """Bind the batch entry arguments before any staging or validation."""
     @wraps(function)
-    def guarded(*args, **kwargs):
-        names = _entry_names(signature.bind(*args, **kwargs).arguments)
-        token = None
+    def guarded(operations, default_name=None, task_id=None, session_id=None):
         try:
-            binding = _admission.get()
-            if binding is None:
-                binding = _capture(names)
-                token = _admission.set(binding)
-            else:
-                _check(binding, names, _read())
-            return function(*args, **kwargs)
+            with guard_entry(default_name, operations):
+                return function(operations, default_name, task_id, session_id)
         except FenceError as exc:
             return json.dumps({"success": False, "error": str(exc), "skill_write_fenced": True})
-        finally:
-            if token is not None:
-                _admission.reset(token)
+
     return guarded
 
 
