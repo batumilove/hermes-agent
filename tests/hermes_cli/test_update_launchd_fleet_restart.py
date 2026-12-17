@@ -266,6 +266,10 @@ def _fleet(monkeypatch, tmp_path, *, current, labels, located,
 
     monkeypatch.setattr(gw, "get_launchd_label", lambda: current)
     monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist)
+    # A synthetic PID can belong to a live process on the runner. This fleet
+    # has no pending restarts, so no sibling has a known process start time.
+    monkeypatch.setattr("gateway.status.get_process_start_time", lambda pid: None)
+    monkeypatch.setattr(gw, "_launchctl_supervised_pid", lambda label: None)
     monkeypatch.setattr(gw, "launchd_gateway_labels_for_install", lambda: list(labels))
     monkeypatch.setattr(
         gw, "legacy_launchd_labels_for_install", lambda exclude=(): list(legacy_labels)
