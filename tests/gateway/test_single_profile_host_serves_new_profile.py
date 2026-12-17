@@ -11,6 +11,7 @@ import shutil
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -160,10 +161,14 @@ async def test_external_cron_gateway_starts_the_builtin_ticker_once_a_second_pro
     runner._cron_provider, runner._cron_thread, runner._cron_ticker_stop = external, returned, threading.Event()
     started = []
 
+    start_ticker = bootstrap._start_cron_ticker
+
     def _start(_runner, provider, stop, homes):
         if sibling == "first-start-fails" and not started:
             started.append(None)
-            raise RuntimeError("can't start new thread")
+            with patch("cron.scheduler_thread.SupervisedTickerThread.start",
+                       side_effect=RuntimeError("can't start new thread")):
+                return start_ticker(_runner, provider, stop, homes)
         started.append((provider, stop, homes))
         return "ticker"
 
