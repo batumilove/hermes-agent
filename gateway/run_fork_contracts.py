@@ -771,6 +771,9 @@ class GatewayForkContractsMixin:
                 adapter_profile=adapter_profile,
                 actions=handoff.actions_for_text(text_content),
                 routing_metadata=routing,
+                # Durable turn identity: a crash-left boot re-ledgers this turn's transcript text without the
+                # footer and recognises its own live receipt by this token.
+                turn_token=getattr(handoff, "active_turn_token", None),
             )
             handoff.obligation_id = obligation_id
             controller = getattr(self, "_post_response_controller", None)

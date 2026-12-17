@@ -2404,6 +2404,7 @@ patches:
   - tests/gateway/relay/test_relay_restored_delivery.py
   - tests/gateway/test_clean_shutdown_marker.py
   - tests/gateway/test_platform_allow_silence.py
+  - tests/gateway/test_crash_left_reply_dedupe.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_delivery_ledger.py tests/gateway/test_delivery_ledger_fd_leak.py
     tests/persistence_sqlite/authority/test_coordination_obligations.py tests/persistence_sqlite/authority/test_delivery_claim_recovery.py
@@ -2886,6 +2887,9 @@ patches:
   - tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - tests/gateway/test_session_hygiene_turnhold_adoption.py
   - tests/gateway/test_status_command.py
+  - plugins/platforms/telegram/telegram_send_path_recovery.py
+  - tests/gateway/test_telegram_recovery_topic_notice.py
+  - tests/gateway/test_telegram_send_path_recovery_sweep.py
   tests:
   - scripts/run_tests.sh tests/contracts/authority/test_delivery_claim_generation_contract.py tests/contracts/authority/test_post_response_contract.py tests/persistence_sqlite/authority/test_ledger_setup_deadline.py
   - scripts/run_tests.sh tests/gateway/test_post_response_runtime_scope.py
@@ -3662,6 +3666,11 @@ patches:
     shapes, not the viewer frame sequence.
   paths:
   - tests/gateway/test_queued_followup_seals_stream.py
+  - cron/delivery_outcome.py
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_queued_followup_seals_stream.py
   retirement: Remove when upstream ships an equivalent LOCAL-viewer frame-sequence test for the queued
@@ -3960,3 +3969,86 @@ patches:
   - python3 apps/docs/scripts/check_doc_links.py
   retirement: Remove when upstream documents equivalent root selection and the
     distinction between gateway health, provider delays and confirmed delivery.
+- id: goal-finalization-retry
+  kind: operations
+  rationale: Preserve synthetic goal continuations through transient delivery barriers without merging human messages into them.
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/platforms/base.py
+  - gateway/platforms/event.py
+  - tests/gateway/test_goal_continuation_drain.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
+- id: goal-unattended-finalization-and-durable-continuation
+  kind: core
+  rationale: Reuse one persistence handle per DB in PostResponseWorker and avoid writer
+    locks on idle claims (P0); add conservative twice-sampled stalled-goal audit and
+    guarded bounded recovery (P1); persist durable deterministic goal continuations
+    through authoritative admission with backoff, restart recovery, and unknown-outcome
+    fail-closed pauses (P2); tighten judge acceptance criteria and transport-error
+    accounting (P3).
+  paths:
+  - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/user-guide/features/goals.md
+  - gateway/post_response.py
+  - gateway/run_goal_continuation.py
+  - gateway/run_goals.py
+  - gateway/run_idle_gates.py
+  - hermes_cli/goals/__init__.py
+  - hermes_cli/goals/continuation.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/goals/stall_recovery.py
+  - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
+  - tests/gateway/test_goal_durable_continuation.py
+  - tests/gateway/test_post_response_worker_store_reuse.py
+  - tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  - tests/hermes_cli/test_goal_stall_recovery.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  retirement: Remove when upstream provides equivalent post-response store reuse,
+    conservative stalled-goal audit/recovery, durable authoritative goal continuation,
+    and judge rigor guarantees.
+- id: cron-unconfirmed-send
+  kind: core
+  rationale: Preserve ambiguous adapter results through routing to avoid replaying a possibly delivered report.
+  paths:
+  - cron/scheduler_delivery.py
+  - gateway/delivery.py
+  - tests/cron/test_cron_reconnect_only_rejection.py
+  - tests/gateway/test_delivery.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_cron_reconnect_only_rejection.py tests/gateway/test_delivery.py
+  retirement: Remove when upstream persists uncertain send outcomes without replaying text or creating new topics.
+- id: deploy-cron-drain-retry-and-delivery-alert
+  kind: core
+  rationale: Retry recurring fires that were refused before submission during a drain, and
+    notify the owner when a completed cron result cannot reach its delivery target.
+  paths:
+  - cron/delivery_outcome.py
+  - cron/scheduler.py
+  - cron/unreachable_retry.py
+  - tests/cron/test_delivery_failure_alert.py
+  - tests/cron/test_unreachable_retry.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_delivery_failure_alert.py tests/cron/test_unreachable_retry.py tests/cron/test_cron_failure_deliver.py
+  retirement: Remove when upstream retries drain-refused fires and reports undelivered results
+    with equivalent deduplication and regression coverage.
+- id: deploy-cron-profile-rescan
+  kind: compatibility
+  rationale: Backport PR 606 scheduler selection and cancellation for hosts gaining
+    a second profile. Keep independent stop signals for the ticker and housekeeping.
+  paths:
+  - apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md
+  - cron/scheduler_provider.py
+  - gateway/run_bootstrap.py
+  - gateway/run_profile_reconcile.py
+  - tests/cron/test_external_scheduler_multi_profile.py
+  - tests/gateway/test_single_profile_host_serves_new_profile.py
+  - tests/gateway/test_bootstrap_identity_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/cron/test_external_scheduler_multi_profile.py tests/gateway/test_single_profile_host_serves_new_profile.py tests/gateway/test_bootstrap_identity_cleanup.py
+  retirement: Remove after deploy absorbs the upstream scheduler changes through 6a64afc01e and retains cancellation cleanup coverage.

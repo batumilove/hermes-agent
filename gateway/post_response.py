@@ -27,7 +27,7 @@ from hermes_constants import (
 from agent.memory_provider import spawn_context_thread
 from agent.runtime_scope import bind_profile_scope
 from persistence.authority.coordination import PostResponseAction
-from persistence_assembly import open_persistence, profile_scope, store_location
+from persistence_assembly import Persistence, open_persistence, profile_scope, store_location
 
 if TYPE_CHECKING:
     from gateway.run import GatewayRunner
@@ -253,8 +253,15 @@ class PostResponseWorker:
             self._root_db_path = self._root_home / "state.db"
         self._db_paths: OrderedDict[Path, None] = OrderedDict()
         self._db_paths_lock = threading.Lock()
+        self._evicted_db_paths: set[Path] = set()
         self._round_robin_index = 0
         self._capacity_warning_emitted = False
+        # One open storage handle per registered DB, kept for the worker's lifetime. A store
+        # nobody else holds is otherwise reopened on every claim pass (connection, WAL pragmas,
+        # the full schema reconciliation) and closed with a PASSIVE checkpoint: once per second
+        # per profile while idle, and once per action while draining.
+        self._stores: OrderedDict[Path, Persistence] = OrderedDict()
+        self._stores_lock = threading.Lock()
         self.register_db_path(self._root_db_path)
         self._discover_db_paths()
         self.thread = spawn_context_thread(
@@ -306,11 +313,13 @@ class PostResponseWorker:
                         self._capacity_warning_emitted = True
                     return False
                 self._db_paths.pop(oldest_profile)
+                self._evicted_db_paths.add(oldest_profile)
                 if not self._capacity_warning_emitted:
                     logger.warning(
                         "post-response DB path capacity reached; evicted oldest profile from scheduling"
                     )
                     self._capacity_warning_emitted = True
+            self._evicted_db_paths.discard(path)
             self._db_paths[path] = None
         return True
 
@@ -352,6 +361,8 @@ class PostResponseWorker:
         except OSError:
             return
         for profile_home in children:
+            if self._stop.is_set():
+                return
             try:
                 profile_stat = os.lstat(profile_home)
             except OSError:
@@ -378,27 +389,74 @@ class PostResponseWorker:
 
     @contextmanager
     def _db_scope(self, db_path: Path):
-        """Install the receipt parent as the worker thread's active profile."""
-        assert_named_profile_home_live(db_path)
-        if self._validated_db_path(db_path) is None or not db_path.is_file():
-            raise OSError("post-response requires an existing scoped state.db")
+        """Install the receipt parent as the worker thread's active profile over its kept store.
+
+        The handle is reused across entries; the profile scope is bound afresh each time so the
+        action handlers resolve ``get_hermes_home()`` and the secret scope of exactly this store.
+        A path that stops being a valid store releases its handle and fails closed."""
+        try:
+            assert_named_profile_home_live(db_path)
+            if self._validated_db_path(db_path) is None or not db_path.is_file():
+                raise OSError("post-response requires an existing scoped state.db")
+        except BaseException:
+            self._release_store(db_path)
+            raise
         with bind_profile_scope(db_path.parent):
             scope = profile_scope(home=db_path.parent)
             if store_location(scope) != db_path:
                 raise RuntimeError("post-response DB scope mismatch")
-            with open_persistence(scope) as persistence:
-                yield persistence
+            yield self._store_for(db_path, scope)
 
-    def shutdown(self, timeout: float) -> bool:
+    def _store_for(self, db_path: Path, scope) -> Persistence:
+        with self._stores_lock:
+            store = self._stores.get(db_path)
+            if store is not None:
+                self._stores.move_to_end(db_path)
+                return store
+        store = open_persistence(scope)
+        with self._stores_lock:
+            kept = self._stores.setdefault(db_path, store)
+            self._stores.move_to_end(db_path)
+        if kept is not store:
+            store.close()
+        return kept
+
+    def _release_store(self, db_path: Path) -> None:
+        with self._stores_lock:
+            store = self._stores.pop(db_path, None)
+        if store is not None:
+            store.close()
+
+    def request_stop(self) -> None:
+        """Stop polling while the gateway releases runtime state, before the bounded join."""
+        if self._stop.is_set():
+            return
         self._stop.set()
         self._wake.set()
         self._recovery.stop()
+
+    def shutdown(self, timeout: float) -> bool:
+        self.request_stop()
         # Leave a small scheduler margin to honour the caller's aggregate
         # shutdown budget rather than consuming it all in Thread.join().
         if self.thread.ident is None:
+            self._close_stores()
             return self._recovery.is_idle()
         self.thread.join(max(0.0, float(timeout) - 0.05))
+        if not self.thread.is_alive():
+            self._close_stores()
         return not self.thread.is_alive() and self._recovery.is_idle()
+
+    def _close_stores(self) -> None:
+        """Release every kept store once the worker thread can no longer use one."""
+        with self._stores_lock:
+            stores = list(self._stores.values())
+            self._stores.clear()
+        for store in stores:
+            try:
+                store.close()
+            except Exception:  # health: allow BLE001 -- one store's release must not strand the others
+                logger.warning("post-response store release failed", exc_info=True)
 
     @staticmethod
     def _error_token(exc: BaseException) -> str:
@@ -408,7 +466,21 @@ class PostResponseWorker:
         material = f"{type(exc).__name__}:{exc}".encode("utf-8", "replace")
         return "sha256:" + hashlib.sha256(material).hexdigest()
 
+    def _drain_evicted_stores(self) -> None:
+        """Close handles for paths evicted by ``register_db_path`` on the worker thread only."""
+        with self._db_paths_lock:
+            evicted = [p for p in self._evicted_db_paths if p not in self._db_paths]
+            self._evicted_db_paths.clear()
+        for db_path in evicted:
+            self._release_store(db_path)
+
     def _run(self) -> None:
+        try:
+            self._run_loop()
+        finally:
+            self._close_stores()
+
+    def _run_loop(self) -> None:
         # ``__init__`` performs the startup scan before the thread is exposed.
         # Thereafter local commits wake us immediately; fallback action polling
         # and profile discovery are monotonic, low-frequency recovery paths.
@@ -416,6 +488,7 @@ class PostResponseWorker:
         next_discovery_at = time.monotonic() + self._DISCOVERY_SECONDS
         draining = False
         while not self._stop.is_set():
+            self._drain_evicted_stores()
             if self.runner is None:
                 # Test/bare runners are often short lived.  Do not let their
                 # daemon retain a stale store forever; uncompleted rows stay
@@ -439,6 +512,8 @@ class PostResponseWorker:
             self._recovery.poll(paths)
             claimed = None
             for db_path in paths:
+                if self._stop.is_set():
+                    return
                 try:
                     with self._db_scope(db_path) as store:
                         actions = store.coordination.claim_ready_post_response_actions(limit=1)

@@ -120,6 +120,14 @@ def _send_result_error(result: Any) -> Optional[str]:
     return None if _result_field(result, "success", True) is not False else str(_result_field(result, "error") or "")
 
 
+def _send_result_uncertain(result: Any) -> bool:
+    """True when the adapter marked the send ``delivery_uncertain``: the request left and no readable
+    answer came back, so the payload may already be in the chat. Never derivable from the error text
+    (PTB words a refusal and a lost answer alike); the adapter's verdict is the only authority."""
+    raw = _result_field(result, "raw_response")
+    return isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
+
+
 class DeliverySendError(RuntimeError):
     """A send the platform refused, carrying the adapter's own ``SendResult.retryable`` verdict.
 
@@ -127,11 +135,16 @@ class DeliverySendError(RuntimeError):
     with the SAME wording can differ (Telegram's "Not connected" is retryable while the bot client
     rebuilds, permanent when the fatal is not). Downstream redelivery gates (cron's ledger queue)
     must not re-derive that verdict from the string, so it rides the exception.
+
+    ``send_uncertain`` carries the adapter's ``delivery_uncertain`` verdict the same way: a send that
+    may already be in the chat is not a refusal, and a caller that answers it with a resend duplicates
+    the message. The bit is read off the result, never the wording.
     """
 
-    def __init__(self, message: str, *, retryable: bool = False):
+    def __init__(self, message: str, *, retryable: bool = False, uncertain: bool = False):
         super().__init__(message)
         self.send_retryable = retryable
+        self.send_uncertain = uncertain
 
 
 @dataclass
@@ -365,7 +378,8 @@ class DeliveryRouter:
         for retry in (False, True):
             result = await transport.send(target.platform, target.chat_id, content, metadata=send_metadata or None)
             error = _send_result_error(result)
-            if retry or error is None or not named_topic or "thread not found" not in error.lower():
+            if (retry or error is None or not named_topic or _send_result_uncertain(result)
+                    or "thread not found" not in error.lower()):
                 break
             # The named topic vanished under us: recreate it once and resend.
             send_metadata["thread_id"] = await _ensure_named_dm_topic(adapter, target.chat_id, named_topic, refresh=True, persist=not ephemeral_dm_topic)
@@ -376,5 +390,6 @@ class DeliveryRouter:
                 raise PartialDeliveryError(error, result)
             raise DeliverySendError(
                 error or f"{target.platform.value} delivery failed",
-                retryable=_result_field(result, "retryable") is True)
+                retryable=_result_field(result, "retryable") is True,
+                uncertain=_send_result_uncertain(result))
         return result

@@ -76,3 +76,58 @@ def test_other_live_failures_still_fall_to_standalone_and_queue_nothing(monkeypa
     assert standalone_calls == ["the report"]
     assert any("BotFather" in e for e in errors) and not any("queued" in e for e in errors)
     assert dl.sweep_failed_for_runtime("telegram", profile="satellite") == []
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_uncertain_live_send_is_not_replayed_or_claimed_as_delivered(
+        monkeypatch, gateway_loop, caplog, as_dict):
+    calls = []
+
+    class Transport:
+        adapter = type("Adapter", (), {"_owner_profile": "satellite"})()
+        is_relay = False
+
+        async def send(self, platform, chat_id, content, metadata=None):
+            calls.append((chat_id, metadata["thread_id"]))
+            fields = dict(success=False, error="lost response", retryable=False,
+                          raw_response={"delivery_uncertain": True})
+            return fields if as_dict else SendResult(**fields)
+
+    fields = dict.fromkeys(sd._TargetDelivery.__dataclass_fields__)
+    fields.update(job={"id": "job-1"}, platform=Platform.TELEGRAM, platform_name="telegram", chat_id="-100",
+                  thread_id="42", transport=Transport(), config=GatewayConfig(), loop=gateway_loop,
+                  target_adapters={}, mirror_text="", origin={})
+    target = sd._TargetDelivery(**fields)
+    monkeypatch.setattr(sd, "_seed_live_delivery_sessions", lambda *a: pytest.fail("no confirmed receipt"))
+    monkeypatch.setattr(sd, "_live_send_media", lambda *a: pytest.fail("no follow-up attachments"))
+    unverified, errors = [], []
+    caplog.set_level("INFO")
+    handled = sd._deliver_via_live_adapter(
+        target, "report", ["item"], target_errors=[], delivery_errors=errors, unverified_targets=unverified)
+    assert handled, "the scheduler would retry via standalone"
+    assert calls == [("-100", "42")]
+    assert unverified == ["telegram:-100:42"]
+    assert len(errors) == 1 and "attachment" in errors[0]
+    assert "delivered to telegram:-100 via live adapter" not in caplog.text
+    assert dl.sweep_failed_for_runtime("telegram", profile="satellite") == []
+
+
+def test_scheduler_persists_uncertain_topic_without_fallback(monkeypatch, gateway_loop):
+    from unittest.mock import AsyncMock, MagicMock
+    from cron.scheduler import _deliver_result
+
+    adapter = MagicMock()
+    adapter.send = AsyncMock(return_value=SendResult(
+        success=False, error="answer lost", raw_response={"delivery_uncertain": True}))
+    config = MagicMock()
+    config.platforms = {Platform.TELEGRAM: MagicMock(enabled=True)}
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: config)
+    monkeypatch.setattr("cron.scheduler.load_config", lambda: {"cron": {"wrap_response": False}})
+    monkeypatch.setattr(sd, "_deliver_standalone", lambda *a: pytest.fail("duplicate send"))
+    updates = []
+    monkeypatch.setattr("cron.jobs.update_job", lambda job_id, values: updates.append((job_id, values)))
+    job = {"id": "lost-answer", "deliver": "origin",
+           "origin": {"platform": "telegram", "chat_id": "-100", "thread_id": "42"}}
+    _deliver_result(job, "report", adapters={Platform.TELEGRAM: adapter}, loop=gateway_loop)
+    adapter.send.assert_awaited_once()
+    assert updates == [("lost-answer", {"last_delivery_unverified": ["telegram:-100:42"]})]
