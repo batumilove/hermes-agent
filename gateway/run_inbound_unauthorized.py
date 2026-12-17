@@ -97,53 +97,84 @@ def quarantine_inbox_enabled(platform, extra: dict) -> bool:
 
 
 class GatewayInboundQuarantineMixin:
-    """Quarantined copies of refused messages (``docs/whatsapp-quarantined-inbox.md``). Bound onto
-    ``GatewayRunner`` through ``GatewayInboundMixin``; ``_hm_admit_event``'s deny branch is the only
-    caller, so an authorized sender can never be stored."""
+    """Quarantined copies of refused messages (``docs/whatsapp-quarantined-inbox.md``). Only refused direct messages are retained."""
 
     if TYPE_CHECKING:  # the host runner provides these (authz mixin); stubs for type readers only
+        def _is_user_authorized_for_source(self, source: SessionSource) -> bool: ...
+        config: Any
+        def _retain_background_task(self, task: asyncio.Task) -> asyncio.Task: ...
+        def _intake_adapter_for(self, source: SessionSource): ...
         def _config_extra(self, platform) -> dict[str, Any]: ...
         def _authorization_home_for_source(self, source: SessionSource): ...
 
-    def _quarantine_inbox_enabled(self, platform) -> bool:
-        """``platform`` is the ``Platform`` enum the config is keyed by."""
+    def _quarantine_inbox_enabled(self, platform, source: Optional[SessionSource] = None) -> bool:
+        """The transport that received the message owns its inbox policy."""
+        if source is not None and getattr(getattr(self, "config", None), "multiplex_profiles", False):
+            adapter = self._intake_adapter_for(source)
+            extra = getattr(getattr(adapter, "config", None), "extra", None)
+            if isinstance(extra, dict):
+                return quarantine_inbox_enabled(platform, extra)
         return quarantine_inbox_enabled(platform, self._config_extra(platform))
 
-    async def _hm_quarantine_unauthorized(self, event: MessageEvent, source: SessionSource) -> Optional[dict[str, Any]]:
-        """Store a refused message when its platform enabled the inbox; ``None`` when off. Best-effort:
-        a storage failure is logged with its traceback and the refusal stands unchanged."""
-        from gateway.quarantine_inbox import QuarantineInbox, sender_tag
+    async def _hm_refuse_inbox_event(self, event: MessageEvent, source: SessionSource) -> bool:
+        """Keep refused content out of startup replay and pre-dispatch plugins."""
+        if (getattr(event, "metadata", None) or {}).get("inbox_refused") is True:
+            await self._hm_store_refused_dm(event, source)
+            return True
+        if not source.platform or not self._quarantine_inbox_enabled(source.platform, source):
+            return False
+        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
+            if self._is_user_authorized_for_source(source):
+                return False
+            await self._hm_store_refused_dm(event, source)
+            return True
 
-        if not source.platform or not self._quarantine_inbox_enabled(source.platform):
-            return None
+    async def _hm_store_refused_dm(self, event: MessageEvent, source: SessionSource) -> None:
+        """An enabled inbox owns the refusal even when persistence fails."""
+        if source.chat_type != "dm" or not source.user_id or source.is_bot:
+            return
+        from gateway.quarantine_inbox import QuarantineInbox, sender_tag
         platform = source.platform.value
         sender_id = str(source.user_id)
         tag = sender_tag(platform, sender_id)
         from gateway.session import neutralize_untrusted_inline_text
-        names = (list(event.media_filenames) + [""] * len(event.media_urls))[: len(event.media_urls)]
+        names = list(event.media_filenames) + [""] * len(event.media_urls)
+        types = list(event.media_types) + ["unknown"] * len(event.media_urls)
         try:
             summary = await asyncio.to_thread(
                 QuarantineInbox(self._authorization_home_for_source(source) or get_hermes_home()).record,
                 platform=platform, sender_id=sender_id,
                 sender_name=neutralize_untrusted_inline_text(source.user_name or "", max_chars=_MAX_SENDER_NAME_CHARS),
                 chat_type=str(source.chat_type or "dm"), message_type=event.message_type.value,
-                text=event.text or "", media=list(zip(event.media_urls, event.media_types, names)),
-                message_id=event.message_id)
-        except Exception:  # the refusal must never depend on this store
-            logger.warning("Quarantine inbox could not store a refused %s message from sender %s", platform, tag, exc_info=True)
-            return None
+                text=event.text or "", media=list(zip(event.media_urls, types, names)),
+                message_id=event.message_id, refused_media=bool((getattr(event, "metadata", None) or {}).get("inbox_media_refused")))
+        except Exception:  # health: allow BLE001 -- fail closed without logging exception text containing private paths or sender data
+            logger.warning("Quarantine inbox could not store a refused %s message from sender %s", platform, tag)
+            return
         logger.info("Quarantined unauthorized %s message from sender %s (%s)", platform, tag, _quarantine_summary(summary))
-        return summary
+        # The launch profile's home channel is not a safe destination for a secondary.
+        if not summary["suppressed"] and not getattr(self.config, "multiplex_profiles", False):
+            self._hm_queue_quarantine_notice(source, tag)
 
-    async def _hm_report_quarantined_dm(self, source: SessionSource, tag: str) -> None:
-        """Replaces ``_hm_report_ignored_dm`` once the inbox holds the message: the same once per
-        (platform, sender) home-channel push, carrying the tag instead of the JID and display name."""
+    def _hm_queue_quarantine_notice(self, source: SessionSource, tag: str) -> None:
+        """A slow channel must never stall the poll batch or create an unbounded queue."""
+        pending = getattr(self, "_quarantine_notice_task", None)
+        if pending is not None and not pending.done():
+            return
         notifier = getattr(self, "_unauthorized_owner_notifier", None)
         if notifier is None:
             notifier = self._unauthorized_owner_notifier = UnauthorizedOwnerNotifier()
         platform_name = source.platform.value if source.platform else "unknown"
         if notifier.first_time(platform_name, str(source.user_id)) and getattr(self, "config", None) is not None:
-            await notifier.notify(self, source, quarantined_owner_notice(platform_name, tag))
+            async def send_notice() -> None:
+                try:
+                    async with asyncio.timeout(3):
+                        await notifier.notify(self, source, quarantined_owner_notice(platform_name, tag))
+                except Exception:  # health: allow BLE001 -- notification errors can contain private destination details
+                    logger.warning("Quarantine owner notice unavailable")
+
+            self._quarantine_notice_task = self._retain_background_task(asyncio.create_task(send_notice()))
 
 
 def _quarantine_summary(summary: dict[str, Any]) -> str:
