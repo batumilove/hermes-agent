@@ -699,13 +699,14 @@ def test_a_disabled_nous_plugin_keeps_nous_sign_in_off_the_webapp(portal, gatewa
     from hermes_cli.dashboard_auth import get_provider
     from hermes_constants import get_hermes_home
 
-    # A multiplexed listener must register against the fixture's own portal.
+    # Use a distinct profile portal so a fallback to the process URL fails the test.
     from agent.secret_scope import (
         reset_multiplex_context, reset_secret_scope, set_multiplex_context, set_secret_scope,
     )
 
+    profile_portal = "https://profile.portal.example.test"
     scope = set_secret_scope(
-        {"HERMES_DASHBOARD_PORTAL_URL": "https://portal.example.test"},
+        {"HERMES_DASHBOARD_PORTAL_URL": profile_portal},
         profile_home=str(get_hermes_home()),
     )
     try:
@@ -717,7 +718,7 @@ def test_a_disabled_nous_plugin_keeps_nous_sign_in_off_the_webapp(portal, gatewa
     finally:
         reset_secret_scope(scope)
 
-    assert portal.requests[-1]["portal"] == "https://portal.example.test"
+    assert portal.requests[-1]["portal"] == profile_portal
 
     assert use_own_sign_in(WebappMount(tmp_path, get_hermes_home())) is None
     assert get_provider("nous") is None
