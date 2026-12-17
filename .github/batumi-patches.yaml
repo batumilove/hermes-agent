@@ -4163,6 +4163,7 @@ patches:
   - tests/gateway/test_goal_reply_check.py
   - tests/gateway/test_goal_resume_admission.py
   - tests/gateway/test_goal_resume_restart.py
+  - tests/gateway/test_session_authoring_commands.py
   - tests/gateway/test_session_viewer_automation.py
   - tests/hermes_cli/test_gateway_automation.py
   - tests/hermes_cli/test_goal_dispatch.py
