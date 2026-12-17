@@ -468,7 +468,9 @@ async def _retire_profile_authority(authority, timeout=None):
         await asyncio.gather(*rest, return_exceptions=True)
     unbind_owner(authority)
     from gateway.session_continuity import clear_dispatch_hook
-    clear_dispatch_hook(authority.persistence.scope.hermes_home_key)  # its retired claim map and handle go with it
+    home_key = getattr(getattr(getattr(authority, 'persistence', None), 'scope', None), 'hermes_home_key', None)
+    if home_key:
+        clear_dispatch_hook(home_key)  # its retired claim map and handle go with it
     # Ownership is released next; until a successor bumps the epoch, A's epoch still fences its
     # writes as current, so a stale connection to A must find it retired instead.
     authority.retired = True
