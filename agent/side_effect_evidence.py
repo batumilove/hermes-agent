@@ -885,6 +885,13 @@ _SIMPLE_TOOL_DOMAINS: dict[str, str] = {
 }
 
 
+def attach_tool_evidence(tool_message, evidence_succeeded, evidence_receipts, *, blocked):
+    """Only dispatched, unblocked calls can supply evidence on the persisted row."""
+    tool_message["_side_effect_evidence_succeeded"] = evidence_succeeded is True and not blocked
+    if evidence_receipts and not blocked:
+        tool_message["_side_effect_evidence_receipts"] = [dict(r) for r in evidence_receipts]
+
+
 def capture_tool_evidence_receipts(
     tool_name: str,
     tool_args: dict[str, Any] | None,

@@ -33,7 +33,7 @@ from agent.display import (
     _detect_tool_failure,
 )
 from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
-from agent.side_effect_evidence import capture_tool_evidence_receipts, recording_nested_evidence, tool_result_succeeded
+from agent import side_effect_evidence as evidence
 from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
@@ -822,7 +822,7 @@ def _run_agent_tool_execution_middleware(
             state.blocked = False
             state.args = final_args
         turn_id = getattr(agent, "_current_turn_id", None)
-        with recording_nested_evidence(turn_id=turn_id) as nested_receipts:
+        with evidence.recording_nested_evidence(turn_id=turn_id) as nested_receipts:
             raw_result = _dispatch_authorized_once(
                 agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
                 execute=execute, scope_block=scope_block, display_index=display_index,
@@ -830,8 +830,8 @@ def _run_agent_tool_execution_middleware(
                 emit_tool_start=emit_tool_start,
             )
         raw_failed, _ = _detect_tool_failure(function_name, raw_result)
-        state.evidence_succeeded = bool(not state.blocked and not raw_failed and tool_result_succeeded(function_name, raw_result))
-        state.evidence_receipts = capture_tool_evidence_receipts(
+        state.evidence_succeeded = bool(not state.blocked and not raw_failed and evidence.tool_result_succeeded(function_name, raw_result))
+        state.evidence_receipts = evidence.capture_tool_evidence_receipts(
             function_name, final_args, raw_result, nested_receipts, succeeded=state.evidence_succeeded, blocked=state.blocked, turn_id=turn_id)
         return raw_result
 
@@ -1196,13 +1196,10 @@ def _commit_tool_result(
         else:
             persisted_result += subdir_hints
 
-    # Multimodal dicts become an OpenAI-style content list; text-only servers get a
-    # string-safe fallback so a rejected image result never poisons history.
+    # Fall back to text when the active model cannot accept image results.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
     tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
-    tool_message["_side_effect_evidence_succeeded"] = evidence_succeeded is True and not blocked
-    if evidence_receipts and not blocked:
-        tool_message["_side_effect_evidence_receipts"] = [dict(r) for r in evidence_receipts]
+    evidence.attach_tool_evidence(tool_message, evidence_succeeded, evidence_receipts, blocked=blocked)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).
     lsp_deferred.forward_to_agent(agent)
