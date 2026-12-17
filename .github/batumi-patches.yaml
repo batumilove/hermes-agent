@@ -4141,7 +4141,6 @@ patches:
   - hermes_cli/goals/judge_prompts.py
   - hermes_cli/goals/manager.py
   - hermes_cli/kanban_parser.py
-  - locales/_keys.desktop.json
   - locales/af.yaml
   - locales/ar.yaml
   - locales/de.yaml
