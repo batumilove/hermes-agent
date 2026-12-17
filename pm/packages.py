@@ -1161,8 +1161,8 @@ class Npm(BinaryPackage):
     url = "https://registry.npmjs.org/npm/-/npm-{version}.tgz"
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
-        from pm.npm_security_overlay import OVERLAY_URL, UNDICI_OVERLAY_URL
-        return [self.fetch_url(version, target), OVERLAY_URL, UNDICI_OVERLAY_URL]
+        from pm.npm_security_overlay import overlay_urls
+        return [self.fetch_url(version, target), *overlay_urls(version)]
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         from pm.npm_security_overlay import apply_overlay

@@ -18,6 +18,8 @@ class UndiciPublicationFloor(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         lock = json.loads((root / "pm/lock.json").read_text(encoding="utf-8-sig"))
         artifacts = lock["packages"]["npm"]["artifacts"]["any"]
+        if isinstance(artifacts, list) and not any("/undici/-/" in item["url"] for item in artifacts):
+            artifacts = artifacts[0]
         if isinstance(artifacts, dict):
             # The reviewed npm 12.2.2 artifact includes Undici 6.29.1 itself
             # (upstream 34d2d16bd9); bind that evidence to the actual bytes.

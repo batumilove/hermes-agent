@@ -51,6 +51,11 @@ def quarantine_command(args) -> None:
         print("Run 'hermes quarantine --help' for details.")
 
 
+def _terminal_text(value: str, *, multiline: bool = False) -> str:
+    """Keep printable Unicode, escaping terminal controls and directional overrides."""
+    return "".join(c if c.isprintable() or (multiline and c == "\n") else ascii(c)[1:-1] for c in value)
+
+
 def _cmd_list(inbox, limit: int) -> None:
     rows = inbox.recent(limit=limit)
     if not rows:
@@ -60,7 +65,7 @@ def _cmd_list(inbox, limit: int) -> None:
     for row in rows:
         tag = _tag(row)
         print(f"{row['id']:>5}  {_when(row['received_at']):<19}  {row['platform']:<10}  {tag:<12}  "
-              f"{row['message_type']:<8}  {_preview(row)}")
+              f"{row['message_type']:<8}  {_terminal_text(_preview(row))}")
 
 
 def _cmd_show(inbox, row_id: int) -> None:
@@ -74,15 +79,15 @@ def _cmd_show(inbox, row_id: int) -> None:
     print(f"ID: {row['id']}  Received: {_when(row['received_at'])} UTC  Platform: {row['platform']}  "
           f"Chat: {row['chat_type']}  Type: {row['message_type']}")
     who = f"{row['sender_name']} ({row['sender_id']})" if row["sender_name"] else row["sender_id"]
-    print(f"Sender: {who}")
+    print(f"Sender: {_terminal_text(who)}")
     if row["suppressed"]:
         print("Suppressed: the sender was over the stored limit; content was not kept.")
     else:
         print("Text:")
-        print(row["text"] or "(empty)")
+        print(_terminal_text(row["text"] or "(empty)", multiline=True))
     print("Media:")
     for entry in media:
-        print(_media_line(inbox, entry))
+        print(_terminal_text(_media_line(inbox, entry)))
 
 
 def _cmd_purge(inbox, older_than_days: Optional[int], purge_all: bool) -> None:
