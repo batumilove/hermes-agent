@@ -4138,6 +4138,7 @@ patches:
   - hermes_cli/cli_loops_mixin.py
   - hermes_cli/config_defaults.py
   - hermes_cli/goal_command.py
+  - hermes_cli/goals/judge_prompts.py
   - hermes_cli/goals/manager.py
   - hermes_cli/kanban_parser.py
   - locales/_keys.desktop.json
