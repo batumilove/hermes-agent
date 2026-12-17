@@ -45,6 +45,9 @@ async def _defer_goal(runner, event, source, entry, origin):
         if entry.session_key not in adapter._pending_messages:
             event._goal_barrier_retries = retries + 1
             runner._enqueue_fifo(entry.session_key, event, adapter)
+            # Observable: before this the only trace of a deferred goal turn was silence.
+            logger.info("goal turn for %s deferred behind unfinished response finalization (retry %d/12)",
+                        entry.session_key, retries + 1)
         return _DEFERRED_GOAL
     return "⚠️ Goal continuation blocked by unfinished delivery. Check /goal status."
 
