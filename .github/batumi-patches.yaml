@@ -4089,3 +4089,56 @@ patches:
   - npm --prefix scripts/whatsapp-bridge audit
   - nix build .#pnpm-deps .#node-gyp --no-link
   retirement: Remove when semver >= 7.8.6 / 5.7.3 is no longer flagged by the vulnerability gate and the overrides can drop out.
+- id: goal-waits-on-you-reply-check-resume
+  kind: core
+  rationale: On messaging platforms a waits-on-you goal's reply check counted a judge that
+    failed open (timeout, API error, bad JSON) as a miss until the three-check hold; the
+    /goal resume turn carried no goal identity, so the post-response barrier answered
+    "please resend shortly" and dropped it (goal active and idle); a manual /goal pause sent
+    during a slow judge or quality gate could be undone by the verdict. Ports upstream
+    /goal continue [N] with the round compare-and-set (PR 169665) and the 250-turn default
+    (PR 169669).
+  paths:
+  - gateway/run_goals.py
+  - gateway/run_inbound_finalization.py
+  - gateway/slash_commands_goals.py
+  - hermes_cli/cli_loops_mixin.py
+  - hermes_cli/config_defaults.py
+  - hermes_cli/goal_command.py
+  - hermes_cli/goals/manager.py
+  - hermes_cli/kanban_parser.py
+  - locales/_keys.desktop.json
+  - locales/af.yaml
+  - locales/ar.yaml
+  - locales/de.yaml
+  - locales/en.yaml
+  - locales/es.yaml
+  - locales/fr.yaml
+  - locales/ga.yaml
+  - locales/hu.yaml
+  - locales/it.yaml
+  - locales/ja.yaml
+  - locales/ko.yaml
+  - locales/pt.yaml
+  - locales/ru.yaml
+  - locales/tr.yaml
+  - locales/uk.yaml
+  - locales/zh-hant.yaml
+  - locales/zh.yaml
+  - session_rules/automation.py
+  - tests/gateway/test_goal_approval_boundary.py
+  - tests/gateway/test_goal_reply_check.py
+  - tests/gateway/test_goal_resume_admission.py
+  - tests/gateway/test_goal_resume_restart.py
+  - tests/gateway/test_session_viewer_automation.py
+  - tests/hermes_cli/test_gateway_automation.py
+  - tests/hermes_cli/test_goal_dispatch.py
+  - tests/hermes_cli/test_goals.py
+  - tools/kanban_tools_schemas.py
+  - tui_gateway/methods_tools.py
+  - tui_gateway/prompt_turn.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_goal_reply_check.py tests/gateway/test_goal_resume_admission.py tests/gateway/test_goal_approval_boundary.py tests/gateway/test_goal_resume_restart.py tests/hermes_cli/test_goals.py tests/hermes_cli/test_goal_dispatch.py
+  retirement: Remove once the deployment branch includes upstream PRs 169665 and 169669 and
+    upstream adopts the reply-check, resume-deferral and pause-race fixes
+    (NousResearch/hermes-agent#171756).
