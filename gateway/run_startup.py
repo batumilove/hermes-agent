@@ -38,6 +38,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
@@ -102,6 +103,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
     if TYPE_CHECKING:
         _restart_drain_timeout: float
+        config: GatewayConfig
         session_store: SessionStore
         def _loop_freeze_hard_deadline_s(self) -> Optional[float]: ...
         async def _persist_active_agents_async(self) -> None: ...
@@ -1585,6 +1587,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         self._spawn_supervised(self._drain_control_watcher, "drain_control_watcher")
 
     def _start_owner_watchers(self: Any) -> None:
+        """Owner-only watchers belong here: a warm claim calls this without rerunning startup."""
         # Scale-to-zero watcher ONLY when opted in, messaging is relay-only/absent, and a wakeUrl exists.
         try:
             if self._scale_to_zero_should_arm():
@@ -1832,8 +1835,8 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         return kind if kind in _HANDOFF_SHARED_CHAT_TYPES else "dm"
 
     def _handoff_session_key(self, dest, profile_name: Optional[str]) -> str:
-        """Destination session_key by the adapters' own rules. Thread keys omit user_id so the next
-        message shares it. Namespaced to the queuing profile (else a multiplexed gateway builds
+        """Destination session_key by the store's group and thread policy.
+        Namespaced to the queuing profile (else a multiplexed gateway builds
         ``agent:main:...`` while the profile's adapter routes on ``agent:<profile>:...``); the store
         resolver is only the root fallback. The isinstance check is load-bearing: a Mock store returns
         a truthy MagicMock."""
@@ -1856,8 +1859,9 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         store = getattr(self.async_session_store, "_store", self.async_session_store)
         return build_session_key(
             dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            group_sessions_per_user=extra.get("group_sessions_per_user", True),
-            thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=handoff_profile,
+            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+            group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
         )
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):

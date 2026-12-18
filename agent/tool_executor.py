@@ -6,6 +6,7 @@ Resolve ``run_agent`` lazily via ``_ra()`` so patches to ``_set_interrupt`` stil
 
 from __future__ import annotations
 
+from agent.tool_guardrails import append_toolguard_guidance
 from agent.tool_executor_display import (
     _delegate_spinner_label, _preview, _print_tool_completed,
     _start_quiet_tool_spinner, _finish_quiet_tool_spinner,
@@ -46,7 +47,7 @@ from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _is_destructive_command, _append_subdir_hint_to_multimodal,
-    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message,
+    _context_pruned_argument_paths, _plan_tool_batch_segments, make_tool_result_message, untrusted_batch_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary, coalesce_tool_call_id
 from terminal_backends.lifecycle import get_active_env
@@ -471,15 +472,6 @@ class _ManagedToolResult:
     evidence_receipts: tuple[dict[str, Any], ...] = ()
     guardrail_warning: Any = None
     data_use: frozenset[str] = frozenset()
-
-
-def _append_pre_call_guardrail_warning(result: Any, warning: Any) -> Any:
-    """Decorate a raw tool result only after post-call guardrail observation."""
-    if warning is None:
-        return result
-    from agent.tool_guardrails import append_toolguard_guidance
-
-    return append_toolguard_guidance(result, warning)
 
 
 class _ToolTimeoutResult(str):
@@ -1166,7 +1158,7 @@ def _commit_tool_result(
         from agent.continuity_reads import read_returned  # health: allow PLC0415 -- best-effort, after the tool returned
         read_returned(agent, function_name, function_args, function_result)  # a side-effect-free read joins the claim's plan; never raises
 
-    function_result = _append_pre_call_guardrail_warning(function_result, guardrail_warning)
+    function_result = append_toolguard_guidance(function_result, guardrail_warning)
     agent._current_tool = None
     _status_suffix = " (error)" if is_error else ""
     agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s){_status_suffix}")
@@ -1197,7 +1189,10 @@ def _commit_tool_result(
 
     # Fall back to text when the active model cannot accept image results.
     _tool_content = agent._tool_result_content_for_active_model(function_name, persisted_result)
-    tool_message = make_tool_result_message(function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition)
+    tool_message = make_tool_result_message(
+        function_name, _tool_content, tool_call_id, effect_disposition=effect_disposition,
+        source_tool=untrusted_batch_entry(function_name, function_args),
+    )
     evidence.attach_tool_evidence(tool_message, evidence_succeeded, evidence_receipts, blocked=blocked)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).

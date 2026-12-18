@@ -36,7 +36,7 @@ from hermes_cli.goals.prompts import (
     CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE, CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE,
 )
 from hermes_cli.goals.judge_prompts import (
-    DRAFT_CONTRACT_SYSTEM_PROMPT, JUDGE_BACKGROUND_BLOCK_TEMPLATE,
+    DRAFT_CONTRACT_SYSTEM_PROMPT,
     JUDGE_DELEGATIONS_BLOCK_TEMPLATE, JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE,
     JUDGE_SYSTEM_PROMPT, JUDGE_USER_PROMPT_TEMPLATE,
     JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE, JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE,
@@ -748,9 +748,8 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
     """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
 
     ``parse_failed`` flags unusable verdicts so callers can auto-pause after N in a row.
-    ``wait_directive`` is ``{"session_id"}`` / ``{"pid"}`` / ``{"seconds"}`` for a ``wait``
-    verdict; a wait with no target is downgraded to ``continue``. Accepts ``{"verdict": ...}`` and
-    the legacy ``{"done": <bool>}`` shape.
+    Only timed waits produce a directive. Process waits continue without counting as
+    parse errors. The legacy boolean done field is still accepted.
     """
     if not raw:
         return "continue", "judge returned empty response", True, None
@@ -787,47 +786,14 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
                 return iv
         return None
 
-    # Prefer session (releases on the process's own trigger), then pid (exit only), then seconds.
-    sess = data.get("wait_on_session") or data.get("session_id") or data.get("wait_session")
-    if isinstance(sess, str) and sess.strip():
-        return "wait", reason, False, {"session_id": sess.strip()}
-    pid = _first_int("wait_on_pid", "pid", "wait_pid")
-    if pid is not None:
-        return "wait", reason, False, {"pid": pid}
+    # Only a timed back-off: the judge never parks the goal on a process (a pid/session target is a
+    # heuristic process wait; explicit ``/goal wait <pid|session>`` from the user is the only one).
     seconds = _first_int("wait_for_seconds", "seconds", "wait_seconds")
     if seconds is not None:
         return "wait", reason, False, {"seconds": seconds}
+    if "wait_on_pid" in data or "wait_on_session" in data:
+        return "continue", reason, False, None
     return "continue", f"{reason} (wait verdict had no target — continuing)", True, None
-
-
-def _render_background_block(background_processes: Optional[list[dict[str, Any]]]) -> str:
-    """Render RUNNING ``process_registry.list_sessions()`` entries for the judge prompt. Empty string
-    when nothing is running, so the prompt stays byte-identical to the no-background case."""
-    lines: list[str] = []
-    for p in background_processes or []:
-        if not isinstance(p, dict) or p.get("status") == "exited" or not p.get("pid"):
-            continue
-        cmd = _truncate(str(p.get("command") or "").replace("\n", " ").strip(), 120)
-        tail = _truncate(str(p.get("output_preview") or "").replace("\n", " ").strip(), 120)
-        line = f"- pid {p['pid']}"
-        if p.get("session_id"):
-            line += f" / session {p['session_id']}"
-        line += f": {cmd}"
-        if p.get("uptime_seconds") is not None:
-            line += f" (running {p['uptime_seconds']}s)"
-        # Surface the process's own trigger so the judge can wait on a mid-run signal, not just exit.
-        wps = p.get("watch_patterns")
-        if wps:
-            hit = " [already matched]" if p.get("watch_hit") else ""
-            line += f" | watch_patterns={wps}{hit}"
-        elif p.get("notify_on_complete"):
-            line += " | notify_on_complete"
-        if tail:
-            line += f" | recent output: {tail}"
-        lines.append(line)
-    if not lines:
-        return ""
-    return JUDGE_BACKGROUND_BLOCK_TEMPLATE.format(background_lines="\n".join(lines))
 
 
 def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout: Optional[float]) -> str:
@@ -851,7 +817,6 @@ def judge_goal(
     *,
     timeout: Optional[float] = None,
     subgoals: Optional[list[str]] = None,
-    background_processes: Optional[list[dict[str, Any]]] = None,
     contract: Optional[GoalContract] = None,
     active_delegations: int = 0,
     session_evidence: Optional[str] = None,
@@ -886,8 +851,7 @@ def judge_goal(
         goal=_truncate(goal, 2000),
         response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
         evidence_block=(JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE.format(evidence=evidence) if evidence else ""),
-        background_block=_render_background_block(background_processes)
-        + (JUDGE_DELEGATIONS_BLOCK_TEMPLATE.format(count=active_delegations) if active_delegations > 0 else ""),
+        background_block=(JUDGE_DELEGATIONS_BLOCK_TEMPLATE.format(count=active_delegations) if active_delegations > 0 else ""),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
     if contract is not None and not contract.is_empty():
@@ -919,12 +883,14 @@ def judge_goal(
 
 
 def count_active_delegations(session_id: Optional[str]) -> int:
-    """Live async delegation batches spawned by this session (fail-safe 0)."""
+    """Async delegation units of this session whose result is still owed (fail-safe 0). A unit stops
+    counting the moment its completion is handed to the parent's delivery queue, so the turn that
+    delivers the LAST result always sees 0 here and the goal resumes (no lost wake)."""
     if not session_id:
         return 0
     try:
-        from agent.subagents.background import _LIVE_STATES, _session_records
-        return len(_session_records(_LIVE_STATES, "", "", str(session_id)))
+        from agent.subagents.background import owed_result_count
+        return owed_result_count(parent_session_id=str(session_id))
     except Exception:
         return 0
 
@@ -985,8 +951,9 @@ def recent_session_evidence(session_id: Optional[str], *, since: float = 0, excl
 
 
 def gather_background_processes(task_id: Optional[str] = None, *, owner_task_id: Optional[str] = None) -> list[dict[str, Any]]:
-    """Fail-safe snapshot of RUNNING ``process_registry`` sessions for the judge; ``[]`` on any error
-    so the loop degrades to its pre-wait-barrier behavior.
+    """Fail-safe snapshot of RUNNING ``process_registry`` sessions; ``[]`` on any error. NOT a /goal
+    input: background processes never hold, park or wake the goal loop (``evaluate_after_turn``
+    ignores them); only an explicit ``/goal wait <pid|session>`` does.
 
     ``owner_task_id`` restricts the snapshot to processes the goal's OWN session spawned. The registry's
     ``task_id`` is the container key, which collapses to one value for every agent in the process, so
@@ -1071,7 +1038,8 @@ _JUDGE_CONFIG_HINT = (
 
 def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
-    return (state.created_at, state.goal, state.round)
+    return (state.created_at, state.goal, state.round, state.status, state.paused_reason,
+            state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until)
 
 
 def _evaluation_snapshot(state: GoalState) -> tuple:
@@ -1554,7 +1522,7 @@ class GoalManager:
         self._save()
         return True
 
-    def is_waiting(self) -> bool:
+    def is_waiting(self, *, resuming: bool = False) -> bool:
         """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
         (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
         also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
@@ -1563,6 +1531,8 @@ class GoalManager:
         s = self._state
         if s is None:
             return False
+        if resuming and count_active_delegations(self.session_id):
+            return True  # a CLI reminder must not run ahead of the results
         if s.waiting_on_session is not None:
             still = _session_waiting(s.waiting_on_session)
         elif s.waiting_on_pid is not None:
@@ -1596,27 +1566,20 @@ class GoalManager:
         reason = state.waiting_reason or tgt
         return _decision("active", False, None, "waiting", reason, f"⏳ Goal parked — waiting on {tgt}: {reason}")
 
-    def _apply_wait_directive(self, wait_directive: dict[str, Any], reason: str, *, active_delegations: int = 0) -> Optional[dict[str, Any]]:
-        """Judge said WAIT: set the barrier and park. The counted turn stands (the judge ran) but no
-        continuation fires; the loop resumes once the barrier clears. ``None`` = the barrier is
-        unobservable here, so the caller continues instead."""
-        if wait_directive.get("session_id"):
-            tgt = f"session {self.wait_on_session(str(wait_directive['session_id']), reason=reason).waiting_on_session}"
-        elif wait_directive.get("pid"):
-            pid = int(wait_directive["pid"])
-            try:
-                tgt = f"pid {self.wait_on(pid, reason=reason).waiting_on_pid}"
-            except ValueError:
-                # A remote or already-exited pid is a barrier this host can never observe lifting
-                # (#110826): the judge sees the same pid next turn and would re-park forever.
-                # Catching wait_on's own liveness check (rather than probing first) closes the
-                # window where the pid exits between a pre-check and the park.
-                logger.info("goal judge: wait_on_pid %s is not alive on this host; continuing", pid)
-                return None
-        else:
-            self.wait_for_seconds(int(wait_directive["seconds"]), reason=reason, on_delegations=active_delegations)
-            tgt = f"{wait_directive['seconds']}s"
-        return _decision("active", False, None, "wait", reason, f"⏳ Goal parked (judge) — waiting on {tgt}: {reason}")
+    def _apply_wait_directive(self, wait_directive: dict[str, Any], reason: str) -> Optional[dict[str, Any]]:
+        """Judge said WAIT (a timed back-off): set the barrier and park. The counted turn stands (the
+        judge ran) but no continuation fires; the loop resumes once the deadline passes. ``None`` =
+        no usable target, so the caller continues instead."""
+        seconds = int(wait_directive.get("seconds") or 0)
+        if seconds <= 0:
+            return None
+        self.wait_for_seconds(seconds, reason=reason)
+        return _decision("active", False, None, "wait", reason, f"⏳ Goal parked (judge) — waiting on {seconds}s: {reason}")
+
+    def _subagents_decision(self, live: int) -> dict[str, Any]:
+        reason = f"{live} subagent batch(es) still running"
+        return _decision("active", False, None, "subagents", reason,
+                         f"⏳ Goal holding — {reason}; it resumes when their results arrive.")
 
     def _budget_pause(self, state: GoalState, verdict: str, reason: str, note: str = "") -> dict[str, Any]:
         return self._pause_decision(
@@ -1633,6 +1596,8 @@ class GoalManager:
         state = self._state
         if state is None or not self.blocker_check_due():
             return _decision(state.status if state else None, False, None, "inactive", "no blocker check due", "")
+        if count_active_delegations(self.session_id):
+            return _decision("paused", False, None, "subagents", "waiting for results", "")
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
         if state.blocker_verify_pending:
             return self._blocker_miss(state, blocker, "the verify turn never reported")
@@ -1752,7 +1717,13 @@ class GoalManager:
     ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
-        own continuations increment ``turns_used`` — both consume model budget."""
+        own continuations increment ``turns_used`` — both consume model budget.
+
+        Work policy (every surface): while this session's subagents owe a result the goal HOLDS: no
+        judge call, no turn counted, no continuation; the turn delivering the last result re-runs
+        this and resumes. ``active_delegations`` is the caller's count (max'd with the manager's own).
+        ``background_processes`` is accepted for old callers and ignored: background terminal
+        processes never hold or wake the goal; an explicit ``/goal wait`` is the only process wait."""
         state = self._state
         if self.awaiting_user():
             # A reply (or a queued verify turn) is a blocker check; ``count_reply_misses`` is False on a
@@ -1765,6 +1736,10 @@ class GoalManager:
         # Parked on a live process or an unexpired deadline: quiesce without burning a turn.
         if self.is_waiting():
             return self._waiting_decision(state)
+        del background_processes  # never a /goal input (see docstring)
+        live = max(int(active_delegations or 0), count_active_delegations(self.session_id))
+        if live > 0:
+            return self._subagents_decision(live)
 
         state.turns_used += 1
         state.last_turn_at = time.time()
@@ -1786,7 +1761,7 @@ class GoalManager:
                 "ask-and-wait step of the goal is behind it. The agent's response in the turn that cleared the "
                 f"blocker, before this continuation, was:\n{state.resume_context}")
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
-            state.goal, judge_response, subgoals=state.subgoals or None, background_processes=background_processes,
+            state.goal, judge_response, subgoals=state.subgoals or None,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
             session_evidence=evidence,
         )
@@ -1816,7 +1791,7 @@ class GoalManager:
         state.consecutive_transport_failures = state.consecutive_transport_failures + 1 if transport_failed else 0
 
         if verdict == "wait" and wait_directive:
-            parked = self._apply_wait_directive(wait_directive, reason, active_delegations=active_delegations)
+            parked = self._apply_wait_directive(wait_directive, reason)
             if parked is not None:
                 return parked
 

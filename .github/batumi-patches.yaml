@@ -1181,6 +1181,7 @@ patches:
   - .github/workflows/docker.yml
   - .github/workflows/nix.yml
   - tests/ci/test_gha_expr.py
+  - tests/ci/test_cache_write_scopes.py
   - .github/workflows/rust-tests.yml
   - .github/workflows/tests-os.yml
   - .github/workflows/tests.yml
@@ -1368,13 +1369,13 @@ patches:
   - apps/docs/content/en/reference/faq.md
   - apps/docs/content/en/user-guide/messaging/whatsapp.md
   - tests/hermes_cli/test_import_file_modes.py
-  - hermes_cli/backup_keep_host.py
-  - tests/hermes_cli/test_import_keep_host.py
+  - hermes_cli/backup_keep_host/policy.py
+  - tests/hermes_cli/backup_keep_host/test_routines.py
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_backup.py
   - scripts/run_tests.sh tests/hermes_cli/test_backup_restore_permissions.py
   - scripts/run_tests.sh tests/hermes_cli/test_import_file_modes.py
-  - scripts/run_tests.sh tests/hermes_cli/test_import_keep_host.py
+  - scripts/run_tests.sh tests/hermes_cli/backup_keep_host/test_routines.py
   retirement: Remove when upstream preserves safe archived modes and imports large members with bounded
     memory using equivalent regression coverage, and carries equivalent profile-owned WhatsApp recovery
     and backup credential-coverage guidance.
@@ -1729,10 +1730,11 @@ patches:
     Keep abandoned workers stopping until child and task-resource cleanup completes; publish durable
     stop and continuation readiness only after teardown has settled under the copied profile scope.
   paths:
-  - agent/credential_pool.py
+  - agent/credential_pool/pool.py
   - agent/subagent_lifecycle.py
   - run_agent.py
   - agent/subagents/spawn.py
+  - tests/agent/subagents/test_delegate_build_children_cleanup.py
   - tests/agent/test_credential_pool_lease_refresh_reselect.py
   - tests/agent/test_subagent_lifecycle.py
   - tests/tools/test_delegate.py
@@ -1741,6 +1743,7 @@ patches:
   - tools/delegate_tool_lifecycle.py
   - agent/subagents/child_run.py
   - agent/subagents/batch.py
+  - agent/subagents/auto_resume.py
   - tests/tools/test_delegate_ownership_setup.py
   - tests/tools/delegate_fixtures.py
   - tests/hermes_cli/test_cli_interrupt_subagent.py
@@ -1753,6 +1756,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/agent/test_credential_pool_lease_refresh_reselect.py tests/agent/test_subagent_lifecycle.py tests/agent/subagents/test_delegate_subagent_timeout_diagnostic.py tests/tools/test_delegate.py tests/tools/test_zombie_process_cleanup.py tests/tui_gateway/test_session_db_ownership_teardown.py tests/tui_gateway/test_session_resume_db_ownership.py tests/agent/test_background_review.py
   - python -m py_compile agent/subagent_lifecycle.py run_agent.py agent/subagents/spawn.py agent/subagents/child_run.py agent/subagents/batch.py tests/agent/test_subagent_lifecycle.py tests/tools/test_delegate.py tests/agent/subagents/test_delegate_subagent_timeout_diagnostic.py tests/tools/test_zombie_process_cleanup.py
+  - scripts/run_tests.sh tests/agent/subagents/test_delegate_build_children_cleanup.py tests/tools/test_delegate_auto_resume_silent.py tests/tools/test_async_delegation_dispatch_persistence.py
   - scripts/run_tests.sh tests/agent/subagents/test_subagent_steer.py tests/agent/subagents/test_delegate_cost_footer.py tests/agent/subagents/test_delegate_fallback_matrix.py
   - scripts/run_tests.sh tests/agent/subagents/test_delegate_subagent_timeout_diagnostic.py tests/tools/test_delegate_continue.py tests/tools/test_delegate_auto_resume_route.py
   retirement: Remove when upstream provides equivalent pre-registration, full-child-lifecycle, public-launch,
@@ -1975,6 +1979,8 @@ patches:
   - tests/gateway/test_session_store_prune.py
   - tests/test_gateway_routing_reconcile.py
   - gateway/session_persistence.py
+  - tests/gateway/test_legacy_session_owner_backfill.py
+  - tests/persistence_sqlite/conversation_store/test_compression_created_source.py
   - gateway/session_routing_state.py
   - gateway/session_lifecycle.py
   - gateway/session_retained.py
@@ -2771,7 +2777,7 @@ patches:
     task/model-specific auxiliary cache entry.
   paths:
   - agent/auxiliary_client.py
-  - agent/credential_pool.py
+  - agent/credential_pool/pool.py
   - run_agent.py
   - tests/agent/test_auxiliary_client.py
   - tests/agent/test_credential_pool_nous_refresh_stampede.py
@@ -4011,11 +4017,12 @@ patches:
   paths:
   - gateway/run_goals.py
   - gateway/run_inbound_finalization.py
+  - gateway/run_turn_setup_guard.py
   - gateway/platforms/base.py
   - gateway/platforms/event.py
   - tests/gateway/test_goal_continuation_drain.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
+  - scripts/run_tests.sh tests/gateway/test_preagent_setup_stop.py tests/gateway/test_goal_continuation_drain.py tests/gateway/test_post_response_delivery.py
   retirement: Remove when upstream retries goal continuations behind finalization and preserves human message priority.
 - id: goal-unattended-finalization-and-durable-continuation
   kind: core
@@ -4031,6 +4038,7 @@ patches:
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py
+  - gateway/session_automation.py
   - gateway/run_goals.py
   - gateway/run_idle_gates.py
   - hermes_cli/goals/__init__.py
@@ -4044,7 +4052,7 @@ patches:
   - tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
   - tests/hermes_cli/test_goal_stall_recovery.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
+  - scripts/run_tests.sh tests/gateway/test_post_response_worker_store_reuse.py tests/gateway/test_goal_durable_continuation.py tests/gateway/test_goal_single_pending_continuation.py tests/gateway/test_goal_busy_followup.py tests/hermes_cli/test_goal_stall_recovery.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
   retirement: Remove when upstream provides equivalent post-response store reuse,
     conservative stalled-goal audit/recovery, durable authoritative goal continuation,
     and judge rigor guarantees.
