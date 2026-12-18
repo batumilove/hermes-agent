@@ -75,3 +75,19 @@ def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path, re
         receipt = json.loads((state / 'recovery-receipt.json').read_text())
         assert receipt['model_calls'] == expected_calls, receipt
         print(json.dumps(receipt, indent=2))
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("case", ["silent", "unavailable", "cron", "stop"])
+def test_live_watchdog_retires_failed_request_and_settles_once(tmp_path, case):
+    home, state = tmp_path / "home", tmp_path / "state"
+    home.mkdir()
+    state.mkdir()
+    env = hermes_child_env(("PATH", "LANG", "TZ"))
+    env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state),
+               PYTHONPATH=str(Path(__file__).resolve().parents[2]), PYTHONUNBUFFERED="1",
+               HERMES_UNATTENDED_RESUME="1", WATCHDOG_CASE=case)
+    result = subprocess.run(
+        [sys.executable, str(Path(__file__).parent / "fixtures" / "shared_authority_peer.py")],
+        cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=85, check=False)
+    assert result.returncode == 0, result.stdout + "\n" + result.stderr

@@ -363,7 +363,7 @@ async def execute(authority, ref, row, policy):
             # Never replay a preflight script, monitor or a script-only fire.
             from cron.monitor import job_has_monitor
             allowed = enabled() and not (job.get('script') or job.get('no_agent') or job_has_monitor(job))
-            async with resumable_turn(authority, ref, row, allowed=allowed) as turn:
+            async with resumable_turn(authority, ref, row, allowed=allowed, cron=True) as turn:
                 extra = data['extra_prompt']
                 if turn and turn.note:
                     extra = (extra or '') + '\n\n' + turn.note
