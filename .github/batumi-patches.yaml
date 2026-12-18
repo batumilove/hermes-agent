@@ -4322,3 +4322,25 @@ patches:
   retirement: Remove when upstream feeds judge rejections into goal continuations, judges completion
     claims against session tool results, pauses repeated equivalent rejected claims with a diagnosis,
     and traces budget resets and dropped goal writes with equivalent regression coverage.
+
+- id: recovery-watchdog
+  kind: core
+  rationale: Reserve time for transport recovery before an eligible gateway or scheduled turn hits its inactivity
+    limit. Observe transient provider failures and inactivity aborts through final settlement on the original claim.
+  paths:
+  - agent/chat_completion_helpers.py
+  - agent/model_wait.py
+  - agent/recovery_watchdog.py
+  - agent/turn_api_error.py
+  - agent/turn_facade_lease.py
+  - cron/scheduler.py
+  - docs/unattended-resumption.md
+  - gateway/session_cron.py
+  - gateway/session_resumption.py
+  - gateway/session_settlement_recovery.py
+  - tests/agent/test_recovery_watchdog.py
+  - tests/gateway/fixtures/shared_authority_peer.py
+  - tests/gateway/test_session_authority.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
+  retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.

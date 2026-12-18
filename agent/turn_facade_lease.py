@@ -47,6 +47,8 @@ class DurableTurnLease:
 
     def __init__(self, agent, db, session_id: str, holder: str, *, expires_at: Optional[float] = None,
                  persistence=None) -> None:
+        from agent.recovery_watchdog import watch_for
+        self.recovery_watchdog = watch_for(agent)  # the timer thread has no admission context
         self.agent = agent
         self.db = db
         self.persistence = persistence  # the owner's interface handle; None when ``db`` is a client store
@@ -200,6 +202,8 @@ class DurableTurnLease:
         if published is False:
             # Claim went stale between revalidation and the hammer: real progress landed.
             return False
+        if self.recovery_watchdog is not None:
+            self.recovery_watchdog.observe("turn_inactivity")
         with self._lock:
             self.interrupt_message = message
         return True

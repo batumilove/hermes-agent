@@ -198,6 +198,9 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
         settlement['settled'], settlement['response'] = finish_result(
             authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
+        watch = row.pop('_recovery_watchdog', None)
+        if watch is not None:
+            watch.settled(admission_id, settlement['settled']['outcome'])
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
             live.shown.pop(admission_id, None)  # the committed row answers its readers from here on

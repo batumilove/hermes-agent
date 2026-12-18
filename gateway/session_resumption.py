@@ -78,7 +78,7 @@ async def prevent_resumption(authority, ref, generation):
 
 
 @asynccontextmanager
-async def resumable_turn(authority, ref, row, *, allowed):
+async def resumable_turn(authority, ref, row, *, allowed, cron=False):
     turn = None
     if enabled() and allowed and row.get("intent") == "queue":
         from gateway.session_persistence import authority_persistence
@@ -95,9 +95,14 @@ async def resumable_turn(authority, ref, row, *, allowed):
                 ),
                 target,
             )
+            from agent.recovery_watchdog import build_watchdog
             await asyncio.to_thread(_restore, turn)
+            turn.watchdog = await asyncio.to_thread(build_watchdog, cron=cron)
     token = current.set(turn)
     try:
         yield turn
     finally:
         current.reset(token)
+        if turn and turn.watchdog and turn.watchdog.incident:
+            # Keep only process-local diagnostics on this claim, outside its persisted payload.
+            row["_recovery_watchdog"] = turn.watchdog
