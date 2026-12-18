@@ -31,22 +31,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals.prompts import (
-    BLOCKER_VERIFY_PROMPT_TEMPLATE,
-    CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE,
-    CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE,
-    CONTINUATION_PROMPT_TEMPLATE,
-    CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE,
-    CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE,
+    BLOCKER_VERIFY_PROMPT_TEMPLATE, CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE,
+    CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE, CONTINUATION_PROMPT_TEMPLATE,
+    CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE, CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE,
 )
 from hermes_cli.goals.judge_prompts import (
-    DRAFT_CONTRACT_SYSTEM_PROMPT,
-    JUDGE_BACKGROUND_BLOCK_TEMPLATE,
-    JUDGE_DELEGATIONS_BLOCK_TEMPLATE,
-    JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE,
-    JUDGE_SYSTEM_PROMPT,
-    JUDGE_USER_PROMPT_TEMPLATE,
-    JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE,
-    JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE,
+    DRAFT_CONTRACT_SYSTEM_PROMPT, JUDGE_BACKGROUND_BLOCK_TEMPLATE,
+    JUDGE_DELEGATIONS_BLOCK_TEMPLATE, JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE,
+    JUDGE_SYSTEM_PROMPT, JUDGE_USER_PROMPT_TEMPLATE,
+    JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE, JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE,
 )
 from hermes_cli.goals.claims import (
     _claim_digest, _claims_completion, _is_bare_claim, _latest_non_tracker_result,
@@ -54,8 +47,7 @@ from hermes_cli.goals.claims import (
     unsupported_completion,
 )
 from hermes_cli.goals.continuation import (
-    PendingGoalContinuation,
-    goal_continuation_identity,
+    PendingGoalContinuation, goal_continuation_identity,
     list_pending_goal_continuations,
 )
 from hermes_time import safe_strftime
