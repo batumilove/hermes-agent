@@ -54,6 +54,7 @@ class PendingTurn:
     lock: Any = field(default_factory=Lock)
     reads: dict = field(default_factory=dict)
     note: str | None = None
+    watchdog: Any = None
 
     def inhibit(self):
         with self.lock:

@@ -4283,6 +4283,28 @@ patches:
   - scripts/run_tests.sh tests/ci/test_stable_release_commit_threading.py
   - python3 -c "import pathlib, yaml; [yaml.safe_load(p.read_text()) for p in pathlib.Path('.github/workflows').glob('*.yml')]"
   retirement: Remove when deploy branches are cut from main on every release and the ci.yaml push trigger covers them, or when the deploy line is retired.
+
+- id: recovery-watchdog
+  kind: core
+  rationale: Reserve time for transport recovery before an eligible gateway or scheduled turn hits its inactivity
+    limit. Observe transient provider failures and inactivity aborts through final settlement on the original claim.
+  paths:
+  - agent/chat_completion_helpers.py
+  - agent/model_wait.py
+  - agent/recovery_watchdog.py
+  - agent/turn_api_error.py
+  - agent/turn_facade_lease.py
+  - cron/scheduler.py
+  - docs/unattended-resumption.md
+  - gateway/session_cron.py
+  - gateway/session_resumption.py
+  - gateway/session_settlement_recovery.py
+  - tests/agent/test_recovery_watchdog.py
+  - tests/gateway/fixtures/shared_authority_peer.py
+  - tests/gateway/test_session_authority.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
+  retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.
 - id: goal-rejected-claim-feedback
   kind: core
   rationale: Feed the goal judge's rejection reason into the agent's next continuation, show the judge
