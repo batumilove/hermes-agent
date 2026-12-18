@@ -158,6 +158,12 @@ def test_literal_hash_fences_close_like_commonmark(content, expected):
     assert escape_literal_hash_prefixes(content) == expected
 
 
+def test_unclosed_backticks_do_not_hide_a_pipe_table():
+    adapter = _make_adapter()
+    table = "```|b\n-|-\nc|d"
+    assert adapter._rich_message_payload("intro\n" + table)["markdown"] == "intro  \n" + table
+
+
 def test_rich_payload_is_linear_in_unclosed_backtick_runs():
     """A full rich-cap reply of unclosed backtick runs of distinct lengths (`a``a```a...) builds its
     payload in under one CPU second, excluding time other CI workers hold the CPU."""

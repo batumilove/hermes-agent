@@ -2994,6 +2994,14 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/test_policy_skill_fixtures.py
   retirement: Remove when upstream force-loads equivalent lifecycle and restart-window policy for every
     dispatcher-owned Kanban worker, preserving and de-duplicating per-task skills.
+- id: vercel-profile-test-cleanup
+  kind: operations
+  rationale: Stop test sandboxes before the next profile installs its HTTP recorder.
+  paths:
+  - tests/terminal_backends/test_vercel_sandbox_profile_credentials.py
+  tests:
+  - scripts/run_tests.sh tests/terminal_backends/test_vercel_sandbox_profile_credentials.py
+  retirement: Remove when upstream releases the test environments deterministically.
 - id: ci-load-flake-tolerant-timeouts
   kind: operations
   rationale: 'De-flake test-only timing contracts under saturated CI event loops: the telegram updater-stop
