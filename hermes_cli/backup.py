@@ -33,6 +33,8 @@ from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
     external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
+from hermes_cli.update_lock import RUNTIME_TREE_LOCK, runtime_tree_slot
+from hermes_cli.update_pause_record import retired_backup_claim
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
@@ -311,7 +313,7 @@ def _is_link_path(path: Path) -> bool:
 def _should_exclude(rel_path: Path) -> bool:
     """Return True if *rel_path* (relative to hermes root) should be skipped."""
     parts = rel_path.parts
-    if _in_excluded_root_dir(rel_path):
+    if parts == (RUNTIME_TREE_LOCK,) or _in_excluded_root_dir(rel_path):
         return True
     # ``hermes-agent`` only matches at the root level; nested same-named dirs are preserved.
     if any(p in _EXCLUDED_DIRS and (p != "hermes-agent" or p == parts[0]) for p in parts):
@@ -354,8 +356,6 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
                     continue
             yield fpath, rel
 
-
-# --- SQLite safe copy ---
 
 def _snapshot_db(src: Path, dst: Path) -> bool:
     """WAL-safe snapshot of the database *src* into *dst*: a store file through its store admin, any other database
@@ -414,12 +414,7 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
 def _write_zip_entries(
     zf: zipfile.ZipFile, files_to_add: list[tuple[Path, Path]], out_path: Path,
     *, on_db_failure, on_error, on_progress, track_bytes: bool) -> int:
-    """Add every ``(abs_path, rel_path)`` to *zf*, WAL-safe for ``*.db``; return bytes archived.
-
-    ``on_db_failure(rel_path)`` runs when a SQLite snapshot fails (may raise to abort);
-    ``on_error(rel_path, exc)`` records a read failure; ``on_progress(i)`` fires every 500 files;
-    ``track_bytes`` stats plain files for the size total.
-    """
+    """Archive selected files with WAL-safe DB snapshots and per-file error reporting."""
     total_bytes = 0
     for i, (abs_path, rel_path) in enumerate(files_to_add, 1):
         try:
@@ -435,7 +430,10 @@ def _write_zip_entries(
                 if track_bytes:
                     total_bytes += abs_path.stat().st_size
         except (PermissionError, OSError, ValueError) as exc:
-            on_error(rel_path, exc)
+            if not retired_backup_claim(abs_path, rel_path, exc):
+                on_error(rel_path, exc)
+            else:
+                logger.info("Backup observed a retired gateway update claim")
             continue
         if i % 500 == 0:
             on_progress(i)
@@ -514,7 +512,7 @@ def run_backup(args) -> bool:
         sys.exit(1)
 
     try:
-        with _backup_operation_lock(hermes_root):
+        with runtime_tree_slot(), _backup_operation_lock(hermes_root):
             return print_backup_residue(_run_backup_locked(args, hermes_root))
     except BackupInProgressError as exc:
         print(f"Error: {exc}")
@@ -630,7 +628,7 @@ def _import_skipped(rel: str) -> bool:
         parts = tuple(normalize_archive_parts(rel))
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
-    return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
+    return (parts == (RUNTIME_TREE_LOCK,) or parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
 
@@ -831,8 +829,9 @@ def _import_members(
     homes = {hermes_root}
     for member in members:
         rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-        if member.startswith(_EXTERNAL_PREFIX) or is_profile_staging(parts := Path(rel).parts):
+        if member.startswith(_EXTERNAL_PREFIX) or _import_skipped(rel):
             continue  # restored under $HOME, outside every runtime authority; a staging tree is never restored
+        parts = Path(rel).parts
         if len(parts) >= 3 and parts[0] == "profiles":
             home = hermes_root / parts[0] / parts[1]
             if home.resolve().is_relative_to(root_res):
@@ -1893,7 +1892,8 @@ def prune_quick_snapshots(
 def cmd_backup(args) -> None:
     """``hermes backup``: a full backup, or ``--quick`` a state snapshot."""
     if getattr(args, "quick", False):
-        run_quick_backup(args)
+        with runtime_tree_slot():
+            run_quick_backup(args)
     elif not run_backup(args):
         raise SystemExit(1)  # archive written but incomplete: never shell-success for a timer
 

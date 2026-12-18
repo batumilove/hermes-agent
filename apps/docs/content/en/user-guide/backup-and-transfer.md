@@ -13,6 +13,8 @@ description: "Back up your whole agent, or replace a Hermes Cloud agent with it,
 
 On a Webapp that Hermes Cloud itself serves, the section is called **Backup** and has only the backup. That tab already is a cloud agent.
 
+On POSIX, full and quick CLI backups and updates reserve `hermes-runtime-tree.lock` in the shared Hermes root. A competing command exits with status 2. Wait for the owner to finish before retrying. Leave the lock file in place. A missing updater claim is tolerated only for the current installation after checking the updater mutex and confirming no outstanding pause records or claims. Other unreadable data still makes the backup incomplete.
+
 ## Back up
 
 **Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes import <zip>`.

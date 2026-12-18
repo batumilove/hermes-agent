@@ -41,7 +41,9 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -617,6 +619,34 @@ def _live_update_elsewhere() -> bool:
     from hermes_cli import update_lock
     root = install_root()
     return not update_lock.holds_checkout_lock(root) and update_lock.update_in_progress(root)
+
+
+def retired_backup_claim(source: Path, relative: Path, error: BaseException) -> bool:
+    """A removed claim is disposable only after the updater has released all obligations."""
+    if not isinstance(error, FileNotFoundError) or len(relative.parts) != 1:
+        return False
+    record = record_path()
+    if source != record.parent / relative or not re.fullmatch(
+        re.escape(record.name) + r"\.[1-9][0-9]*\.[0-9a-f]{8}\.claim", relative.name
+    ):
+        return False
+    try:
+        mutex = record.with_name(MUTEX_NAME)
+        before = mutex.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+            return False
+        if hasattr(os, "geteuid") and before.st_uid != os.geteuid():
+            return False
+        if error.filename is not None and Path(error.filename) != source:
+            return False
+        with _mutex(wait_s=0):
+            # A transfer may replace a claim with another claim or a pause record.
+            names = os.listdir(record.parent)
+            return os.path.samestat(before, mutex.lstat()) and not any(
+                name.startswith(RECORD_STEM + ".") and name.endswith((".claim", ".json")) for name in names
+            )
+    except OSError:
+        return False
 
 
 def _claims(path: Path) -> list[Path]:

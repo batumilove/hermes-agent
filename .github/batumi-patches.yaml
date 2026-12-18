@@ -5,6 +5,21 @@ upstream:
   base_file: .github/upstream-base
   provenance_file: .github/upstream-sync-provenance.json
 patches:
+- id: backup-runtime-coordination
+  kind: core
+  rationale: Serialize CLI backups and updates with VM maintenance and verify retired gateway claims before tolerating disappearance.
+  paths:
+  - apps/docs/content/en/getting-started/updating.md
+  - apps/docs/content/en/user-guide/backup-and-transfer.md
+  - hermes_cli/backup.py
+  - hermes_cli/main.py
+  - hermes_cli/update_lock.py
+  - hermes_cli/update_pause_record.py
+  - tests/hermes_cli/test_backup_stability.py
+  - tests/hermes_cli/test_update_lifecycle_lease.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_backup_stability.py tests/hermes_cli/test_backup_proxy_token.py tests/hermes_cli/test_update_lifecycle_lease.py
+  retirement: Remove when upstream serializes backups with runtime maintenance and verifies claim retirement before skipping missing files.
 - id: gateway-drain-and-retry
   kind: core
   rationale: Refuse new webhook deliveries with a retry hint while draining and bound idle

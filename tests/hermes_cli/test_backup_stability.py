@@ -300,3 +300,67 @@ def test_quick_snapshot_publishes_where_directories_cannot_be_fsynced(tmp_path, 
 
     assert snapshot_id is not None
     assert (home / "state-snapshots" / snapshot_id / "config.yaml").is_file()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("quick", [False, True])
+def test_backup_refuses_runtime_tree_owner(tmp_path, monkeypatch, quick):
+    import fcntl
+    from argparse import Namespace
+    from hermes_cli import backup
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("{}")
+    target = tmp_path / "full.zip"
+    with (home / "hermes-runtime-tree.lock").open("ab") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(SystemExit) as refused:
+            backup.cmd_backup(Namespace(output=str(target), quick=quick))
+        assert refused.value.code == 2
+        assert not target.exists()
+
+
+@pytest.mark.parametrize("case", ["retired", "active", "ordinary", "nested", "denied", "other-install", "other-claim", "missing-mutex"])
+def test_backup_disappearing_claim_requires_retirement(tmp_path, monkeypatch, case):
+    import zipfile
+    from argparse import Namespace
+    from hermes_cli import backup, update_pause_record
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("{}")
+    record = update_pause_record.record_path()
+    assert record.parent == home
+    (home / update_pause_record.MUTEX_NAME).touch()
+    name = record.name + ".1234.a1b2c3d4.claim"
+    if case == "ordinary":
+        name = "user.claim"
+    if case == "other-install":
+        name = ".hermes-update-paused-gateways.ffffffffffff.json.1234.a1b2c3d4.claim"
+    leaf = (home / "skills" if case == "nested" else home) / name
+    leaf.parent.mkdir(exist_ok=True)
+    leaf.write_text("{}")
+    if case == "active":
+        record.write_text("{}")
+    if case == "other-claim":
+        (home / ".hermes-update-paused-gateways.ffffffffffff.json.456.abcdef01.claim").touch()
+    if case == "missing-mutex":
+        (home / update_pause_record.MUTEX_NAME).unlink()
+    original = backup._write_zip_file
+
+    def write(zf, path, arcname):
+        if path == leaf:
+            if case == "denied":
+                raise PermissionError("denied")
+            path.unlink()
+        return original(zf, path, arcname)
+
+    monkeypatch.setattr(backup, "_write_zip_file", write)
+    target = tmp_path / "backup.zip"
+    assert backup.run_backup(Namespace(output=str(target))) is (case == "retired")
+    with zipfile.ZipFile(target) as archive:
+        assert archive.read("config.yaml") == b"{}"
+        assert "hermes-runtime-tree.lock" not in archive.namelist()
