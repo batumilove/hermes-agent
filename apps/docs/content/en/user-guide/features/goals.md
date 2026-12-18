@@ -206,6 +206,7 @@ After every turn, Hermes calls an auxiliary model with:
 
 - The standing goal text
 - The agent's most recent final response (last ~4 KB of text)
+- When the session has one, a bounded digest of the newest tool calls and results recorded in the same session since goal creation (about a dozen rows, a few hundred characters each), marked as data to check the response against — so a bare "Goal complete" is judged by what the tools actually returned, and a tracker, ledger or ticket status ("accepted") is never evidence by itself
 - A system prompt telling the judge to reply with strict one-line JSON: `{"verdict": "done" | "blocked" | "needs_user" | "continue" | "wait", "reason": "<one-sentence rationale>"}` (wait verdicts add `wait_on_session` / `wait_on_pid` / `wait_for_seconds`; the legacy `{"done": <bool>, "reason": "..."}` shape is still accepted)
 
 The judge is deliberately conservative: it marks a goal `done` only when the response **explicitly** confirms the goal is complete with concrete evidence that the final deliverable was produced. Partial progress (remaining steps or plans to finish next), unavailable/unverified evidence (skipped or unshown checks), and transport/tool failures (timeouts, rate limits, 5xx/connection errors) are never marked `done`. When the agent can't go on, the judge says why, and the goal **pauses** instead of burning budget or being waved through as complete:
@@ -219,6 +220,16 @@ Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`.
 
 If the judge errors (network blip, malformed response, unavailable aux client), Hermes treats the verdict as `continue` — a broken judge never wedges progress. Consecutive parse failures and consecutive transport/client-availability failures (including an unavailable auxiliary client import) are tracked separately and auto-pause the goal with a configuration hint so a broken judge cannot burn the full turn budget. The **turn budget** remains the hard backstop.
 
+### Rejected completion claims
+
+When the judge returns `continue` after a completion claim, the next prompt includes a short, redacted reason and asks for concrete evidence. The active contract and any criteria added with `/goal add` stay in the prompt.
+
+For a bare reply such as “Goal complete,” Hermes checks for a passing gate or a tool result beyond a tracker status before accepting a positive verdict. A failed command or a truncated terminal result with an unknown exit code cannot support a bare claim. Include concrete verification in your reply if the relevant output is outside the recent transcript window.
+
+After **three equivalent rejections in a row**, Hermes pauses and reports what the judge found missing. Repeating “Goal complete” as “Done” counts as the same claim. A different test result in a short reply or a change to the latest non-tracker result restarts the count. Polling a ledger again does not hide an earlier test result or restart the count just because a ticket ID changed. The detector compares bounded text, so it can miss changes outside the excerpt.
+
+Use `/goal add <criterion>` to clarify acceptance, `/goal gate add <command>` to require a check, or `/goal resume` to start a fresh round. A failing gate still runs before the judge. Parse and transport failures do not count as rejections.
+
 ### Turn budget
 
 Default is 20 continuation turns (`goals.max_turns` in `config.yaml`). When the budget is hit, Hermes auto-pauses and tells you exactly how to proceed:
@@ -227,7 +238,7 @@ Default is 20 continuation turns (`goals.max_turns` in `config.yaml`). When the 
 ⏸ Goal paused — 20/20 turns used. Use /goal resume to keep going, or /goal clear to stop.
 ```
 
-`/goal resume` resets the counter to zero, so you can keep going in measured chunks.
+`/goal resume` resets the counter to zero and advances the round shown in goal status. Replacing a goal with `/goal <text>` starts at round one. Both actions log the budget change. The gateway discards a late verdict if the stored goal changed while the judge was running, preserving newer turn counts and criteria. If a state write fails, a warning is logged and reloading may show an older count.
 
 ### User messages always preempt
 

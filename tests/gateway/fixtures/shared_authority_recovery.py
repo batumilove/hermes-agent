@@ -109,6 +109,34 @@ async def recover_probe(runner, adapter, source, peer):
     assert wrong[safe_sid] == 'admission_conflict', wrong
     assert rows(authority, safe_sid) == initial
     assert not peer.requests
+    if os.getenv('RESUME_CASE') in ('model', 'read'):
+        peer.release.set()
+        original = before['blocked']
+        prior = rows(authority, blocked_sid)
+        assert [r['status'] for r in prior[-2:]] in (['queued', 'queued'], ['terminal', 'terminal']), prior
+        await authority.recover_native_sessions([binding, (blocked_sid, source, adapter)])
+        for sid in (safe_sid, blocked_sid):
+            task = authority.sessions[sid].task
+            if task:
+                await asyncio.wait_for(task, 35)
+        after = rows(authority, blocked_sid)
+        assert [(r['admission_id'],r['payload']) for r in after] == [(r['admission_id'],r['payload']) for r in original]
+        assert all(r['outcome'] == 'completed' for r in after[-2:]), after
+        if prior[-1]['status'] == 'queued':
+            assert after[-2]['generation'] > original[-2]['generation']
+            last = [next(m['content'] for m in reversed(q['messages']) if m['role']=='user') for q in peer.requests]
+            assert 'BLOCK_FIFO_CRASH' in str(next(v for v in last if 'RECOVER_EXACTLY_ONCE' not in str(v))), last
+            assert any('UNKNOWN_FOLLOWER' in str(v) for v in last)
+            if os.getenv('RESUME_CASE') == 'read':
+                outputs = [m['content'] for q in peer.requests for m in q['messages'] if m['role'] == 'tool']
+                assert 'VERIFIED_INVENTORY_620' in str(outputs), outputs
+                assert 'SECOND_READ_SHOULD_NOT_HAPPEN' not in str(outputs)
+            assert any('Resume the interrupted request' in json.dumps(q) for q in peer.requests)
+            assert any(d['chat_id']=='fixture-chat' and 'LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+        else:
+            assert not adapter.deliveries
+        Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps({'model_calls':len(peer.requests)}))
+        return
     recovered = await authority.recover_native_sessions([binding, (blocked_sid, source, adapter)])
     assert recovered[blocked_sid] == 'unknown_execution', recovered
     task = authority.sessions[safe_sid].task

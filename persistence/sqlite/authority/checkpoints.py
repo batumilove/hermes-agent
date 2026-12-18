@@ -18,6 +18,7 @@ from persistence.core.canonical import canonical_dumps
 from persistence.core.errors import AuthorityRefusal
 
 from .._backend import SQLiteStore, register_repository
+from ._turn_resumption import TurnResumption
 from ._runtime import _admission, _epoch, _session, refused
 
 __all__ = ["SQLiteCheckpointRepository"]
@@ -287,7 +288,7 @@ def _advance(conn, *, epoch: int, admission_id: str, generation: int, readbacks,
     return ResumeOutcome("ready", None, None), None
 
 
-class SQLiteCheckpointRepository:
+class SQLiteCheckpointRepository(TurnResumption):
     """The continuity checkpoints of the bound profile's ``state.db``."""
 
     def __init__(self, store: SQLiteStore) -> None:

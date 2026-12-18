@@ -194,3 +194,57 @@ def test_draining_owner_still_answers_status_and_cancel_of_admitted_cron_work(tm
         asyncio.run(probe())
     finally:
         db.close()
+
+
+@pytest.mark.asyncio
+async def test_boot_automatically_finishes_verified_cron_fire(tmp_path, monkeypatch):
+    """A lost owner's completed child carries through queue recovery and terminal publication."""
+    from cron import jobs, scheduler
+    from gateway import session_cron
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_local_startup import recover_local_sessions_async
+    from persistence.authority.checkpoints import CheckpointStep
+    from persistence.authority.coordination import OwnerStamp
+    import time
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_UNATTENDED_RESUME", "1")
+    monkeypatch.setattr(jobs, "get_job", lambda jid: {"id": jid, "prompt": "finish inventory", "model": "fixture"})
+    calls = []
+
+    def run_job(job, *, extra_prompt, execution_id, cancel_event):
+        calls.append((job["id"], execution_id, extra_prompt))
+        return True, "doc", "inventory complete", None
+
+    monkeypatch.setattr(scheduler, "run_job", run_job)
+    runner = GatewayRunner(GatewayConfig())
+    first = await initialize_session_authority(runner, profile_id="default", instance_id="before")
+    monkeypatch.setattr(first, "_schedule", lambda ref: None)
+    receipt = await session_cron.operation(first, "submit", {
+        "job_id": "inventory", "request_id": "fire1", "extra_prompt": "use the count"})
+    sid = receipt["session_id"]
+    store = first.persistence
+    claimed = store.admissions.claim(epoch=first.epoch, session_id=sid)
+    key = dict(epoch=first.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+    store.checkpoints.register(**key, steps=[CheckpointStep("child", "d1")], expires_at=time.time() + 3600)
+    store.coordination.record_delegation_dispatch(
+        delegation_id="d1", origin_session="agent:main:local:dm:inventory", origin_ui_session_id="",
+        parent_session_id=sid, dispatched_at=1.0, owner=OwnerStamp(pid=1, started_at=1),
+        task={}, origin_session_id=sid)
+    store.coordination.record_delegation_completion(
+        delegation_id="d1", state="completed", completed_at=2.0, event={}, result={"count": 42})
+    store.checkpoints.model_wait(**key, waiting=True, children=1)
+    for instance in ("after", "again"):
+        runner = GatewayRunner(GatewayConfig())
+        owner = await initialize_session_authority(runner, profile_id="default", instance_id=instance)
+        await recover_local_sessions_async(owner, schedule=True)
+        task = owner.sessions[sid].task
+        if task:
+            await asyncio.wait_for(task, 20)
+        state = await session_cron.operation(owner, "status", receipt)
+        assert state["status"] == "terminal" and state["result"][2] == "inventory complete", state
+    assert len(calls) == 1
+    assert calls[0][:2] == ("inventory", "fire1")
+    assert "use the count" in calls[0][2] and '"count": 42' in calls[0][2]

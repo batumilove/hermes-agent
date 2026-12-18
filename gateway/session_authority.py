@@ -1316,6 +1316,8 @@ class SessionAuthority:
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        from gateway.session_resumption import prevent_resumption
+        await prevent_resumption(self, ref, generation)
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):
@@ -1946,6 +1948,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # budget, and a store failure there is logged and never holds up boot.
     from gateway.session_continuity import continuity_at_boot, log_continuity_metrics, resume_recovered_plans, set_dispatch_hook
     await continuity_at_boot(resume_recovered_plans, persistence, epoch)
+    from gateway.session_resumption import resume_waiting_turns
+    await continuity_at_boot(resume_waiting_turns, persistence, epoch)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)

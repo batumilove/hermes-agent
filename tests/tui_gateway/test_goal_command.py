@@ -117,7 +117,13 @@ class _InlineThread:
 def turn_env(server, monkeypatch, tmp_path):
     """Neutralize side paths unrelated to post-turn goal continuation."""
     emitted = []
-    monkeypatch.setattr(server.threading, "Thread", _InlineThread)
+    # Only run the prompt worker inline. SQLite's Darwin scan needs a real thread.
+    def start_work(target, *, name, session):
+        worker = _InlineThread(target=target)
+        worker.start()
+        return worker
+
+    monkeypatch.setattr(server, "_start_session_work", start_work)
     monkeypatch.setattr(
         server,
         "_emit",
