@@ -133,7 +133,7 @@ class _SessionDBAttributedLock:
     @staticmethod
     def _infer_kind(operation: str) -> str:
         lowered = operation.lower()
-        if operation == "_read_ctx" or lowered.startswith(
+        if operation in ("_read_ctx", "_read_ctx_gen") or lowered.startswith(
             ("get_", "list_", "load_", "search_", "find_", "count_", "has_", "is_")
         ):
             return "read"

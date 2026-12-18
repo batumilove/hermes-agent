@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -148,6 +149,18 @@ async def test_dispatch_uses_authoritative_admission_with_stable_id_and_is_idemp
     async def fake_admit(runner, adp, s, text, producer, metadata=None, *, request_id=None, replay=None, **_kw):
         assert producer == "goal-continuation"
         assert request_id == pending.identity
+        # A later turn in the same round shares this wake. A budget reset or
+        # session rotation needs a distinct wake, even with the same prompt.
+        def waiting(sid, round_number):
+            identity = goal_continuation_identity(sid, mgr.state.created_at, mgr.state.turns_used + 1, round_number)
+            return _kw["coalesce"](SimpleNamespace(
+                principal_id="automation:" + entry.session_key,
+                request_id=json.dumps([producer, entry.session_key, identity]), payload={"text": text},
+            ))
+
+        assert waiting(entry.session_id, mgr.state.round)
+        assert not waiting(entry.session_id, mgr.state.round + 1)
+        assert not waiting("different-session", mgr.state.round)
         admitted_ids.append(request_id)
         if replay is not None:
             replay.created = len(admitted_ids) == 1
@@ -479,3 +492,64 @@ def test_fresh_round_does_not_reuse_an_old_admission(hermes_home):
     from hermes_cli.goals.continuation import mark_continuation_admitted
     assert not mark_continuation_admitted(sid, first.identity)
     assert not GoalManager(sid).state.pending_continuation.admitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["unknown", "terminal", "stopped", "stopped_before_fallback", "stale_generation", "no_drain"])
+async def test_shared_wake_recovery_and_route_fences(hermes_home, case):
+    src = _telegram_source()
+    entry = _make_entry(src)
+    sid = entry.session_id
+    mgr = GoalManager(sid)
+    mgr.set("ship cleanly")
+    with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "next", False, None, False)):
+        mgr.evaluate_after_turn("first turn")
+        first = mgr.state.pending_continuation.identity
+        mgr.evaluate_after_turn("next turn")
+    pending = mgr.state.pending_continuation
+    assert first != pending.identity
+    runner = MagicMock()
+    runner._session_key_for_source.return_value = entry.session_key
+    runner._route_stop_epoch.return_value = 2 if case == "stopped" else 1
+    runner._adapter_drains_after_turn.return_value = False
+    runner.session_store.lookup_by_session_id.return_value = entry
+    runner._restored_source.return_value = src
+    runner._send_goal_status_notice = AsyncMock()
+    row = SimpleNamespace(request_id=json.dumps(["goal-continuation", entry.session_key, first]),
+                          status=case, outcome="failed", principal_id="automation:" + entry.session_key)
+    store = SimpleNamespace(admissions=SimpleNamespace(list=lambda **kw: [row]))
+
+    async def admit(*args, replay, coalesce, **kwargs):
+        if case == "stale_generation":
+            raise AuthorityRefusal("stale_generation", field="route")
+        if case == "stopped_before_fallback":
+            runner._route_stop_epoch.return_value = 2
+            return False
+        if case == "no_drain":
+            return False
+        assert coalesce(row)
+        replay.created = False
+        replay.coalesced_request_id = row.request_id
+        return True
+
+    with (patch("gateway.session_authorities.active_authority", return_value=MagicMock()),
+          patch("gateway.session_persistence.authority_persistence", return_value=store),
+          patch("gateway.session_automation.admit_route_wake", side_effect=admit) as submit):
+        outcome = await dispatch_goal_continuation(
+            runner, session_entry=entry, source=src, mgr=mgr, pending=pending, stop_epoch=1)
+        if case == "no_drain":
+            assert outcome == "deferred"
+            runner._enqueue_fifo.assert_not_called()
+            assert GoalManager(sid).state.pending_continuation is not None
+            return
+        if case in ("stopped", "stopped_before_fallback", "stale_generation"):
+            assert outcome == "stale"
+            assert GoalManager(sid).state.pending_continuation is None
+            assert await recover_pending_goal_continuations(runner) == []
+            assert submit.await_count == int(case != "stopped")
+            return
+        assert outcome == "admitted"
+        expected = "paused_unknown_admission" if case == "unknown" else "paused_terminal_failure"
+        assert await recover_pending_goal_continuations(runner) == [(sid, expected)]
+        assert submit.await_count == 1
+        assert GoalManager(sid).state.status == "paused"

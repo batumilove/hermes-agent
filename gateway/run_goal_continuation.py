@@ -20,6 +20,7 @@ from gateway.run_watchers_idle import has_buffered_input
 from hermes_cli.goals.continuation import (
     PendingGoalContinuation,
     clear_pending_continuation,
+    durable_goal_round,
     goal_continuation_identity,
     list_pending_goal_continuations,
     mark_continuation_admitted,
@@ -74,6 +75,7 @@ async def dispatch_goal_continuation(
     pending: PendingGoalContinuation,
     now: Optional[float] = None,
     from_watcher: bool = False,
+    stop_epoch: Optional[int] = None,
 ) -> str:
     """Dispatch one durable goal continuation via authority admission or adapter FIFO."""
     state = mgr.state
@@ -81,6 +83,10 @@ async def dispatch_goal_continuation(
         return "stale"
     expected_id = goal_continuation_identity(session_entry.session_id, state.created_at, state.turns_used, state.round)
     if pending.identity != expected_id:
+        return "stale"
+
+    if stop_epoch is not None and runner._route_stop_epoch(session_entry.session_key) != stop_epoch:
+        clear_pending_continuation(session_entry.session_id, pending.identity)
         return "stale"
 
     from agent.estop import check_paused
@@ -126,8 +132,24 @@ async def dispatch_goal_continuation(
                 now=now,
             )
 
+    return await _enqueue_continuation(
+        runner, session_entry, source, state, pending, adapter, session_key, stop_epoch, from_watcher, now,
+    )
+
+
+async def _enqueue_continuation(runner, session_entry, source, state, pending, adapter, session_key,
+                                stop_epoch, from_watcher, now):
     from gateway.session_authorities import active_authority
-    from gateway.session_automation import AdmissionReplay, admit_route_wake
+    from gateway.session_automation import AdmissionReplay, admit_route_wake, goal_wake_round
+    from gateway.run_goals import goal_round_key
+
+    round_key = goal_round_key(state)
+    durable_round = durable_goal_round(session_entry.session_id, state)
+
+    def waiting(row):
+        is_goal, key = goal_wake_round(row.request_id)
+        return (is_goal and session_key is not None and row.principal_id == "automation:" + session_key
+                and (key in (round_key, durable_round) or (key is None and row.payload.get("text") == pending.prompt)))
 
     authority = active_authority(runner)
     if authority is not None and (adapter is not None or getattr(source, "platform", None) == Platform.LOCAL):
@@ -140,9 +162,12 @@ async def dispatch_goal_continuation(
                 pending.prompt,
                 "goal-continuation",
                 request_id=pending.identity,
-                replay=replay,
+                replay=replay, coalesce=waiting, stop_epoch=stop_epoch,
             )
         except Exception as exc:  # health: allow BLE001 -- transient/permanent admission errors must back off or pause cleanly
+            if isinstance(exc, AuthorityRefusal) and exc.reason == "stale_generation":
+                clear_pending_continuation(session_entry.session_id, pending.identity)
+                return "stale"
             permanent = isinstance(exc, AuthorityRefusal) and exc.reason in _PERMANENT_REFUSAL_REASONS
             reason = exc.reason if isinstance(exc, AuthorityRefusal) else f"{type(exc).__name__}: {exc}"
             return await _fail_and_maybe_notify(
@@ -155,11 +180,24 @@ async def dispatch_goal_continuation(
                 now=now,
             )
         if admitted:
-            mark_continuation_admitted(session_entry.session_id, pending.identity)
+            mark_continuation_admitted(
+                session_entry.session_id, pending.identity, coalesced_request_id=replay.coalesced_request_id,
+            )
             return "admitted"
 
+    # A route can be fenced while admission is resolving its envelope, before a write runs.
+    if stop_epoch is not None and runner._route_stop_epoch(session_entry.session_key) != stop_epoch:
+        clear_pending_continuation(session_entry.session_id, pending.identity)
+        return "stale"
     if adapter is not None and session_key:
+        if not from_watcher and (source.platform == Platform.LOCAL or not runner._adapter_drains_after_turn(session_key)):
+            return "deferred"
+        queued = getattr(adapter, "_pending_messages", {}).get(session_key)
+        if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
+               for e in (queued, *(runner._overflow_queue(session_key) or ()))):
+            return "enqueued_fifo"
         event = runner._synthetic_prompt_event(source, pending.prompt)
+        event._goal_round = round_key
         event._goal_origin = (session_entry.session_id, state.created_at, state.turns_used, state.round)
         runner._enqueue_fifo(session_key, event, adapter)
         return "enqueued_fifo"
@@ -185,7 +223,7 @@ def _request_id_matches_identity(request_id: str, identity: str) -> bool:
     return isinstance(parsed, list) and bool(parsed) and parsed[-1] == identity
 
 
-def _matching_admissions(runner: Any, session_id: str, identity: str) -> Optional[list[Any]]:
+def _matching_admissions(runner: Any, session_id: str, pending: PendingGoalContinuation) -> Optional[list[Any]]:
     from gateway.session_authorities import active_authority
     from gateway.session_persistence import authority_persistence
 
@@ -197,7 +235,10 @@ def _matching_admissions(runner: Any, session_id: str, identity: str) -> Optiona
         return None
     owner = authority.logical_owner(session_id)
     rows = store.admissions.list(session_id=owner, pending_only=False)
-    return [r for r in rows if _request_id_matches_identity(str(getattr(r, "request_id", "") or ""), identity)]
+    # A coalesced wake is settled by the exact queued row it joined, even after restart.
+    if pending.coalesced_request_id:
+        return [r for r in rows if r.request_id == pending.coalesced_request_id]
+    return [r for r in rows if _request_id_matches_identity(str(getattr(r, "request_id", "") or ""), pending.identity)]
 
 
 async def recover_pending_goal_continuations(
@@ -232,7 +273,7 @@ async def recover_pending_goal_continuations(
 
         # Always check authoritative admissions (even when pending.admitted is False) to catch
         # crashes between admit_route_wake commit and mark_continuation_admitted.
-        matched = _matching_admissions(runner, sid, pending.identity)
+        matched = _matching_admissions(runner, sid, pending)
         if matched:
             statuses = {str(getattr(r, "status", "") or "") for r in matched}
             if "unknown" in statuses:
