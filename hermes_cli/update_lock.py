@@ -105,6 +105,38 @@ def update_marker_path() -> Path:
     return get_default_hermes_root() / MARKER_NAME
 
 
+RUNTIME_TREE_LOCK = "hermes-runtime-tree.lock"
+
+
+@contextmanager
+def runtime_tree_slot():
+    """Serialize CLI maintenance with POSIX backup producers across all profiles.
+
+    Only the outer command takes this slot. Its own pre-update snapshots still
+    take their normal per-home backup locks without trying to reacquire it.
+    """
+    if os.name != "posix":
+        yield
+        return
+    path = update_marker_path().with_name(RUNTIME_TREE_LOCK)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("Unsafe Hermes runtime tree lock")
+        if hasattr(os, "geteuid") and info.st_uid != os.geteuid():
+            raise OSError("Foreign Hermes runtime tree lock")
+        if not _try_lock(fd):
+            print("Hermes maintenance is busy. Retry after the current backup or update finishes.", file=sys.stderr)
+            raise SystemExit(UPDATE_EXIT_CONCURRENT)
+        if not os.path.samestat(info, path.lstat()):
+            raise OSError("Hermes runtime tree lock changed")
+        yield
+    finally:
+        os.close(fd)
+
+
 def _default_install_root() -> Path:
     return Path(__file__).resolve().parents[1]
 

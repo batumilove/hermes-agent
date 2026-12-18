@@ -194,3 +194,24 @@ def test_update_preserves_existing_behavior_when_posix_leases_are_unavailable(
 
     assert "impl" in events
     assert "lifecycle coordination is unavailable" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.platforms("posix")
+def test_external_backup_excludes_cli_update_before_checkout(tmp_path, monkeypatch):
+    import fcntl
+
+    events = []
+    _isolate_update_boundary(monkeypatch, events)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.lifecycle_coordination.acquire_cli_lifecycle_transaction",
+                        lambda **kw: _Lease(events))
+    monkeypatch.setattr(update_cmd, "_cmd_update_impl", lambda *a, **kw: events.append("mutated"))
+    with (tmp_path / "hermes-runtime-tree.lock").open("ab") as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(SystemExit) as refused:
+            hermes_main.cmd_update(_args())
+        assert refused.value.code == 2
+        assert "update-lock-acquire" not in events
+        assert "mutated" not in events
+    hermes_main.cmd_update(_args())
+    assert events.count("mutated") == 1

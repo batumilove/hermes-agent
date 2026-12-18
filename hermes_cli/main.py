@@ -2094,16 +2094,15 @@ def cmd_update(args):
         return
     gateway_mode = getattr(args, "gateway", False)
 
-    _update_io_state = _install_hangup_protection(gateway_mode=gateway_mode)
-    # Cross-process mutual exclusion: dashboard Update button, Tauri updater
-    # and this command all mutate one checkout; two at once strand it
-    # half-updated. Shares the marker the Tauri/Electron updaters already use.
-    from hermes_cli.update_lock import (
-        UPDATE_EXIT_CONCURRENT,
-        UpdateLock,
-        describe_holder,
-    )
+    from hermes_cli.update_lock import runtime_tree_slot
 
+    with runtime_tree_slot():
+        _update_with_checkout_lock(args, gateway_mode)
+
+
+def _update_with_checkout_lock(args, gateway_mode):
+    _update_io_state = _install_hangup_protection(gateway_mode=gateway_mode)
+    from hermes_cli.update_lock import UPDATE_EXIT_CONCURRENT, UpdateLock, describe_holder
     _update_lock = UpdateLock(install_root=PROJECT_ROOT)
     if not _update_lock.acquire():
         print(describe_holder(_update_lock.holder))

@@ -39,6 +39,8 @@ the incompatibility. After an update, verify its receipt and warnings, the loade
 runtime identity, service health and the changed behavior. The updater's recovery
 coverage is version-specific; do not promise complete automatic rollback.
 
+On POSIX, full and quick CLI backups and updates reserve `hermes-runtime-tree.lock` in the shared Hermes root. A competing command exits with status 2. Wait for the owner to finish before retrying. Leave the lock file in place. Updater-owned snapshots run inside this reservation.
+
 ### Verifying a shared gateway update
 
 Identify the installation used by the running service before updating it. The
