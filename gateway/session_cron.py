@@ -235,6 +235,8 @@ async def operation(authority, name, params, actor=None):
             # The claim commits before execute() registers its event; latching the
             # cancellation on the admission here means that window cannot lose it.
             _cancellations(authority).setdefault(row['admission_id'], threading.Event()).set()
+            from gateway.session_resumption import prevent_resumption
+            await prevent_resumption(authority, ref, row['generation'])
         return {'ok': True}
     result, flags = None, {}
     if row['status'] == 'terminal':
@@ -357,8 +359,16 @@ async def execute(authority, ref, row, policy):
             # The forwarded ``cron.cancel`` carries no reason, so the operator's marker is read here
             # first: a stopped agent run reports "cancelled on request", not a lost fire claim.
             stop = _CombinedCancelEvent(CancelRequest(execution_id), cancel)
-            result = await asyncio.to_thread(_run_identified, run_job, job, execution_id,
-                                             extra_prompt=data['extra_prompt'], cancel_event=stop)
+            from gateway.session_resumption import enabled, resumable_turn
+            # Never replay a preflight script, monitor or a script-only fire.
+            from cron.monitor import job_has_monitor
+            allowed = enabled() and not (job.get('script') or job.get('no_agent') or job_has_monitor(job))
+            async with resumable_turn(authority, ref, row, allowed=allowed) as turn:
+                extra = data['extra_prompt']
+                if turn and turn.note:
+                    extra = (extra or '') + '\n\n' + turn.note
+                result = await asyncio.to_thread(_run_identified, run_job, job, execution_id,
+                                                 extra_prompt=extra, cancel_event=stop)
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.
         flags = {key: job[key] for key in RUN_JOB_FLAGS if key in job}
