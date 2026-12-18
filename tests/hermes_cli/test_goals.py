@@ -1124,3 +1124,119 @@ def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_hom
         mgr.evaluate_after_turn("finished the old work")
     stored = goals.load_goal(sid)
     assert (stored.goal, stored.status, stored.turns_used, mgr.superseded) == ("new objective", "active", 0, True)
+
+
+class TestBlockerCheckRobustness:
+    """A waits-on-you goal's reply check, its resume, and who wins a race with a manual command (#171756)."""
+
+    @staticmethod
+    def _paused_on_user(sid):
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id=sid)
+        mgr.set("drive the three chat apps over VNC")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("needs_user", "sign in to ChatGPT over VNC", False, None, False)):
+            mgr.evaluate_after_turn("I need you to sign in to ChatGPT over VNC first.")
+        return mgr
+
+    def test_a_failed_blocker_check_counts_no_miss_and_says_so(self, hermes_home):
+        """A judge that did not answer (timeout, API error, bad JSON) is not evidence the user is still
+        blocked: no miss toward the three-check hold, the pause stays, and the notice says so."""
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("judge-down-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("", "judge unavailable", True, None, False)):
+            first = mgr.evaluate_after_turn("done, continue")
+        assert (first["verdict"], first["status"], first["should_continue"]) == ("needs_user", "paused", False)
+        assert first["message"] == ("⏸ Still waiting on you — the check could not run (the judge did not answer); "
+                                    "reply again or /goal resume.")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("", "HTTP 500", False, None, True)):
+            second = mgr.evaluate_after_turn("done, continue")
+        assert second["message"].startswith("⏸ Still waiting on you")
+        stored = load_goal("judge-down-sid")
+        assert stored.status == "paused" and stored.blocker_checks == 0
+        assert "waiting on you" in (stored.paused_reason or "")
+
+    def test_a_cleared_blocker_shows_the_clearing_response_to_one_judge_call(self, hermes_home):
+        """The resuming turn tends to be a bare confirmation; its judge sees what the clearing turn produced
+        exactly once, so a deliverable written in the reply turn is not judged as missing."""
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "signed in", False, None, False)):
+            decision = mgr.evaluate_after_turn("Signed in over VNC; the three apps are open.")
+        assert (decision["verdict"], decision["should_continue"]) == ("cleared", True)
+        assert "restate the final deliverable" in decision["continuation_prompt"]
+        stored = load_goal("resume-context-sid")
+        assert (stored.status, stored.turns_used) == ("active", 1)
+        assert stored.resume_context == "Signed in over VNC; the three apps are open."
+
+        seen: list[str] = []
+
+        def judge(_goal, response, **_k):
+            seen.append(response)
+            return ("continue", "keep going", False, None, False) if len(seen) == 1 else ("done", "shown", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge):
+            mgr.evaluate_after_turn("Goal complete.")
+            assert load_goal("resume-context-sid").resume_context is None  # consumed by that one call
+            mgr.evaluate_after_turn("The three apps are open.")
+        assert "Context: the user has since provided" in seen[0] and "Signed in over VNC" in seen[0]
+        assert "Context:" not in seen[1] and seen[1].startswith("The three apps are open.")
+
+    def test_a_clearing_response_that_is_a_str_subclass_with_fields_still_saves(self, hermes_home):
+        """The gateway hands the post-turn hook its final response as a str subclass carrying required
+        fields; stored as given it broke the stored state's deep copy and the resume never saved."""
+        from hermes_cli.goals.manager import load_goal
+
+        class Handoff(str):
+            """Like gateway.post_response.FinalResponseHandoff: a str subclass whose __new__ needs its text."""
+            runner: object = None
+
+            def __new__(cls, text: str, **kwargs):
+                value = super().__new__(cls, text)
+                value.runner = kwargs.get("runner")
+                return value
+
+        handoff = Handoff("Signed in over VNC.")
+        assert isinstance(handoff, str) and type(handoff) is not str
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "signed in", False, None, False)):
+            decision = mgr.evaluate_after_turn(handoff)
+        assert (decision["verdict"], mgr.superseded) == ("cleared", False)
+        stored = load_goal("resume-context-sid")
+        assert stored.status == "active"
+        assert type(stored.resume_context) is str and stored.resume_context == "Signed in over VNC."
+
+    def test_a_manual_pause_during_the_judge_wins(self, hermes_home):
+        """/goal pause sent while the judge runs is not undone by the verdict."""
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = GoalManager(session_id="pause-race-sid")
+        mgr.set("ship the benchmark")
+
+        def pause_mid_judge(*_args, **_kwargs):
+            GoalManager(session_id="pause-race-sid").pause()
+            return ("done", "the benchmark shipped", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=pause_mid_judge):
+            decision = mgr.evaluate_after_turn("Benchmark shipped.")
+        assert (decision["verdict"], decision["should_continue"], decision["message"]) == ("superseded", False, "")
+        stored = load_goal("pause-race-sid")
+        assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
+        assert stored.last_verdict != "done"
+
+    def test_resume_resets_the_judge_failure_streaks(self, hermes_home):
+        """A goal paused for a broken judge gets its full retry budget again on resume."""
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = GoalManager(session_id="streak-sid")
+        mgr.set("ship the benchmark")
+        mgr.state.consecutive_parse_failures, mgr.state.consecutive_transport_failures = 2, 3
+        mgr._save()
+        mgr.resume()
+        stored = load_goal("streak-sid")
+        assert stored.status == "active"
+        assert (stored.consecutive_parse_failures, stored.consecutive_transport_failures) == (0, 0)

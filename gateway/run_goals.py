@@ -546,7 +546,8 @@ class GatewayGoalsMixin:
                            final_response="" if failed else final_text,
                            run_generation=turn_run_generation(event))
             except Exception as exc:
-                logger.debug("%s hook failed: %s", label, exc)
+                # A swallowed goal-continuation failure reads as "the loop stopped" with no trace at all.
+                logger.warning("%s hook failed: %s", label, exc, exc_info=True)
         await self._publish_local_control(source, only_if_present=True)
 
     async def _publish_local_control(self, source: Any, *, only_if_present: bool = False) -> None:
