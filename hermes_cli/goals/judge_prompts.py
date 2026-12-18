@@ -41,13 +41,6 @@ JUDGE_SYSTEM_PROMPT = (
     "WAIT — the goal is NOT done, but the next step is to wait for async "
     "work to finish rather than act again. Choose this ONLY when the agent's "
     "progress is genuinely gated on something running on its own:\n"
-    "- A background process listed below is still running AND the response "
-    "shows the agent is waiting on its result (e.g. a CI poller, build, "
-    "test run, deploy). If the process has a session id, return it in "
-    "``wait_on_session`` — that releases when the process exits OR its "
-    "watch_patterns trigger fires (use this for a long-lived watcher that "
-    "signals mid-run and may never exit). Otherwise return its pid in "
-    "``wait_on_pid`` (releases on exit only).\n"
     "- The agent says it is rate-limited / backing off / must wait a fixed "
     "period — return seconds in ``wait_for_seconds``.\n"
     "- The agent has delegated subagents still running (stated below as "
@@ -56,7 +49,7 @@ JUDGE_SYSTEM_PROMPT = (
     "1800. Their results wake the agent on their own; re-poking it now only "
     "produces a status recap.\n"
     "Picking WAIT parks the loop without burning a turn; it resumes "
-    "automatically when the pid exits or the time elapses. Do NOT pick WAIT "
+    "automatically when the time elapses. Do NOT pick WAIT "
     "just because work remains — only when re-poking now would be pure "
     "busy-work because the agent can't progress until the async thing "
     "finishes.\n\n"
@@ -67,8 +60,6 @@ JUDGE_SYSTEM_PROMPT = (
     '{"verdict": "blocked", "reason": "<one sentence>"}\n'
     '{"verdict": "needs_user", "reason": "<one sentence: what the user must do>"}\n'
     '{"verdict": "continue", "reason": "<one sentence>"}\n'
-    '{"verdict": "wait", "wait_on_session": "<id>", "reason": "<one sentence>"}\n'
-    '{"verdict": "wait", "wait_on_pid": <int>, "reason": "<one sentence>"}\n'
     '{"verdict": "wait", "wait_for_seconds": <int>, "reason": "<one sentence>"}\n'
     "The legacy shape {\"done\": <true|false>, \"reason\": \"...\"} is still "
     "accepted (true=done, false=continue)."
@@ -78,12 +69,6 @@ JUDGE_SYSTEM_PROMPT = (
 JUDGE_DELEGATIONS_BLOCK_TEMPLATE = (
     "Active delegations: the agent has {count} delegated subagent batch(es) still running; "
     "their results are delivered to it automatically when they finish.\n\n"
-)
-
-# Judge prompt block listing running background processes (WAIT vs CONTINUE, which pid).
-JUDGE_BACKGROUND_BLOCK_TEMPLATE = (
-    "Background processes the agent currently has running (it may be waiting "
-    "on one of these):\n{background_lines}\n\n"
 )
 
 JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE = (
@@ -116,8 +101,7 @@ JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "met' or 'implying it was done' — require specific evidence (a "
     "file contents excerpt, an output line, a command result). If "
     "ANY criterion lacks specific evidence in the response, the goal "
-    "is NOT done — return CONTINUE (or WAIT if blocked on a listed "
-    "background process).\n\n"
+    "is NOT done — return CONTINUE (or WAIT for a timed back-off).\n\n"
     "Is the goal AND every additional criterion satisfied?"
 )
 

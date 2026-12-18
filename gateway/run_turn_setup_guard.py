@@ -123,6 +123,8 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     ``(None, reply)`` when the turn ends here. A deadline ends it with a visible resend notice, so
     a person's message is never dropped silently; a /stop or /new answers for itself."""
     turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
+    event._setup_ended = False
+    session_entry = None
     try:
         async with preagent_setup_guard(runner, quick_key):
             resolved = await runner._hmwa_resolve_session(event, source)
@@ -160,20 +162,29 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
             turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
+        # Cancellation doesn't end a session-store worker. Hooks may finish a loop tick
+        # with an already resolved entry, but must never wait for that worker again.
+        event._setup_ended = True
+        event._ended_setup_entry = session_entry
         runner._clear_session_env([])  # prepare may have bound them before the hang
-        from gateway.session_results import execution_result, record_unexecuted_failure
-        if isinstance(ended, PreagentSetupStopped):
-            captured = execution_result.get()
-            if captured is not None:  # a claimed admission settles interrupted, as the Stop would have
-                captured['result'] = {'final_response': '', 'messages': [], 'interrupted': True}
-        else:
-            # The turn never ran: a failed result, so /goal never grades the resend notice as an
-            # answer (``_turn_failed``) and the admission does not settle "completed".
-            record_unexecuted_failure(t("gateway.busy.setup_timeout"))
-        from gateway.bot_peer_notices import automatic_notices_allowed
-        timed_out = isinstance(ended, PreagentSetupTimeout) and automatic_notices_allowed(source)
-        return None, (t("gateway.busy.setup_timeout") if timed_out else None)
+        return None, ended_setup_reply(ended, source)
     return (source, session_entry, session_key, prepared, env_tokens, hook_ctx, channel), None
+
+
+def ended_setup_reply(ended: PreagentSetupTimeout | PreagentSetupStopped, source: Any) -> Optional[str]:
+    """Settle an interrupted setup without another session lookup."""
+    from gateway.session_results import execution_result, record_unexecuted_failure
+    if isinstance(ended, PreagentSetupStopped):
+        captured = execution_result.get()
+        if captured is not None:  # a claimed admission settles interrupted, as the Stop would have
+            captured['result'] = {'final_response': '', 'messages': [], 'interrupted': True}
+    else:
+        # The turn never ran: a failed result, so /goal never grades the resend notice as an
+        # answer (``_turn_failed``) and the admission does not settle "completed".
+        record_unexecuted_failure(t("gateway.busy.setup_timeout"))
+    from gateway.bot_peer_notices import automatic_notices_allowed
+    timed_out = isinstance(ended, PreagentSetupTimeout) and automatic_notices_allowed(source)
+    return t("gateway.busy.setup_timeout") if timed_out else None
 
 
 def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]:

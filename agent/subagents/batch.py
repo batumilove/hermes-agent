@@ -568,6 +568,11 @@ def _dispatch_background(batch: _Batch) -> str:
             slot_key = slot_key or dispatch["delegation_id"]
             dispatched.append((unit, dispatch["delegation_id"]))
             continue
+        if not dispatched and batch.detached_only:
+            # Replay a parent stop that raced admission before handing the claim back to the scheduler.
+            for _, _, child in unit.children:
+                _attach_child(parent_agent, child)
+            return _refuse_detached_only(batch, f"the background pool refused admission ({dispatch.get('error', 'rejected')})")
         if not dispatched:
             rejected = _reject_unowned_children(batch, dispatch)
             return json.dumps({
@@ -589,6 +594,9 @@ def _refuse_detached_only(batch: _Batch, why: str) -> str:
     """A detached-only batch that cannot detach: nothing ran, its children are released."""
     from tools.registry import tool_error
     for _, _, child in batch.children:
+        # The scheduler refunds this refusal. A separate hand-back would clear its claim first.
+        if getattr(child, "_delegate_stop_requested", False) is not True:
+            child._delegate_claim = None
         _release_unstarted_child(batch, child)
     return tool_error(f"Not continued: {why}.")
 
