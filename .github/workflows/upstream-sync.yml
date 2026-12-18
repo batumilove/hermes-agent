@@ -1,6 +1,8 @@
 name: Prepare daily upstream batch
 
 on:
+  push:
+    branches: [main]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -68,13 +70,18 @@ jobs:
             GIT_INDEX_FILE="$scratch/project.index" git write-tree
           }
 
-          # shellcheck disable=SC2016
-          open_prs=$(gh pr list \
-            --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
-            --json headRefName \
-            --jq '[.[] | select(.headRefName | startswith("sync/upstream-batch-"))] | length')
-          if [ "$open_prs" != "0" ]; then
-            echo "::notice::An upstream batch PR is already open."
+          # Only main's own open batches can authorize a review-branch update.
+          find_batch() {
+            gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" --paginate --slurp |
+              jq -ce --arg repo "$GITHUB_REPOSITORY" '
+                [ .[][] | select(.head.repo.full_name == $repo and
+                    (.head.ref | startswith("sync/upstream-batch-"))) |
+                    {number, branch: .head.ref, head: .head.sha} ] |
+                if length > 1 then error("Multiple open sync batches") else .[0] // {} end'
+          }
+          batch=$(find_batch)
+          expected=$(jq -r '.head // empty' <<< "$batch")
+          if [ -z "$expected" ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; then
             echo "has_update=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -86,6 +93,39 @@ jobs:
           git fetch --no-tags upstream main
           upstream_sha=$(git rev-parse upstream/main)
           valid_sha "$upstream_sha" || fail "Invalid fetched upstream SHA."
+          if [ -n "$expected" ]; then
+            branch=$(jq -r .branch <<< "$batch")
+            [[ "$branch" =~ ^sync/upstream-batch-[0-9a-f]{12}-[0-9a-f]{12}$ ]] || fail "Unexpected batch name."
+            valid_sha "$expected" || fail "Invalid review head."
+            git fetch --no-tags origin "refs/heads/$branch"
+            [ "$(git rev-parse FETCH_HEAD)" = "$expected" ] || fail "Review branch moved."
+            old_live=$(git rev-parse "$expected^^")
+            git merge-base --is-ancestor "$old_live" "$live" || fail "Review contains additional commits."
+            [ "$(git show "$old_live:$base_path")" = "$baseline" ] || fail "Accepted baseline changed."
+            # Never widen a reviewed, possibly partial, upstream batch.
+            pinned=$(git show "$expected:$base_path")
+            valid_sha "$pinned" && [[ "$branch" == "sync/upstream-batch-${pinned:0:12}-"* ]] ||
+              fail "Batch does not match its pin."
+            git merge-base --is-ancestor "$pinned" "$upstream_sha" || fail "Pin left official history."
+            upstream_sha=$pinned
+            old_source="sync/upstream-source-${pinned:0:12}-${old_live:0:12}"
+            git fetch --no-tags origin "refs/heads/$old_source"
+            prior=$(git rev-parse FETCH_HEAD)
+            prior_tree=$(git rev-parse "$prior^{tree}")
+            [ "$(git rev-parse "$prior^2")" = "$pinned" ] &&
+              [ "$(git rev-parse "$prior^1^1")" = "$old_live" ] &&
+              [ "$(git rev-parse "$expected^:")" = "$prior_tree" ] &&
+              [ "$(project_tree "$expected")" = "$prior_tree" ] &&
+              [ "$(git rev-list --count "$old_live..$expected")" = 2 ] ||
+              fail "Review differs from generated import."
+            git show "$expected:$proof_path" | jq -e --arg base "$pinned" --arg src "$prior" --arg tree "$prior_tree" '
+              . == {version:2, upstream_base:$base, source_head:$src, import_tree:$tree, fetch_depth:8}
+            ' >/dev/null || fail "Review proof differs from retained source."
+            if [ "$old_live" = "$live" ]; then
+              echo "has_update=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           git cat-file -e "$baseline^{commit}"
           git merge-base --is-ancestor "$baseline" "$upstream_sha" || fail "Upstream no longer descends from the accepted base."
 
@@ -130,10 +170,12 @@ jobs:
             exit 0
           fi
 
-          branch="sync/upstream-batch-${upstream_sha:0:12}-${live:0:12}"
+          if [ -z "$expected" ]; then
+            branch="sync/upstream-batch-${upstream_sha:0:12}-${live:0:12}"
+          fi
           source_branch="sync/upstream-source-${upstream_sha:0:12}-${live:0:12}"
-          remote_refs=$(git ls-remote --heads origin "$branch" "$source_branch")
-          [ -z "$remote_refs" ] || fail "An immutable batch or source branch already exists."
+          remote_refs=$(git ls-remote --heads origin "$source_branch")
+          [ -z "$remote_refs" ] || fail "An immutable source branch already exists."
           git config user.name "hermes-upstream-sync[bot]"
           git config user.email "189313529+batumilove@users.noreply.github.com"
 
@@ -168,22 +210,32 @@ jobs:
             -m "sync(upstream): record projected-tree provenance")
           [ "$(project_tree "$review_head")" = "$source_tree" ] || fail "Review tree changes bytes outside provenance."
 
+          if [ -n "$expected" ]; then
+            candidate=$(git merge-tree --write-tree "$live" "$expected") || fail "Review conflicts with main."
+            [ "$(project_tree "$candidate")" = "$source_tree" ] || fail "Refresh would change reviewed content."
+            [ "$(find_batch)" = "$batch" ] || fail "Open batch changed during preparation."
+          fi
           remote_live=$(git ls-remote origin refs/heads/main)
           [ "${remote_live%%$'\t'*}" = "$live" ] || fail "main advanced during preparation; retry on the new live head."
-          # Empty leases are create-only CAS, including a race after preflight.
+          # Only replace the exact open review head. Sources are always create-only.
           # Atomic publication never leaves a lone source if review is rejected.
           git push --atomic \
             --force-with-lease="refs/heads/$source_branch:" \
-            --force-with-lease="refs/heads/$branch:" \
+            --force-with-lease="refs/heads/$branch:$expected" \
             origin "$source_head:refs/heads/$source_branch" "$review_head:refs/heads/$branch"
+          if [ -n "$expected" ]; then
+            echo "Refreshed $branch at $review_head with immutable source $source_head."
+            echo "has_update=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # shellcheck disable=SC2016
           {
             printf 'Imported the official upstream batch into a linear review history.\n\n'
             printf -- '- Previous upstream base: `%s`\n' "$baseline"
             printf -- '- New upstream base: `%s`\n' "$upstream_sha"
-            printf -- '- Immutable source: `%s` (`%s`)\n' "$source_head" "$source_branch"
-            printf -- '- Exact projected import tree: `%s`\n\n' "$source_tree"
-            printf 'The controller used Git objects only and executed no incoming scripts. Review the draft and follow the base branch rules before merging. Squash or rebase preserves the projected-tree proof. Keep the source branch reachable for provenance validation.\n'
+            printf -- '- Initial immutable source: `%s` (`%s`)\n' "$source_head" "$source_branch"
+            printf -- '- Initial projected import tree: `%s`\n\n' "$source_tree"
+            printf 'When main advances, the controller refreshes this batch at the same upstream pin. See .github/upstream-sync-provenance.json on the PR head for the current source and import tree. The controller used Git objects only and executed no incoming scripts. Review the draft and follow the base branch rules before merging. Squash or rebase preserves the projected-tree proof. Keep the source branch reachable for provenance validation.\n'
           } > "$scratch/body.md"
           pr_url=$(gh pr create \
             --repo "$GITHUB_REPOSITORY" --base main --head "$branch" --draft \
