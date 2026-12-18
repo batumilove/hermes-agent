@@ -2,6 +2,8 @@
 
 - ``manager``: goal state and its persistence, the judge, completion gates and contracts, and
   ``GoalManager`` (the one object every surface drives, through ``hermes_cli.goal_command``).
+- ``claims``: completion claim detection, verification result selection and feedback sanitization.
+- ``prompts``: goal prompt templates.
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
 - ``stall_recovery``: conservative stalled-goal detection (dry-run audit) and safe bounded recovery.
@@ -19,8 +21,10 @@ from hermes_cli.goals.manager import (
     CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE,
     DEFAULT_JUDGE_TIMEOUT,
     DEFAULT_MAX_TURNS,
+    DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS,
     DRAFT_CONTRACT_SYSTEM_PROMPT,
     GOAL_ALREADY_SEEN_KICK,
+    STALLED_PAUSE_PREFIX,
     GoalContract,
     GoalGate,
     GoalManager,
@@ -39,6 +43,7 @@ from hermes_cli.goals.manager import (
     load_goal,
     migrate_goal_to_session,
     parse_contract,
+    recent_session_evidence,
     run_gate,
     save_goal,
 )
@@ -50,6 +55,7 @@ __all__ = [
     "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
     "DEFAULT_JUDGE_TIMEOUT",
     "DEFAULT_MAX_TURNS",
+    "DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS",
     "DRAFT_CONTRACT_SYSTEM_PROMPT",
     "GOAL_ALREADY_SEEN_KICK",
     "JUDGE_USER_PROMPT_TEMPLATE",
@@ -57,6 +63,7 @@ __all__ = [
     "JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE",
     "KANBAN_GOAL_CONTINUATION_TEMPLATE",
     "KANBAN_GOAL_FINALIZE_TEMPLATE",
+    "STALLED_PAUSE_PREFIX",
     "GoalContract",
     "GoalGate",
     "GoalManager",
@@ -72,6 +79,7 @@ __all__ = [
     "load_goal",
     "migrate_goal_to_session",
     "parse_contract",
+    "recent_session_evidence",
     "run_gate",
     "run_kanban_goal_loop",
     "save_goal",
