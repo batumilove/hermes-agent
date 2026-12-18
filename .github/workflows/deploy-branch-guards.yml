@@ -1,0 +1,35 @@
+name: Deploy branch guards
+
+# deploy/* branches take merges without a push-triggered run: pull request heads
+# (reviewci/* branches) carry the checks, and nothing observes the branch between
+# merges. This workflow owns the deploy/* push trigger and runs the checks a merge
+# there can actually break: the dependency vulnerability gate and the Nix
+# fixed-output hashes (pnpm store, flake outputs). ci.yaml keeps its own
+# pull_request and main push triggers.
+
+on:
+  push:
+    branches: ['deploy/**']
+
+permissions:
+  contents: read
+
+# A newer merge on the same branch supersedes an older run.
+concurrency:
+  group: deploy-guards-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  osv-scanner:
+    name: Dependency vulnerability gate
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: ./.github/workflows/osv-scanner.yml
+    with:
+      commit: ${{ github.sha }}
+
+  nix:
+    name: Nix flake check
+    uses: ./.github/workflows/nix.yml
