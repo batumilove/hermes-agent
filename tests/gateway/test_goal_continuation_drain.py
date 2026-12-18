@@ -221,6 +221,7 @@ async def test_runner_goal_hook_enqueues_into_the_key_the_adapter_drains(hermes_
         persistence=SimpleNamespace(coordination=coordination),
         _delivery_adapter_for=lambda source: adapter,
         _enqueue_fifo=runner._enqueue_fifo,
+        _session_state=runner._session_state,
         _persist_active_agents_async=AsyncMock(),
         _hm_before_turn=AsyncMock(return_value=(False, None)),
     )

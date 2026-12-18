@@ -297,6 +297,11 @@ def check_live_state_db_command(
     return True, _BLOCK_MESSAGE
 
 
+def docker_state_db_aliases(config: dict, host_cwd: str | None) -> tuple[str, ...]:
+    return _docker_live_state_db_aliases(
+        config, target=Path(get_hermes_home()).expanduser() / "state.db", host_cwd=host_cwd)
+
+
 def _docker_live_state_db_aliases(
     config: dict, *, target: Path, host_cwd: str | None
 ) -> tuple[str, ...]:

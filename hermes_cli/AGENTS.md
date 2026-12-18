@@ -35,6 +35,13 @@ Use curses for menu-pickers (`hermes_cli/curses_ui.py`). Spinner/display code sp
 never emit `\033[K`, which leaks under prompt_toolkit's `patch_stdout`. Wrapper CLIs use
 `cli_tui_mixin.py` hooks (`apps/docs/content/en/developer-guide/extending-the-cli.md`), not `run()` overrides.
 
+## Webapp startup and Cloud sign-in
+
+**Warm-pool claims bypass interactive sign-in and do not rerun `web_server_app.http_lifespan`.**
+When adding owner-dependent work to either path, share it with `gateway/pool_claim/apply.py`.
+Verify the effect before opening a page that could trigger it (e.g. Machines). See
+`gateway/AGENTS.md` § Gateway lifecycle and `tests/gateway/test_pool_claim_lifecycle.py`.
+
 ## Slash command registry (`hermes_cli/commands.py`)
 
 `COMMAND_REGISTRY` (list of `CommandDef`) is the single source; everything derives from it: CLI
