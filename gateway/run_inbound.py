@@ -33,8 +33,8 @@ from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
 from gateway.run_inbound_unauthorized import (
-    UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
-    unauthorized_owner_hint,
+    GatewayInboundQuarantineMixin, UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg,
+    pairing_rate_limited_reply, unauthorized_owner_hint,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
@@ -77,6 +77,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
+    GatewayInboundQuarantineMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -204,6 +205,9 @@ class GatewayInboundMixin(
             logger.info("Dropping Slack message from configured ignored channel %s", _chat_id)
             return None
 
+        if not is_internal and await self._hm_refuse_inbox_event(event, source):
+            return None
+
         # An admission the authority is executing is already ordered by its durable FIFO; parking it
         # here would settle the row with no turn and replay the input outside it (GW-2).
         from gateway.session_ingress import executing_admission
@@ -239,9 +243,12 @@ class GatewayInboundMixin(
                     # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
                     logger.debug("Ignoring message with no user_id from %s", source.platform.value)
                     return None
-                # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
-                # answering one mid-cooldown is outbound traffic.
+                # Only human DMs outside inbox mode may receive pairing or decline replies.
                 pairable_dm = source.chat_type == "dm" and not getattr(source, "is_bot", False)
+                # Recheck after hooks in case authorization or the source changed.
+                if self._quarantine_inbox_enabled(source.platform, source):
+                    await self._hm_store_refused_dm(event, source)
+                    return None
                 behavior = self._get_unauthorized_dm_behavior(source.platform, profile=source.profile) if pairable_dm else None
                 if behavior == "pair":
                     logger.warning("Unauthorized user: %s on %s", source.user_id, source.platform.value)

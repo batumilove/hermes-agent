@@ -20,6 +20,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -49,9 +50,9 @@ class GatewayGoalsMixin:
                 from hermes_cli.config import load_config
 
                 goals_cfg = (load_config() or {}).get("goals") or {}
-            return int(goals_cfg.get("max_turns", 20) or 20)
+            return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
         except Exception:
-            return 20
+            return DEFAULT_MAX_TURNS
 
     async def _warm_goals_session_db(self, label: str) -> None:
         """Warm the goals SessionDB cache off-loop (best-effort): a cold cache runs the state.db
@@ -448,7 +449,8 @@ class GatewayGoalsMixin:
                            final_response="" if failed else final_text,
                            run_generation=turn_run_generation(event))
             except Exception as exc:
-                logger.debug("%s hook failed: %s", label, exc)
+                # A swallowed goal-continuation failure reads as "the loop stopped" with no trace at all.
+                logger.warning("%s hook failed: %s", label, exc, exc_info=True)
         await self._publish_local_control(source, only_if_present=True)
 
     async def _publish_local_control(self, source: Any, *, only_if_present: bool = False) -> None:

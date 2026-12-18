@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ أُوقف الهدف مؤقتًا: {goal}"
     no_resume: "لا يوجد هدف لاستئنافه."
     resumed: "▶ استُؤنف الهدف: {goal}\nسأتابع الآن — سأتخذ الخطوة التالية فورًا."
+    round_budget: "{turns} جولة إضافية قبل أن يتوقف مؤقتًا مرة أخرى."
+    continue_range: "/goal continue: يجب أن يكون N بين 1 و{max} جولة."
     invalid: "هدف غير صالح: {error}"
     set: "⊙ حُدِّد الهدف (ميزانية {budget} دور): {goal}\nسأواصل العمل حتى يكتمل الهدف، أو توقفه/تمسحه، أو تنفد الميزانية.\nالتحكم: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ يتطلّب /goal gate add مشرف بوّابة مضبوطًا صراحةً (allow_admin_from للرسائل الخاصة، group_allow_admin_from للمجموعات)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "أضف المعرّف إلى {env_var} في {home}/.env وأعد تشغيل البوّابة"
     owner_hint_generic: "أضف المعرّف إلى قائمة المستخدمين المسموح لهم لهذه المنصة وأعد تشغيل البوّابة"
     owner_notice: "تم تجاهل رسالة من مستخدم {platform} غير معروف {who}. إن كان هذا أنت أو شخصًا تثق به، {allowlist}؛ أو عيّن `unauthorized_dm_behavior: pair` لـ {platform} في {home}/config.yaml ليحصل المرسلون غير المعروفين على رمز اقتران يمكنك الموافقة عليه بـ `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "عُزلت رسالة من مُرسِل غير معروف على {platform} (الوسم {tag}). لم يُنفّذ أي شيء ولم يُرسل أي رد. للمراجعة، استخدم `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} من {total})"
   clarify:

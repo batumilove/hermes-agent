@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Hedef duraklatıldı: {goal}"
     no_resume: "Devam ettirilecek hedef yok."
     resumed: "▶ Hedef devam ettirildi: {goal}\nHemen devam ediyorum — bir sonraki adımı derhal atacağım."
+    round_budget: "Yeniden duraklamadan önce {turns} tur daha."
+    continue_range: "/goal continue: N 1-{max} tur olmalıdır."
     invalid: "Geçersiz hedef: {error}"
     set: "⊙ Hedef ayarlandı ({budget} turluk bütçe): {goal}\nHedef tamamlanana, siz duraklatana/temizleyene veya bütçe tükenene kadar çalışmaya devam edeceğim.\nKontroller: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add, açıkça yapılandırılmış bir gateway yöneticisi gerektirir (DM'ler için allow_admin_from, gruplar için group_allow_admin_from)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "kimliği {home}/.env içindeki {env_var} değişkenine ekleyip gateway'i yeniden başlatın"
     owner_hint_generic: "kimliği bu platformun izinli kullanıcılar listesine ekleyip gateway'i yeniden başlatın"
     owner_notice: "Tanınmayan {platform} kullanıcısı {who} tarafından gönderilen bir mesaj yoksayıldı. Bu sizseniz veya güvendiğiniz biriyse {allowlist}; ya da bilinmeyen göndericilerin `hermes pairing approve {platform} <code>` ile onaylayabileceğiniz bir eşleştirme kodu alması için {home}/config.yaml içinde {platform} için `unauthorized_dm_behavior: pair` ayarlayın."
+  quarantine:
+    owner_notice: "{platform} üzerinde tanınmayan bir göndericiden gelen mesaj karantinaya alındı (etiket: {tag}). Hiçbir şey çalıştırılmadı ve yanıt gönderilmedi. İncelemek için `hermes quarantine list` komutunu kullanın."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:

@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ 目標を一時停止しました: {goal}"
     no_resume: "再開する目標がありません。"
     resumed: "▶ 目標を再開しました: {goal}\nすぐに続行します — 直ちに次のステップに進みます。"
+    round_budget: "あと {turns} ターンで再び一時停止します。"
+    continue_range: "/goal continue: N は 1〜{max} ターンで指定してください。"
     invalid: "無効な目標: {error}"
     set: "⊙ 目標を設定しました ({budget} ターンの予算): {goal}\n目標が完了するか、一時停止/解除されるか、予算が尽きるまで作業を続けます。\nコントロール: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add には、明示的に設定されたゲートウェイ管理者が必要です (DM は allow_admin_from、グループは group_allow_admin_from)。"
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "{home}/.env の {env_var} に ID を追加してゲートウェイを再起動してください"
     owner_hint_generic: "このプラットフォームの許可ユーザーリストに ID を追加してゲートウェイを再起動してください"
     owner_notice: "未承認の {platform} ユーザー {who} からのメッセージを破棄しました。本人または信頼できる相手であれば、{allowlist}。あるいは {home}/config.yaml で {platform} に `unauthorized_dm_behavior: pair` を設定すると、不明な送信者にペアリングコードが発行され、`hermes pairing approve {platform} <code>` で承認できます。"
+  quarantine:
+    owner_notice: "{platform} の不明な送信者からのメッセージを隔離しました（タグ {tag}）。何も実行せず、返信も送信していません。確認するには `hermes quarantine list` を実行してください。"
   picker:
     page_info: " ({total} 件中 {start}–{end})"
   clarify:

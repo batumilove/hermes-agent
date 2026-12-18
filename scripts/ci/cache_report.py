@@ -318,8 +318,8 @@ def _notes(view: dict) -> list[str]:
 
 
 def _link(entry: dict) -> str:
-    url = entry.get("job_url", "")
-    if not url.startswith(("https://", "http://")):
+    url = entry.get("job_url")
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
         return "unavailable"
     number = entry.get("step_number")
     label = "view step" if number is not None else "view job"

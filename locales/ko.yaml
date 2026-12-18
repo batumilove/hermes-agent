@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ 목표 일시정지: {goal}"
     no_resume: "재개할 목표가 없습니다."
     resumed: "▶ 목표 재개: {goal}\n바로 계속합니다 — 즉시 다음 단계를 진행하겠습니다."
+    round_budget: "다시 일시 중지되기 전까지 {turns}턴 더 진행합니다."
+    continue_range: "/goal continue: N은 1-{max}턴이어야 합니다."
     invalid: "잘못된 목표: {error}"
     set: "⊙ 목표 설정됨 ({budget}회 예산): {goal}\n목표가 완료되거나, 일시정지/삭제하거나, 예산이 소진될 때까지 계속 작업하겠습니다.\n제어: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add는 명시적으로 설정된 게이트웨이 관리자가 필요해요(DM은 allow_admin_from, 그룹은 group_allow_admin_from)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "{home}/.env의 {env_var}에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_hint_generic: "이 플랫폼의 허용 사용자 목록에 ID를 추가하고 게이트웨이를 재시작하세요"
     owner_notice: "인식되지 않은 {platform} 사용자 {who}의 메시지를 버렸어요. 본인이거나 신뢰하는 사람이라면 {allowlist}. 또는 {home}/config.yaml에서 {platform}에 `unauthorized_dm_behavior: pair`를 설정하면 알 수 없는 발신자가 페어링 코드를 받고, `hermes pairing approve {platform} <code>`로 승인할 수 있어요."
+  quarantine:
+    owner_notice: "{platform}에서 알 수 없는 발신자가 보낸 메시지를 격리했습니다(태그 {tag}). 아무것도 실행하지 않았고 답장도 보내지 않았습니다. `hermes quarantine list` 명령으로 확인하세요."
   picker:
     page_info: " ({start}–{end} / {total})"
   clarify:

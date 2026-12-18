@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Doelwit gepouse: {goal}"
     no_resume: "Geen doelwit om voort te sit nie."
     resumed: "▶ Doelwit hervat: {goal}\nGaan nou voort — ek neem dadelik die volgende stap."
+    round_budget: "Nog {turns} beurte voordat dit weer pouseer."
+    continue_range: "/goal continue: N moet 1-{max} beurte wees."
     invalid: "Ongeldige doelwit: {error}"
     set: "⊙ Doelwit gestel ({budget}-beurt-begroting): {goal}\nEk sal aanhou werk totdat die doelwit klaar is, jy dit pouseer/verwyder, of die begroting opgebruik is.\nBeheer: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add vereis 'n uitdruklik opgestelde gateway-administrateur (allow_admin_from vir privaatgesprekke, group_allow_admin_from vir groepe)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "voeg die ID by {env_var} in {home}/.env en herbegin die gateway"
     owner_hint_generic: "voeg die ID by hierdie platform se toegelate-gebruikerslys en herbegin die gateway"
     owner_notice: "'n Boodskap van onbekende {platform}-gebruiker {who} is laat val. As dit jy is of iemand wat jy vertrou, {allowlist}; of stel `unauthorized_dm_behavior: pair` vir {platform} in {home}/config.yaml sodat onbekende senders 'n koppelkode ontvang wat jy met `hermes pairing approve {platform} <code>` kan goedkeur."
+  quarantine:
+    owner_notice: "’n Boodskap van ’n onbekende afsender op {platform} is in kwarantyn geplaas (etiket {tag}). Niks is uitgevoer nie en geen antwoord is gestuur nie. Hersien met `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} van {total})"
   clarify:

@@ -1,6 +1,7 @@
 """Final bootstrap cleanup must survive independent resource failures (PR #369)."""
 
 import asyncio
+import atexit
 
 import pytest
 
@@ -21,7 +22,7 @@ async def test_final_cleanup_attempts_identity_after_a_cleanup_error(monkeypatch
     runtime_threads = []
     def start_threads(runner):
         result = original_start_threads(runner)
-        runtime_threads.append(result)
+        runtime_threads.append((runner._cron_ticker_stop, result))
         return result
     original_stop = GatewayControlServer.stop
     original_remove = status.remove_pid_file
@@ -66,8 +67,13 @@ async def test_final_cleanup_attempts_identity_after_a_cleanup_error(monkeypatch
             assert await asyncio.wait_for(start_gateway(GatewayConfig()), 30)
         assert order == ['pid', 'lock']
     finally:
-        for stop, _provider, cron_thread, housekeeping_thread in runtime_threads:
-            stop.set()
+        # Bootstrap registered these test doubles for process exit.
+        atexit.unregister(release_lock)
+        atexit.unregister(remove_pid)
+        # Cancellation can interrupt the shutdown tail before either independent stop is signalled.
+        for ticker_stop, (housekeeping_stop, _provider, cron_thread, housekeeping_thread) in runtime_threads:
+            housekeeping_stop.set()
+            ticker_stop.set()
             for thread in (cron_thread, housekeeping_thread):
                 if thread is not None:
                     await asyncio.to_thread(thread.join, 5)

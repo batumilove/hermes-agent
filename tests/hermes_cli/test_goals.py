@@ -1064,6 +1064,203 @@ class TestBlockedVerdict:
                     "replace": ("active", "a different goal")}[other_writer]
         assert (stored.status, stored.paused_reason if other_writer == "pause" else stored.goal) == expected
 
+    def test_reply_check_judge_failure_is_neither_a_clear_nor_a_counted_miss(self, hermes_home):
+        """The judge failing open to ``continue`` after an error is no evidence the user did nothing: a
+        reply check that could not run keeps the pause, spends none of the three checks, and says so
+        (a flaky judge must not hold the goal after three errors; #389948)."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = self._paused_on_user("check-inconclusive-sid")
+        failures = [
+            ("continue", "judge error: TimeoutError", False, None, True),
+            ("continue", "goal_judge auxiliary client unavailable: no token", False, None, True),
+            ("continue", "judge reply was not JSON: 'done'", True, None, False),
+        ]
+        for failure in failures:
+            with patch("hermes_cli.goals.manager.judge_goal", return_value=failure):
+                decision = mgr.evaluate_after_turn("Done, I approved it.")
+            assert decision["status"] == "paused" and decision["should_continue"] is False
+            assert decision["verdict"] == "needs_user" and "could not run" in decision["message"]
+            assert not decision["continuation_prompt"]
+            assert mgr.awaiting_user() and mgr.state.blocker_checks == 0
+            assert decision["reason"] == failure[1]
+        # A real miss still counts, so the hold stays reachable once the judge answers again.
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("needs_user", "not approved yet", False, None, False)):
+            mgr.evaluate_after_turn("Done, I approved it.")
+        assert mgr.state.blocker_checks == 1
+
+    def test_manual_pause_while_waiting_on_you_ends_the_reply_checks(self, hermes_home):
+        """/goal pause during a waits-on-you pause is a manual hold: replies are answered but never judged
+        again, and only /goal resume restarts the goal — with fresh check and judge-failure counters."""
+        from hermes_cli.goal_command import dispatch_goal_command
+        from hermes_cli.goals import GoalManager
+
+        mgr = self._paused_on_user("manual-hold-sid")
+        mgr.state.consecutive_parse_failures = 2
+        result = dispatch_goal_command(mgr, "pause", authorize_gate=lambda: None)
+        assert "paused" in result.output.lower() and not mgr.awaiting_user()
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            decision = mgr.evaluate_after_turn("Done now.")
+        judge.assert_not_called()
+        assert decision["should_continue"] is False and decision["verdict"] == "inactive"
+        resumed = dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
+        assert resumed.prompt and mgr.is_active() and not mgr.awaiting_user()
+        state = GoalManager(session_id="manual-hold-sid").state
+        assert (state.blocker_checks, state.consecutive_parse_failures, state.consecutive_transport_failures) == (0, 0, 0)
+
+    def test_unrelated_reply_while_waiting_on_you_is_one_check_and_never_a_continuation(self, hermes_home):
+        """An unrelated message during a waits-on-you pause is answered as a normal turn: the goal spends
+        one check on it, never continues on it, spends no budget, and the miss stays silent."""
+        mgr = self._paused_on_user("unrelated-reply-sid")
+        turns_before = mgr.state.turns_used
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "the user asked about the weather", False, None, False)) as judge:
+            decision = mgr.evaluate_after_turn("It's 18°C and clear.")
+        assert judge.call_count == 1
+        assert decision["should_continue"] is False and not decision["continuation_prompt"]
+        assert decision["message"] == ""  # a miss is silent; only the hold is announced
+        assert mgr.state.status == "paused" and mgr.state.blocker_checks == 1
+        assert mgr.state.turns_used == turns_before
+
+    def test_cleared_reply_check_resumes_with_its_budget_and_resets_the_check_counters(self, hermes_home):
+        """A reply that clears the blocker resumes the goal with the budget it had (no /goal resume reset)
+        and no leftover check state, so the next waits-on-you pause starts from a full three checks."""
+        mgr = self._paused_on_user("cleared-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "not yet", False, None, False)):
+            assert mgr.evaluate_after_turn("Working on it.")["should_continue"] is False
+        assert mgr.state.blocker_checks == 1
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "the user approved it", False, None, False)):
+            decision = mgr.evaluate_after_turn("Approved — continuing.")
+        assert decision["should_continue"] is True and decision["continuation_prompt"]
+        assert decision["message"].startswith("▶ Blocker cleared")
+        assert mgr.state.status == "active" and mgr.state.turns_used == 1
+        assert (mgr.state.blocker_checks, mgr.state.next_blocker_check_at, mgr.state.blocker_verify_pending) == (0, 0.0, False)
+
+    def test_a_reply_check_judge_that_read_before_a_resume_cannot_save_over_it(self, hermes_home):
+        """``/goal resume`` sent while a reply check's judge runs wins: the stale check saves nothing and
+        queues nothing, and the resumed goal keeps its fresh round."""
+        from hermes_cli.goal_command import dispatch_goal_command
+        from hermes_cli.goals import GoalManager
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("resume-race-sid")
+
+        def judge_while_the_user_resumes(*_a, **_k):
+            other = GoalManager(session_id="resume-race-sid")
+            assert dispatch_goal_command(other, "resume", authorize_gate=lambda: None).prompt
+            return ("done", "signed in", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge_while_the_user_resumes):
+            decision = mgr.evaluate_after_turn("I signed in.")
+        assert decision["verdict"] == "superseded" and not decision["continuation_prompt"]
+        stored = load_goal("resume-race-sid")
+        assert stored.status == "active" and stored.paused_reason is None
+        assert stored.turns_used == 0 and stored.round == 1
+
+    def test_a_manual_pause_sent_while_the_judge_runs_is_never_undone_by_its_verdict(self, hermes_home):
+        """/goal pause during a slow judge is the user's call: the verdict that read the active goal
+        saves nothing over the pause and queues no continuation."""
+        from hermes_cli.goals.manager import GoalManager, load_goal
+
+        mgr = GoalManager(session_id="pause-race-sid")
+        mgr.set("ship the release")
+
+        def judge_while_the_user_pauses(*_a, **_k):
+            other = GoalManager(session_id="pause-race-sid")
+            other.pause(reason="user-paused")
+            return ("continue", "more to do", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge_while_the_user_pauses):
+            with mgr.unless_replaced():  # the gateway's post-turn hook judges inside this fence
+                decision = mgr.evaluate_after_turn("halfway there.")
+        assert decision["verdict"] == "superseded" and not decision["continuation_prompt"]
+        assert decision["should_continue"] is False and mgr.superseded is True
+        stored = load_goal("pause-race-sid")
+        assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
+        assert stored.pending_continuation is None and stored.last_verdict is None
+
+    def test_a_cleared_blocker_shows_the_clearing_response_to_one_judge_call(self, hermes_home):
+        """The resuming turn tends to be a bare confirmation; its judge sees what the clearing turn produced
+        exactly once, so a deliverable written in the reply turn is not judged as missing (#389948 live
+        probe), and the continuation prompt asks for the deliverable itself."""
+        from hermes_cli.goals.manager import CONTINUATION_PROMPT_TEMPLATE, load_goal
+
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("done", "the user gave the codename", False, None, False)):
+            decision = mgr.evaluate_after_turn("ORCHID — Release codename: ORCHID-17.")
+        assert decision["verdict"] == "cleared"
+        assert load_goal("resume-context-sid").resume_context == "ORCHID — Release codename: ORCHID-17."
+        assert "restate the final deliverable" in decision["continuation_prompt"]
+        assert "restate the final deliverable" in CONTINUATION_PROMPT_TEMPLATE.format(goal="x")
+
+        seen: list[str] = []
+
+        def judge(_goal, response, **_k):
+            seen.append(response)
+            return ("continue", "keep going", False, None, False) if len(seen) == 1 else ("done", "shown", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge):
+            mgr.evaluate_after_turn("Goal complete. ORCHID — Release codename: ORCHID-17.")
+            assert load_goal("resume-context-sid").resume_context is None  # consumed by that one call
+            mgr.evaluate_after_turn("ORCHID — Release codename: ORCHID-17.")
+        assert "Context: the user has since provided" in seen[0] and "ORCHID — Release codename" in seen[0]
+        assert "Context:" not in seen[1] and seen[1].startswith("ORCHID — Release codename")
+
+    def test_a_clearing_response_that_is_the_gateway_s_final_response_handoff_still_saves(self, hermes_home):
+        """The gateway hands the post-turn hook a FinalResponseHandoff — a str subclass with required
+        dataclass fields. Stored as given it made ``asdict()``'s deepcopy raise, the save was lost and the
+        resuming continuation never ran on the live gateway (#389948). The stored context is a plain str."""
+        from gateway.post_response import FinalResponseHandoff
+        from hermes_cli.goals.manager import load_goal
+
+        handoff = FinalResponseHandoff(
+            "ORCHID — Release codename: ORCHID-17.", runner=None, session_key="k", session_lineage="l",
+            expected_session_id="resume-context-sid", new_session_id=None, active_turn_token=None,
+            last_prompt_tokens=1, touch_activity=True, append_final_text=True, clear_resume_pending=True)
+        assert isinstance(handoff, str) and type(handoff) is not str
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "given", False, None, False)):
+            decision = mgr.evaluate_after_turn(handoff)
+        assert decision["verdict"] == "cleared" and not mgr.superseded
+        stored = load_goal("resume-context-sid")
+        assert stored.status == "active" and stored.pending_continuation is not None
+        assert type(stored.resume_context) is str and stored.resume_context == "ORCHID — Release codename: ORCHID-17."
+
+    def test_a_manual_resume_starts_its_round_without_a_clearing_context(self, hermes_home):
+        from hermes_cli.goal_command import dispatch_goal_command
+        from hermes_cli.goals.manager import load_goal
+
+        mgr = self._paused_on_user("resume-context-manual-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "given", False, None, False)):
+            mgr.evaluate_after_turn("Approved.")
+        assert load_goal("resume-context-manual-sid").resume_context == "Approved."
+        dispatch_goal_command(mgr, "resume", authorize_gate=lambda: None)
+        assert load_goal("resume-context-manual-sid").resume_context is None
+
+    def test_a_manual_pause_sent_while_a_quality_gate_runs_is_never_undone(self, hermes_home):
+        """Gates run before the judge and can take minutes: a /goal pause that lands meanwhile wins over
+        both a failing gate's continuation and a passing gate's save."""
+        from hermes_cli.goals.manager import GoalManager, load_goal
+
+        for passes in (False, True):
+            sid = f"pause-gate-race-{passes}"
+            mgr = GoalManager(session_id=sid)
+            mgr.set("ship the release")
+            mgr.add_gate("scripts/run_tests.sh tests/")
+
+            def gate_while_the_user_pauses(*_a, **_k):
+                GoalManager(session_id=sid).pause(reason="user-paused")
+                return (passes, 0 if passes else 1, "" if passes else "1 failed")
+
+            with patch("hermes_cli.goals.manager.run_gate", side_effect=gate_while_the_user_pauses):
+                decision = mgr.evaluate_after_turn("ran the tests.")
+            assert decision["verdict"] == "superseded" and not decision["continuation_prompt"]
+            stored = load_goal(sid)
+            assert (stored.status, stored.paused_reason) == ("paused", "user-paused")
+            assert stored.pending_continuation is None
+
     def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):
         """A judge pause holds until /goal resume (a later user message never re-judges a paused
         goal), so the persistent status line must name the command — ahead of the judge's reason,

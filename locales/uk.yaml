@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Ціль призупинено: {goal}"
     no_resume: "Немає цілі для продовження."
     resumed: "▶ Ціль відновлено: {goal}\nПродовжую зараз — негайно зроблю наступний крок."
+    round_budget: "Ще {turns} ходів до наступної паузи."
+    continue_range: "/goal continue: N має бути від 1 до {max} ходів."
     invalid: "Неприпустима ціль: {error}"
     set: "⊙ Ціль встановлено (бюджет {budget} ходів): {goal}\nЯ продовжуватиму працювати, доки ціль не буде досягнута, ви її не призупините/очистите, або бюджет не вичерпається.\nКерування: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add потребує явно налаштованого адміністратора шлюзу (allow_admin_from для приватних чатів, group_allow_admin_from для груп)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "додайте ID до {env_var} у {home}/.env і перезапустіть шлюз"
     owner_hint_generic: "додайте ID до списку дозволених користувачів цієї платформи і перезапустіть шлюз"
     owner_notice: "Відхилено повідомлення від нерозпізнаного користувача {platform} {who}. Якщо це ви або хтось, кому ви довіряєте, {allowlist}; або задайте `unauthorized_dm_behavior: pair` для {platform} у {home}/config.yaml, щоб невідомі відправники отримували код зв'язування, який ви зможете схвалити командою `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Повідомлення від невідомого відправника в {platform} переміщено до карантину (мітка {tag}). Нічого не виконано, відповідь не надіслано. Для перегляду скористайтеся командою `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} з {total})"
   clarify:

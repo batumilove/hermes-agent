@@ -212,6 +212,8 @@ gateway:
     paused: "⏸ Obiettivo in pausa: {goal}"
     no_resume: "Nessun obiettivo da riprendere."
     resumed: "▶ Obiettivo ripreso: {goal}\nContinuo subito — farò immediatamente il prossimo passo."
+    round_budget: "Altri {turns} turni prima di una nuova pausa."
+    continue_range: "/goal continue: N deve essere tra 1 e {max} turni."
     invalid: "Obiettivo non valido: {error}"
     set: "⊙ Obiettivo impostato (budget di {budget} turni): {goal}\nContinuerò a lavorare finché l'obiettivo non sarà completato, lo metterai in pausa/lo cancellerai, oppure il budget sarà esaurito.\nControlli: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: "⛔ /goal gate add richiede un admin del gateway configurato esplicitamente (allow_admin_from per i DM, group_allow_admin_from per i gruppi)."
@@ -692,6 +694,8 @@ gateway:
     owner_hint_env: "aggiungi l'ID a {env_var} in {home}/.env e riavvia il gateway"
     owner_hint_generic: "aggiungi l'ID alla lista degli utenti consentiti di questa piattaforma e riavvia il gateway"
     owner_notice: "Scartato un messaggio dall'utente {platform} non riconosciuto {who}. Se sei tu o qualcuno di cui ti fidi, {allowlist}; oppure imposta `unauthorized_dm_behavior: pair` per {platform} in {home}/config.yaml, così i mittenti sconosciuti ricevono un codice di pairing che puoi approvare con `hermes pairing approve {platform} <code>`."
+  quarantine:
+    owner_notice: "Un messaggio di un mittente sconosciuto su {platform} è stato messo in quarantena (etichetta {tag}). Non è stato eseguito nulla né inviata alcuna risposta. Per esaminarlo, usa `hermes quarantine list`."
   picker:
     page_info: " ({start}–{end} di {total})"
   clarify:
