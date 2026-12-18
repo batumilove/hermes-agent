@@ -17,6 +17,7 @@ import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from persistence.core.errors import STORE_FAILURES
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 from tools.delegate_tool_lifecycle import _install_deferred_child_close_gate, _retire_child_without_owner
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.child_run import (
-    _ChildRun, _attach_child, _build_child_goal_message, _close_child, _detach_child, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
+    _ChildRun, _attach_child, _build_child_goal_message, _build_result_entry, _dump_subagent_timeout_diagnostic, _fabricated_entry,
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from agent.subagents.config import (
@@ -521,6 +522,13 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     }
 
 
+def _discard_built_children(children: list[tuple], parent_agent) -> None:
+    """A child built before a failed sibling is never handed to a runner: detach it and release
+    whatever it reserved (timers, transcripts, model clients) instead of leaking it."""
+    for _, _, built in children:
+        _retire_child_without_owner(built, parent_agent)
+
+
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
@@ -539,9 +547,9 @@ def _build_children(
             continue  # refused by its backend: no child; its result entry is the refusal
         _task_schema = task_schemas[i] if i < len(task_schemas) else None
         _child_context = t.get("context")
-        if _task_schema is not None:
-            _child_context = append_output_contract(_child_context, _task_schema)
         try:
+            if _task_schema is not None:
+                _child_context = append_output_contract(_child_context, _task_schema)
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
@@ -549,36 +557,41 @@ def _build_children(
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
+            # Registered before any post-build setup: a failure below (a route report, a progress
+            # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
+            children.append((i, t, child))
+            pin_child_service_tier(child, route.creds)
+            if isinstance(getattr(child, "_delegate_resume", None), dict):
+                child._delegate_resume["route"] = route
+            if _task_schema is not None:
+                with _quiet("Could not attach output schema to child %d", i):
+                    child._delegate_output_schema = _task_schema
+            # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
+            _t_images = task_images[i] if task_images and i < len(task_images) else None
+            if _t_images:
+                with _quiet("Could not attach images to child %d", i):
+                    child._delegate_images = _t_images
+            # Tee progress events into the live transcript (wrapper keeps the
+            # _flush contract and swallows writer failures).
+            _writer = live_writers[i] if i < len(live_writers) else None
+            if _writer is not None:
+                child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
+                child._live_transcript_path = str(_writer.path)
+            if route.report() is not None:
+                child._delegate_route = route.report()
+            if live_deleg_id:
+                child._delegation_id = live_deleg_id
+                _ident_ref = getattr(child, "_progress_identity_ref", None)
+                if isinstance(_ident_ref, dict):
+                    _ident_ref["delegation_id"] = live_deleg_id
         except Exception as exc:
-            logger.warning("Delegated child construction failed", exc_info=True)
-            for _, _, built_child in children:
-                _retire_child_without_owner(built_child, parent_agent)
+            # A refusal or failed setup leaves no runner to release the batch's reservations.
+            _discard_built_children(children, parent_agent)
+            if isinstance(exc, STORE_FAILURES):
+                raise
+            if not isinstance(exc, ValueError) or not str(exc):
+                logger.warning("Delegated child construction failed", exc_info=True)
             return [], str(exc) or f"Child construction failed ({type(exc).__name__})"
-        pin_child_service_tier(child, route.creds)
-        if isinstance(getattr(child, "_delegate_resume", None), dict):
-            child._delegate_resume["route"] = route
-        if _task_schema is not None:
-            with _quiet("Could not attach output schema to child %d", i):
-                child._delegate_output_schema = _task_schema
-        # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
-        _t_images = task_images[i] if task_images and i < len(task_images) else None
-        if _t_images:
-            with _quiet("Could not attach images to child %d", i):
-                child._delegate_images = _t_images
-        # Tee progress events into the live transcript (wrapper keeps the
-        # _flush contract and swallows writer failures).
-        _writer = live_writers[i] if i < len(live_writers) else None
-        if _writer is not None:
-            child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
-            child._live_transcript_path = str(_writer.path)
-        if route.report() is not None:
-            child._delegate_route = route.report()
-        if live_deleg_id:
-            child._delegation_id = live_deleg_id
-            _ident_ref = getattr(child, "_progress_identity_ref", None)
-            if isinstance(_ident_ref, dict):
-                _ident_ref["delegation_id"] = live_deleg_id
-        children.append((i, t, child))
     return children, None
 
 

@@ -17,7 +17,7 @@
       "file": "hermes_constants.py",
       "name": "PROFILE_ID_RE",
       "trusted_for": "Anchored pattern with no path separator or dot; the check get_profile_dir relies on.",
-      "sha256": "d43a1bbd8d09b52912eb58badb916063d62e8d996ec011321fecf399ea51f067"
+      "sha256": "ebdeaa460d29ab52d439ccb8a8a28b309840423e2ae880db54e435593dfdaf13"
     },
     {
       "file": "hermes_cli/profiles.py",
@@ -53,7 +53,7 @@
       "file": "hermes_cli/web_routers/files.py",
       "name": "fs_write_text",
       "trusted_for": "The spot-editor save route. hermes/py/path-injection does not report it, because writing a caller-chosen path is its purpose; its own authentication and write denylist are the control.",
-      "sha256": "17bcc921e95b43631a0eae4c97f4ff15ebc3b916e84b648d487ba9ca80fed4ab"
+      "sha256": "340b24e876c0160927dd52b8376094e4dcf78bb409301a2ac9cd1ed1f73df30d"
     },
     {
       "file": "agent/redact.py",
