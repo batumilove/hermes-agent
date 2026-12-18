@@ -4,6 +4,10 @@ A goal is a free-form objective that stays active across turns; after each turn 
 judge decides whether it is satisfied. The continuation prompt is a normal user message appended via
 ``run_conversation`` (no system-prompt mutation or toolset swap — prompt caching stays intact). Judge
 failures are fail-OPEN (``continue``); the turn budget is the backstop.
+
+A ``continue`` verdict on a completion claim is fed back to the agent: the next continuation names the
+judge's reason, and the judge itself reads a bounded digest of the session's recent tool calls and
+results beside the response. Equivalent claims rejected in a row pause the loop with a diagnosis.
 """
 
 from __future__ import annotations
@@ -26,9 +30,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals.prompts import (
+    BLOCKER_VERIFY_PROMPT_TEMPLATE, CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE,
+    CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE, CONTINUATION_PROMPT_TEMPLATE,
+    CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE, CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE,
+)
+from hermes_cli.goals.judge_prompts import (
+    DRAFT_CONTRACT_SYSTEM_PROMPT, JUDGE_BACKGROUND_BLOCK_TEMPLATE,
+    JUDGE_DELEGATIONS_BLOCK_TEMPLATE, JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE,
+    JUDGE_SYSTEM_PROMPT, JUDGE_USER_PROMPT_TEMPLATE,
+    JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE, JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE,
+)
+from hermes_cli.goals.claims import (
+    _claim_digest, _claims_completion, _is_bare_claim, _latest_non_tracker_result,
+    _normalize_claim, _sanitize_judge_reason, _truncate, _JUDGE_SESSION_EVIDENCE_CHARS, read_evidence,
+    unsupported_completion,
+)
 from hermes_cli.goals.continuation import (
-    PendingGoalContinuation,
-    goal_continuation_identity,
+    PendingGoalContinuation, goal_continuation_identity,
     list_pending_goal_continuations,
 )
 from hermes_time import safe_strftime
@@ -53,7 +72,11 @@ DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES = 3
 # Consecutive transport failures (401, timeout, DNS) before auto-pause: a broken API key returns
 # 401 every call and must not spend every turn on an unreachable judge.
 DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES = 5
-
+# Consecutive judge rejections of equivalent completion claims — the agent keeps answering "Goal
+# complete" with no new evidence — before the loop pauses with a diagnosis instead of spending the
+# whole budget on the same reply (#360341). Two chances after the first feedback, then the user is
+# told what the judge found missing. Reset by genuine progress, a non-claim verdict or /goal resume.
+DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS = 3
 # Quality gates: deterministic shell commands that must pass before the judge may declare DONE. A
 # failed gate short-circuits the judge — its output IS the continuation prompt, so the agent works
 # on concrete evidence instead of a vibe check.
@@ -71,81 +94,6 @@ _GATE_OUTPUT_TAIL_CHARS = 3000
 # commit. The entry cap keeps one hash pass bounded at every turn boundary.
 _FREEZE_SKIP_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"})
 _FREEZE_MAX_FILES = 10_000
-
-
-CONTINUATION_PROMPT_TEMPLATE = (
-    "[Continuing toward your standing goal]\n"
-    "Goal: {goal}\n\n"
-    "Continue working toward this goal. Take the next concrete step. "
-    "If you believe the goal is complete, restate the final deliverable itself (the text, file contents or "
-    "command output that proves it, not just that it exists) and stop. "
-    "If you are blocked and need input from the user, say so clearly and stop."
-)
-
-# With a completion contract: the block tells the agent what "done" means, how to prove it, what
-# not to break, scope, and when to stop — so it targets the verification surface.
-CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
-    "[Continuing toward your standing goal]\n"
-    "Goal: {goal}\n\n"
-    "Completion contract:\n"
-    "{contract_block}\n\n"
-    "Continue working toward the outcome above. Take the next concrete step. "
-    "Stay within the stated boundaries and do not violate the constraints. "
-    "Before claiming the goal is done, satisfy the Verification criterion and "
-    "show the concrete evidence (command output, file contents, test result). "
-    "If you hit the stated stop condition or are otherwise blocked and need "
-    "user input, say so clearly and stop."
-)
-
-# With /goal add criteria: surfaced verbatim to the agent and to the judge.
-CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
-    "[Continuing toward your standing goal]\n"
-    "Goal: {goal}\n\n"
-    "Additional criteria the user added mid-loop:\n"
-    "{subgoals_block}\n\n"
-    "Continue working toward the goal AND all additional criteria. Take "
-    "the next concrete step. If you believe the goal and every "
-    "additional criterion are complete, state so explicitly and stop. "
-    "If you are blocked and need input from the user, say so clearly "
-    "and stop."
-)
-
-# An idle blocker re-check: one short goal turn that verifies the blocker and does nothing else.
-BLOCKER_VERIFY_PROMPT_TEMPLATE = (
-    "[Checking the blocker on your paused goal]\n"
-    "Goal: {goal}\n"
-    "The goal paused waiting on the user for: {blocker}\n\n"
-    "Check now whether that is done: test it directly with your tools (for example, confirm the "
-    "sign-in or the state the goal needed). Take no other action toward the goal. Reply with what "
-    "you found, and say plainly whether the blocker is cleared."
-)
-
-# Fed back when a quality gate fails: bounded output is the evidence to repair against (no judge).
-CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
-    "[Continuing toward your standing goal — a quality gate failed]\n"
-    "Goal: {goal}\n\n"
-    "The quality gate command below must pass before this goal can be "
-    "declared done, and it just failed (attempt {attempt}/{max_retries}):\n"
-    "  $ {command}\n"
-    "Exit code: {exit_code}\n"
-    "Output (tail):\n"
-    "```\n"
-    "{output}\n"
-    "```\n\n"
-    "Fix the underlying problem so this gate passes, then re-run it to "
-    "confirm. Do not declare the goal complete while any gate fails. If the "
-    "gate itself is wrong or cannot pass, say so clearly and stop."
-)
-
-from hermes_cli.goals.judge_prompts import (  # re-exported: the package facade and callers import them from here
-    DRAFT_CONTRACT_SYSTEM_PROMPT,
-    JUDGE_BACKGROUND_BLOCK_TEMPLATE,
-    JUDGE_DELEGATIONS_BLOCK_TEMPLATE,
-    JUDGE_SYSTEM_PROMPT,
-    JUDGE_USER_PROMPT_TEMPLATE,
-    JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE,
-    JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE,
-)
 
 
 # ── Completion contract ───────────────────────────────────────────────
@@ -449,6 +397,11 @@ class GoalState:
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
+    # Rejected completion claims: consecutive judge ``continue`` verdicts on replies that claim the goal
+    # complete and say nothing new (``_claims_completion``). At the cap the loop pauses with the judge's
+    # reason instead of spending the budget on the same reply (#360341). Defaults keep old rows loadable.
+    consecutive_unsupported_claims: int = 0
+    last_claim_digest: Optional[str] = None   # normalized digest of the last rejected claim
     # The agent's response from the turn that cleared a needs-user blocker, shown once to the judge of the
     # resuming turn: a continuation that only confirms ("goal complete") would otherwise be judged without
     # the deliverable, which was produced in the reply turn (#389948 live probe).
@@ -463,7 +416,7 @@ class GoalState:
     def from_json(cls, raw: str) -> GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
-        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
+        ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round", "consecutive_unsupported_claims")}
         floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
         return cls(
             goal=data.get("goal", ""),
@@ -477,6 +430,7 @@ class GoalState:
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
             waiting_reason=data.get("waiting_reason"),
             blocker_verify_pending=bool(data.get("blocker_verify_pending")),
+            last_claim_digest=(str(data["last_claim_digest"]) if data.get("last_claim_digest") else None),
             resume_context=(str(data["resume_context"]) if data.get("resume_context") else None),
             pending_continuation=PendingGoalContinuation.from_dict(data.get("pending_continuation")),
             contract=GoalContract.from_dict(data.get("contract")),
@@ -493,6 +447,10 @@ class GoalState:
     def render_subgoals_block(self) -> str:
         """Numbered ``- N. text`` block; empty when there are no subgoals."""
         return "\n".join(f"- {i}. {text}" for i, text in enumerate(self.subgoals, start=1))
+
+    def reset_rejections(self) -> None:
+        self.consecutive_unsupported_claims = 0
+        self.last_claim_digest = None
 
     def clear_wait(self) -> None:
         self.waiting_on_pid = None
@@ -659,7 +617,10 @@ def save_goal(session_id: str, state: GoalState) -> None:
     try:
         db.state_meta.set(_meta_key(session_id), state.to_json())
     except Exception as exc:
-        logger.debug("GoalManager: set_meta failed: %s", exc)
+        # Not debug: the row stays at its last persisted value, and every gateway and TUI turn builds a
+        # fresh manager from that row — a failed write can look like a reset (#360341).
+        logger.warning("GoalManager: goal for %s not persisted (set_meta failed: %s) — in-memory state "
+                       "still active, a reload shows the previous value", session_id, exc)
 
 
 def clear_goal(session_id: str) -> None:
@@ -701,12 +662,6 @@ def migrate_goal_to_session(old_session_id: str, new_session_id: str, *, reason:
 
 
 # ── Judge ─────────────────────────────────────────────────────────────
-
-def _truncate(text: str, limit: int) -> str:
-    if not text:
-        return ""
-    return text if len(text) <= limit else text[:limit] + "… [truncated]"
-
 
 def _pid_alive(pid: int) -> bool:
     """Liveness via ``gateway.status._pid_exists`` (psutil + ctypes/POSIX fallback). Never uses
@@ -792,7 +747,7 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
 def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, Any]]]:
     """Parse the judge's reply, fail-open. Returns ``(verdict, reason, parse_failed, wait_directive)``.
 
-    ``parse_failed`` flags non-JSON output so callers can auto-pause after N in a row.
+    ``parse_failed`` flags unusable verdicts so callers can auto-pause after N in a row.
     ``wait_directive`` is ``{"session_id"}`` / ``{"pid"}`` / ``{"seconds"}`` for a ``wait``
     verdict; a wait with no target is downgraded to ``continue``. Accepts ``{"verdict": ...}`` and
     the legacy ``{"done": <bool>}`` shape.
@@ -809,10 +764,16 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
         verdict = verdict_raw.strip().lower().replace("-", "_").replace(" ", "_")
     else:
         done_val = data.get("done")
-        done = done_val.strip().lower() in {"true", "yes", "1", "done"} if isinstance(done_val, str) else bool(done_val)
+        if isinstance(done_val, str):
+            done_val = done_val.strip().lower()
+        if not isinstance(done_val, (bool, int, str)) or done_val not in {
+            True, False, "true", "yes", "1", "done", "false", "no", "0",
+        }:
+            return "continue", "judge returned no usable verdict", True, None
+        done = done_val in {True, "true", "yes", "1", "done"}
         verdict = "done" if done else "continue"
     if verdict not in {"done", "blocked", "needs_user", "continue", "wait"}:
-        verdict = "continue"
+        return "continue", "judge returned an unknown verdict", True, None
     if verdict != "wait":
         return verdict, reason, False, None
 
@@ -836,7 +797,7 @@ def _parse_judge_response(raw: str) -> tuple[str, str, bool, Optional[dict[str, 
     seconds = _first_int("wait_for_seconds", "seconds", "wait_seconds")
     if seconds is not None:
         return "wait", reason, False, {"seconds": seconds}
-    return "continue", f"{reason} (wait verdict had no target — continuing)", False, None
+    return "continue", f"{reason} (wait verdict had no target — continuing)", True, None
 
 
 def _render_background_block(background_processes: Optional[list[dict[str, Any]]]) -> str:
@@ -893,12 +854,15 @@ def judge_goal(
     background_processes: Optional[list[dict[str, Any]]] = None,
     contract: Optional[GoalContract] = None,
     active_delegations: int = 0,
+    session_evidence: Optional[str] = None,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
     Returns ``(verdict, reason, parse_failed, wait_directive, transport_failed)``; verdict is done /
     blocked / needs_user / continue / wait / skipped. ``parse_failed`` means unusable output; transport
-    errors set ``transport_failed`` instead and fail-open to ``continue``.
+    errors set ``transport_failed`` instead and fail-open to ``continue``. ``session_evidence`` (see
+    ``recent_session_evidence``) is shown beside the response so a claim is checked against what the
+    session's tools returned.
     """
     if not goal.strip():
         return "skipped", "empty goal", False, None, False
@@ -917,9 +881,11 @@ def judge_goal(
     # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
     # block as extra criteria so the judge sees a single source of truth.
     clean_subgoals = [s.strip() for s in (subgoals or []) if s and s.strip()]
+    evidence = _truncate(str(session_evidence or "").strip(), _JUDGE_SESSION_EVIDENCE_CHARS)
     common = dict(
         goal=_truncate(goal, 2000),
         response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
+        evidence_block=(JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE.format(evidence=evidence) if evidence else ""),
         background_block=_render_background_block(background_processes)
         + (JUDGE_DELEGATIONS_BLOCK_TEMPLATE.format(count=active_delegations) if active_delegations > 0 else ""),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
@@ -1014,6 +980,10 @@ def last_user_message_from_db(session_id: Optional[str]) -> Any:
         return ""
 
 
+def recent_session_evidence(session_id: Optional[str], *, since: float = 0, exclude: str = "") -> str:
+    return read_evidence(_get_session_db, session_id, since=since, exclude=exclude)
+
+
 def gather_background_processes(task_id: Optional[str] = None, *, owner_task_id: Optional[str] = None) -> list[dict[str, Any]]:
     """Fail-safe snapshot of RUNNING ``process_registry`` sessions for the judge; ``[]`` on any error
     so the loop degrades to its pre-wait-barrier behavior.
@@ -1082,6 +1052,9 @@ BUDGET_PAUSE_PREFIX = "turn budget exhausted"
 # A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
+# A rejected-claims pause records what the judge kept finding missing; like a judge pause it holds
+# until the user acts (/goal add, /goal gate add, /goal resume).
+STALLED_PAUSE_PREFIX = "stalled: "
 NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user"})
 # Idle verify-turn delays after a needs-user pause and after each failed automatic check; past the
@@ -1113,14 +1086,14 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
-        self._judged: Optional[tuple[float, str]] = None
+        self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
 
     @contextlib.contextmanager
     def unless_replaced(self):
-        """Saves inside are skipped (``superseded`` set) once another writer replaced this goal, e.g. a
+        """Saves inside are skipped (``superseded`` set) once another writer changed this goal, e.g. a
         local mid-turn ``/goal <text>`` while a slow judge ran: the stale verdict never overwrites it."""
-        self._judged = _identity(self._state) if self._state is not None else None
+        self._judged = asdict(self._state) if self._state is not None else None
         try:
             yield
         finally:
@@ -1162,6 +1135,8 @@ class GoalManager:
         if s is None or s.status == "cleared":
             return "No active goal. Set one with /goal <text>."
         turns = f"{s.turns_used}/{s.max_turns} turns"
+        if s.round:
+            turns += f", round {s.round + 1}"   # the budget was reset by /goal resume|continue s.round times
         sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
         con = ", contract" if self.has_contract() else ""
         gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
@@ -1199,7 +1174,7 @@ class GoalManager:
             db, key = _get_session_db(), _meta_key(self.session_id)
             raw = db.state_meta.get(key) if db is not None else None
             current = GoalState.from_json(raw) if raw else None
-            if db is None or current is None or _identity(current) != self._judged:
+            if db is None or current is None or asdict(current) != self._judged:
                 self.superseded = True
                 logger.info("goal %s: save skipped: the goal was replaced while it was judged", self.session_id)
                 return state
@@ -1208,6 +1183,8 @@ class GoalManager:
                 # Observable: this path silently dropped a resuming continuation on the live gateway.
                 logger.info("goal %s: compare-and-set save lost: the row changed under the manager", self.session_id)
             self.superseded = not replaced
+            if replaced:
+                self._judged = asdict(state)
             return state
         save_goal(self.session_id, state)
         return state
@@ -1238,6 +1215,11 @@ class GoalManager:
         goal = (goal or "").strip()
         if not goal:
             raise ValueError("goal text is empty")
+        previous = self._state
+        if previous is not None and previous.status in {"active", "paused"}:
+            # The only in-place budget reset besides /goal resume: say so, with the counter it replaced.
+            logger.info("goal %s: replaced by a new /goal (budget %d/%d -> 0/%d)", self.session_id,
+                        previous.turns_used, previous.max_turns, int(max_turns) if max_turns else self.default_max_turns)
         self._state = GoalState(
             goal=goal, status="active", turns_used=0, created_at=time.time(), last_turn_at=0.0,
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
@@ -1272,6 +1254,7 @@ class GoalManager:
         compare-and-set save right after the first lost the pending continuation on the live gateway."""
         if not self._state:
             return None
+        previous_limit = self._state.max_turns
         if max_turns:
             self._state.max_turns = int(max_turns)
         self._state.status = "active"
@@ -1280,8 +1263,13 @@ class GoalManager:
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
+        # An explicit resume is the user's decision to keep going: the rejected-claim detector starts over.
+        self._state.reset_rejections()
         self._state.consecutive_parse_failures, self._state.consecutive_transport_failures = 0, 0
         if reset_budget:
+            logger.info("goal %s: budget reset by /goal resume (%d/%d -> 0/%d, round %d -> %d)", self.session_id,
+                        self._state.turns_used, previous_limit, self._state.max_turns,
+                        self._state.round, self._state.round + 1)
             self._state.turns_used = 0
             self._state.round += 1
             self._state.resume_context = None  # a deliberate new round starts without a stale clearing context
@@ -1323,6 +1311,7 @@ class GoalManager:
         text = (text or "").strip()
         if not text:
             raise ValueError("subgoal text is empty")
+        state.reset_rejections()
         state.subgoals.append(text)
         self._save()
         return text
@@ -1466,6 +1455,7 @@ class GoalManager:
                 gate.attempts = 0
                 continue
 
+            state.reset_rejections()
             gate.attempts += 1
             failure = f"frozen path(s) changed: {', '.join(changed)}" if changed else f"exit {exit_code}"
             if gate.attempts > gate.max_retries:
@@ -1783,6 +1773,7 @@ class GoalManager:
                 return self._budget_pause(state, "gate_failed", gate_decision.get("reason", ""), note=" (a quality gate is still failing)")
             return gate_decision
 
+        evidence = recent_session_evidence(self.session_id, since=state.created_at, exclude=last_response) if state.created_at else ""
         judge_response = last_response
         if state.resume_context:
             judge_response = (
@@ -1792,6 +1783,7 @@ class GoalManager:
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, judge_response, subgoals=state.subgoals or None, background_processes=background_processes,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
+            session_evidence=evidence,
         )
         state.resume_context = None  # shown to exactly one judge call
         if self._replaced_since(snapshot):
@@ -1799,8 +1791,19 @@ class GoalManager:
             # the compare-and-set identity alone only sees a replacement or a new round.
             return _decision(self._state.status if self._state else None, False, None, "superseded",
                              "the goal changed while the judge ran", "")
+        # A judge can infer nonexistent work from an accepted ticket. A bare claim
+        # needs at least one independent result or a passing gate before it can end a goal.
+        result = _latest_non_tracker_result(evidence)
+        if unsupported_completion(verdict, bool(state.gates), result, last_response):
+            verdict = "continue"
+            reason = ("Show a concrete verification result for the goal. "
+                      "A completion claim or ledger status alone is insufficient.")
         state.last_verdict = verdict
         state.last_reason = reason
+        if verdict != "continue":
+            # Any other verdict ends a run of rejected claims: done, a pause, a park — none is the loop
+            # spinning on the same reply.
+            state.reset_rejections()
         # Parse failures reset on any usable reply INCLUDING transport errors, so a flaky network
         # doesn't trip the auto-pause meant for bad judge models; transport failures are counted
         # separately because persistent API errors (401, DNS) mean a broken config.
@@ -1851,10 +1854,29 @@ class GoalManager:
                 + _JUDGE_CONFIG_HINT.format(provider="openrouter", model="google/gemini-3-flash-preview"),
             )
 
+        return self._continue_after_judgment(state, last_response, result, reason,
+                                             rejected=verdict == "continue" and not parse_failed and not transport_failed)
+
+    def _continue_after_judgment(self, state: GoalState, last_response: str, result: str, reason: str,
+                                 *, rejected: bool) -> dict[str, Any]:
+        # A rejected completion claim: its reason is feedback for the next turn, and equivalent claims
+        # in a row pause the loop instead of spending the budget on the same reply. Only a parsed
+        # ``continue`` counts — a judge that failed to answer did not reject anything — and a working
+        # reply (no claim) gets the plain prompt: there is no claim to redirect.
+        feedback = ""
+        if rejected:
+            self._track_rejected_claim(state, last_response, result)
+            if state.consecutive_unsupported_claims >= DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS:
+                return self._stall_pause(state, reason)
+            if state.consecutive_unsupported_claims:
+                feedback = _sanitize_judge_reason(reason)
+        else:
+            state.reset_rejections()
+
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "continue", reason)
 
-        prompt = self.next_continuation_prompt()
+        prompt = self.next_continuation_prompt(feedback=feedback)
         if prompt:
             state.pending_continuation = PendingGoalContinuation(
                 identity=goal_continuation_identity(self.session_id, state.created_at, state.turns_used),
@@ -1867,15 +1889,56 @@ class GoalManager:
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
-    def next_continuation_prompt(self) -> Optional[str]:
+    def _track_rejected_claim(self, state: GoalState, last_response: str, result: str) -> None:
+        """Count a judge-rejected reply that claims completion without saying anything new: the same
+        normalized text, or equivalent boilerplate with unchanged results. A reply that makes no
+        completion claim is the agent working — progress, so the count restarts."""
+        if not _claims_completion(last_response):
+            state.reset_rejections()
+            return
+        bare = _is_bare_claim(last_response)
+        # Repeating a call or sliding older rows out of the window is not progress.
+        digest = _claim_digest(json.dumps(["" if bare else _normalize_claim(last_response), result]))
+        equivalent = digest == state.last_claim_digest
+        state.consecutive_unsupported_claims = state.consecutive_unsupported_claims + 1 if equivalent else 1
+        state.last_claim_digest = digest
+
+    def _stall_pause(self, state: GoalState, reason: str) -> dict[str, Any]:
+        """``DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS`` equivalent claims rejected in a row: stop
+        spending turns and tell the user what the judge found missing and how to change the loop."""
+        missing = _sanitize_judge_reason(reason) or "the judge gave no reason"
+        diagnosis = (f"the agent claimed the goal complete {state.consecutive_unsupported_claims} times in a row "
+                     f"with no new evidence, and the judge rejected each: {missing}")
+        advice = ("Narrow the acceptance with /goal add <criterion> (the agent and the judge both see it), "
+                  "add a gate with /goal gate add <command> to require a deterministic check, "
+                  "or /goal resume to keep going as is.")
+        if not state.has_contract() and not state.gates:
+            advice = ("The goal has no contract and no gate, so make acceptance explicit. "
+                      + advice)
+        return self._pause_decision(
+            f"{STALLED_PAUSE_PREFIX}{diagnosis}", "continue", reason,
+            f"⏸ Goal paused — {diagnosis}. {advice}",
+        )
+
+    def next_continuation_prompt(self, *, feedback: Optional[str] = None) -> Optional[str]:
+        """The next user-role continuation. ``feedback`` is the judge's sanitized rejection reason after
+        a completion claim it did not accept: then the prompt names what is missing instead of inviting
+        the same claim again."""
         s = self._state
         if not s or s.status != "active":
             return None
         # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
+        contract_block = ""
         if s.has_contract():
             contract_block = s.contract.render_block()
             if s.subgoals:
                 contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
+        elif s.subgoals:
+            contract_block = _render_extra_criteria(s.subgoals)
+        if feedback:
+            block = f"Completion contract:\n{contract_block}\n\n" if contract_block else ""
+            return CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE.format(goal=s.goal, contract_block=block, feedback=feedback)
+        if s.has_contract():
             return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
         if s.subgoals:
             return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
@@ -1891,16 +1954,20 @@ class GoalManager:
 __all__ = [
     "BLOCKED_VERDICTS",
     "BUDGET_PAUSE_PREFIX",
+    "CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE",
     "CONTINUATION_PROMPT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE",
     "CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE",
     "DEFAULT_JUDGE_TIMEOUT",
     "DEFAULT_MAX_TURNS",
+    "DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS",
     "DRAFT_CONTRACT_SYSTEM_PROMPT",
     "GOAL_ALREADY_SEEN_KICK",
+    "JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE",
     "JUDGE_USER_PROMPT_TEMPLATE",
     "JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE",
     "JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE",
+    "STALLED_PAUSE_PREFIX",
     "GoalContract",
     "GoalGate",
     "GoalManager",
@@ -1919,6 +1986,7 @@ __all__ = [
     "load_goal",
     "migrate_goal_to_session",
     "parse_contract",
+    "recent_session_evidence",
     "run_gate",
     "save_goal",
 ]

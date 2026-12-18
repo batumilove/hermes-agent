@@ -2490,6 +2490,16 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_ephemeral_telegram_topics.py tests/gateway/test_delivery.py
     tests/gateway/test_dm_topics.py
   retirement: Remove when upstream offers equivalent config and nonpersistent topic ownership.
+- id: telegram-rich-markdown-linebreak-performance
+  kind: core
+  rationale: Skip protected-region scans when a Telegram message cannot contain a fenced
+    block or pipe table, keeping long final lines of unclosed backtick runs within the CPU budget.
+  paths:
+  - plugins/platforms/telegram/rich_markdown.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
+  retirement: Remove when upstream handles unclosed backtick runs within the existing timing
+    limit while preserving hard breaks, fenced code and pipe tables.
 - id: telegram-cancellation-socket-ownership
   kind: core
   rationale: Close raw connect, TLS, response-header, and response-body streams under repeated caller
@@ -4295,3 +4305,25 @@ patches:
   tests:
   - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
   retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.
+- id: goal-rejected-claim-feedback
+  kind: core
+  rationale: Feed the goal judge's rejection reason into the agent's next continuation, show the judge
+    a bounded digest of the session's recent tool calls and results so a bare "Goal complete" or a
+    ledger status is judged against what the tools returned, and pause a loop that repeats equivalent
+    unsupported completion claims with a diagnosis instead of spending the turn budget. Every budget
+    reset (/goal resume, a replaced goal) and every dropped goal state write is logged, and the status
+    line shows the budget round, so a counter that goes backwards is traceable (#360341).
+  paths:
+  - hermes_cli/goals/manager.py
+  - hermes_cli/goals/__init__.py
+  - hermes_cli/goals/claims.py
+  - hermes_cli/goals/prompts.py
+  - evals/postmortem/live_ab/goal_judge_wait.py
+  - tests/hermes_cli/test_goal_rejected_claims.py
+  - tests/tui_gateway/test_goal_command.py
+  - apps/docs/content/en/user-guide/features/goals.md
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_goal_rejected_claims.py tests/hermes_cli/test_goals.py
+  retirement: Remove when upstream feeds judge rejections into goal continuations, judges completion
+    claims against session tool results, pauses repeated equivalent rejected claims with a diagnosis,
+    and traces budget resets and dropped goal writes with equivalent regression coverage.
