@@ -598,11 +598,12 @@ def load_goal(session_id: str) -> Optional[GoalState]:
         return None
     db = _get_session_db()
     if db is None:
+        logger.info("goal %s: load failed: no session store (home lookup returned none)", session_id)
         return None
     try:
         raw = db.state_meta.get(_meta_key(session_id))
     except Exception as exc:
-        logger.debug("GoalManager: get_meta failed: %s", exc)
+        logger.info("goal load failed: get_meta: %s", type(exc).__name__)
         return None
     if not raw:
         return None
@@ -1286,7 +1287,9 @@ class GoalManager:
             self._state.round += 1
             self._state.resume_context = None  # a deliberate new round starts without a stale clearing context
         elif cleared_response is not None:
-            self._state.resume_context = _truncate(cleared_response, 1500) or None
+            # str(), not the value as given: the gateway hands the hook a FinalResponseHandoff, a str
+            # subclass whose dataclass fields make asdict()'s deepcopy of the stored state raise.
+            self._state.resume_context = _truncate(str(cleared_response or ""), 1500) or None
             prompt = self.next_continuation_prompt()
             if prompt:
                 self._state.pending_continuation = PendingGoalContinuation(
@@ -1681,6 +1684,7 @@ class GoalManager:
         if current is not None and _evaluation_snapshot(current) == snapshot:
             return False
         self._state, self.superseded = current, True
+        logger.info("goal verdict dropped: stored goal changed during evaluation (cleared=%s)", current is None)
         return True
 
     def check_blocker(self, last_response: str = "", *, count_miss: bool = True) -> dict[str, Any]:
@@ -1719,6 +1723,7 @@ class GoalManager:
                              "⏸ Still waiting on you — the check could not run (the judge did not answer); "
                              "reply again or /goal resume.")
         with self.unless_replaced():
+            logger.info("goal %s: applying blocker verdict %s", self.session_id, verdict)
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify,
                                                count_miss=count_miss, cleared_response=last_response)
 

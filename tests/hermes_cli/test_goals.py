@@ -1231,6 +1231,26 @@ class TestBlockedVerdict:
         assert "Context: the user has since provided" in seen[0] and "ORCHID — Release codename" in seen[0]
         assert "Context:" not in seen[1] and seen[1].startswith("ORCHID — Release codename")
 
+    def test_a_clearing_response_that_is_the_gateway_s_final_response_handoff_still_saves(self, hermes_home):
+        """The gateway hands the post-turn hook a FinalResponseHandoff — a str subclass with required
+        dataclass fields. Stored as given it made ``asdict()``'s deepcopy raise, the save was lost and the
+        resuming continuation never ran on the live gateway (#389948). The stored context is a plain str."""
+        from gateway.post_response import FinalResponseHandoff
+        from hermes_cli.goals.manager import load_goal
+
+        handoff = FinalResponseHandoff(
+            "ORCHID — Release codename: ORCHID-17.", runner=None, session_key="k", session_lineage="l",
+            expected_session_id="resume-context-sid", new_session_id=None, active_turn_token=None,
+            last_prompt_tokens=1, touch_activity=True, append_final_text=True, clear_resume_pending=True)
+        assert isinstance(handoff, str) and type(handoff) is not str
+        mgr = self._paused_on_user("resume-context-sid")
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "given", False, None, False)):
+            decision = mgr.evaluate_after_turn(handoff)
+        assert decision["verdict"] == "cleared" and not mgr.superseded
+        stored = load_goal("resume-context-sid")
+        assert stored.status == "active" and stored.pending_continuation is not None
+        assert type(stored.resume_context) is str and stored.resume_context == "ORCHID — Release codename: ORCHID-17."
+
     def test_a_manual_resume_starts_its_round_without_a_clearing_context(self, hermes_home):
         from hermes_cli.goal_command import dispatch_goal_command
         from hermes_cli.goals.manager import load_goal

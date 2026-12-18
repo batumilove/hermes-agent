@@ -234,8 +234,24 @@ Git and jq commands. They synthesize an ancestry-only commit with the unchanged
 live tree and parents live plus the accepted upstream base, then compute the
 new upstream merge using Git objects. They remove old provenance from the source
 tree and prepare a linear tree-import plus new provenance commit on a separate
-draft PR branch. It publishes both immutable branches atomically, with
-create-only ref leases so a concurrent branch creation cannot be overwritten.
+draft PR branch. Initial publication creates both branches atomically with
+create-only leases.
+
+When `main` advances, the controller refreshes the single open same-repository
+batch targeting `main`. A push without a batch does nothing. Scheduled and
+manual runs can also recover a stale batch. The branch name retains its original
+suffix. Read the PR head's provenance file for the current immutable source.
+The controller keeps the reviewed upstream commit pinned, verifies the previous
+source and two-commit import, and compares the rebuilt tree with the result
+of merging the review into current `main`, excluding only the proof file.
+It atomically creates a new immutable source and replaces the review branch
+only if its head still matches. Every earlier source remains reachable.
+
+For conflicts, manual edits, missing proofs or multiple batches, reconcile
+the affected branches before dispatching again. If the base or PR moved
+during preparation, retry against the latest refs after checking the PR.
+Do not use GitHub's update-branch button to merge `main` into a sync PR.
+
 If draft PR creation fails after publication, retry PR creation against those
 existing branches rather than replacing them. The privileged controller
 does not check out or execute incoming scripts. Conflicts or invalid proof stop
