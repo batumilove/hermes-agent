@@ -23,6 +23,12 @@ The session system lives primarily in two modules:
   processing pipeline; the phases live in `run_*.py` siblings: session housekeeping
   (`run_watchers.py`), agent caching (`run_agent_cache.py`), restart recovery
   (`session_recovery.py`), and message queuing (`run_busy.py`).
+- `gateway/session_continuity.py` (with `session_continuity_context.py` and
+  `session_continuity_worker.py`) — Continuity checkpoints over the admission ledger:
+  what a turn dispatched, read and wrote is checkpointed as it happens, boot advances each
+  lost claim's plan over verified evidence, and the next turn reads what was recovered.
+  The turn-path seams live in `agent/continuity_reads.py`, `agent/continuity_effects.py`
+  and `agent/continuity_attempts.py`; the ledger is `persistence/authority/checkpoints.py`.
 
 ---
 
@@ -380,6 +386,22 @@ build (naive local time) is read as host-local time.
 
 A turn already in the ledger is redelivered by the ledger sweep, which also clears any
 `resume_pending` for that session, so it is never both delivered and re-answered.
+
+### What a restarted owner recovers (`session_continuity`)
+
+The `resume_pending` marker is unchanged: it decides whether the agent continues the same
+session after a crash, carries no work, and is cleared after the next successful turn. A
+session served by the canonical session authority has a second layer beside it
+(`gateway/session_continuity.py`, `persistence/authority/checkpoints.py`): while a turn runs
+under its live claim, every child it dispatches, every side-effect-free tool result and every
+`write_file` it declares is checkpointed as it happens; when the owner restarts and
+`admissions.recover` has fenced the lost turn `unknown`, boot advances that claim's plan over
+verified evidence — completed children from the delegation ledger, recorded reads by digest,
+file writes only through a readback of the target — before unattended admissions settle, and
+a person's plan at their Discard. The lost turn is still never replayed and its status never
+moves here; what was recovered rides the session's next turn once as fenced data
+(`gateway/session_continuity_context.py`), so the agent does not redo that work. The boot log
+carries `Continuity checkpoints: …` and `Continuity plans resumed at boot: …` for it.
 
 ### Stuck-Loop Detection (`_suspend_stuck_loop_sessions`)
 

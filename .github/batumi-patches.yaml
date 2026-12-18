@@ -4158,6 +4158,13 @@ patches:
     status moves, nothing is replayed or re-dispatched, and the unknown-execution barrier, FIFO order and approvals
     stay the ledger's. The in-memory reference implements the same contract so the suites cover both backends.
   paths:
+  - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/developer-guide/gateway-session-lifecycle.md
+  - apps/docs/content/en/developer-guide/session-storage.md
+  - apps/docs/content/en/user-guide/desktop.md
+  - apps/docs/content/en/user-guide/features/api-server.md
+  - apps/docs/content/en/user-guide/features/web-dashboard.md
+  - apps/docs/content/en/user-guide/sessions.mdx
   - agent/continuity_attempts.py
   - agent/continuity_effects.py
   - agent/continuity_reads.py

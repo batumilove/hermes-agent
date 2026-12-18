@@ -617,7 +617,11 @@ The request is authenticated and run-owner scoped like the other run controls;
 hosted-room callers need the existing `stop` grant. A successful response is the
 canonical terminal receipt (`outcome: "interrupted"`) plus `run_id`. It releases
 the FIFO once and schedules the queued follower without replaying the unknown
-head. An exact repeat of a resolution that already committed returns the same
+head. The lost head's completed work — delegated tasks, read-only tool results
+and landed `write_file`s — is recovered first (at the owner's startup, or right
+before this resolution settles) and rides the session's next run once as data
+the agent is told is evidence; nothing is replayed. An exact repeat of a
+resolution that already committed returns the same
 receipt (200), so a retry after a lost response is safe. A stale or non-integer
 generation, or a run that is not currently unknown, returns `409 stale_generation`;
 an admission ID that does not belong to the path run returns `409 not_found`. The
