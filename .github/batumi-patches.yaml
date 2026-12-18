@@ -3010,9 +3010,11 @@ patches:
     tests must give phase-completion assertions watchdog leash room proportional to CI scheduling delay.
     API-worker cleanup waits for concurrent module initialization before retiring its executor.
     The cache reset race traces only the contested method and allows for local SDK startup.
-    Telegram rich markdown keeps its one-second CPU budget independent of runner contention.
+    Telegram rich markdown checks median CPU cost and scaling at two input sizes.
+    VS Code probe tests use PTY readiness and the child acknowledgment to order replies.
     Cold pooled workers use committed weights to avoid batching several slow daemon suites together.'
   paths:
+  - tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests_pooled.py
   - tests/scripts/test_run_tests_pooled.py
   - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
@@ -3021,6 +3023,7 @@ patches:
   - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
   tests:
+  - scripts/run_tests.sh tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py

@@ -13,6 +13,7 @@ The ``telegram`` package is mocked by ``tests/gateway/conftest.py``
 import asyncio
 import logging
 import time
+from statistics import median
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -165,27 +166,37 @@ def test_unclosed_backticks_do_not_hide_a_pipe_table():
 
 
 def test_rich_payload_is_linear_in_unclosed_backtick_runs():
-    """A full rich-cap reply of unclosed backtick runs of distinct lengths (`a``a```a...) builds its
-    payload in under one CPU second, excluding time other CI workers hold the CPU."""
+    """Check scaling as well as the full-cap CPU budget, ignoring isolated slow samples."""
     adapter = _make_adapter()
+
+    def median_cpu(text):
+        samples = []
+        for _ in range(3):
+            started = time.thread_time()
+            adapter._rich_message_payload(text)
+            samples.append(time.thread_time() - started)
+        return median(samples)
+
+    def check_budget(text):
+        # Four times the input should cost about 4x, not the 16x of a quadratic scan.
+        quarter = median_cpu(text[:len(text) // 4])
+        full = median_cpu(text)
+        assert full < 1.0
+        assert full < 8 * quarter, (quarter, full)
+
     runs, k = [], 1
     while sum(map(len, runs)) < adapter.RICH_MESSAGE_MAX_CHARS:
         runs.append("`" * k + "a")
         k += 1
     content = "#89\n" + "".join(runs)[: adapter.RICH_MESSAGE_MAX_CHARS - 4]
 
-    started = time.thread_time()
-    payload = adapter._rich_message_payload(content)
-
-    assert time.thread_time() - started < 1.0
-    assert payload["markdown"].startswith("\\#89")
+    check_budget(content)
+    assert adapter._rich_message_payload(content)["markdown"].startswith("\\#89")
 
     # Fence-like lines that never close, and backtick runs split by paragraphs.
     unit = "```py\ntext ``` trailing\n#89\n> ```\n`open\n\n"
     content = (unit * (adapter.RICH_MESSAGE_MAX_CHARS // len(unit)))[: adapter.RICH_MESSAGE_MAX_CHARS]
-    started = time.thread_time()
-    adapter._rich_message_payload(content)
-    assert time.thread_time() - started < 1.0
+    check_budget(content)
 
 
 @pytest.mark.asyncio
