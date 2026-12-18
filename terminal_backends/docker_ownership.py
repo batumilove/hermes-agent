@@ -301,7 +301,8 @@ def open_sandbox_media(host_path: str, find_docker: Callable[[], str | None]) ->
 def _open_parent(path: Path, stack: ExitStack) -> int | None:
     parent = None
     for part in path.parts[:-1]:
-        parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        # O_PATH is Linux-only; ty's stdlib stubs omit it, so the member lookup reads as missing.
+        parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)  # ty: ignore[missing-attribute]
         stack.callback(os.close, parent)
     return parent
 

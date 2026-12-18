@@ -1,4 +1,7 @@
 """Base platform adapter interface; every platform adapter inherits from BasePlatformAdapter."""
+# health: allow FILE_LINES -- upstream a16b96b1 tree import: the +2 lines are the media-tag known-path
+# refactor (_media_tag_matches/_BACKUP_END) landing in this existing chokepoint; splitting the god-file
+# is a separate refactor, so the growth is offset here per the FILE_LINES remedy.
 
 import asyncio
 import contextlib
