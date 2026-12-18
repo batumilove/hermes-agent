@@ -36,14 +36,16 @@ def test_messaging_then_authenticated_ws_reuses_live_agent(tmp_path):
 
 
 @pytest.mark.platforms("linux")
-def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path):
+@pytest.mark.parametrize("resume,expected", [("off", 1), ("model", 3), ("read", 4), ("write", 1)])
+def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path, resume, expected):
     repo = Path(__file__).resolve().parents[2]
     home, state = tmp_path / 'home', tmp_path / 'state'
     home.mkdir()
     state.mkdir()
     env = hermes_child_env(('PATH', 'LANG', 'TZ'))
     env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(state),
-               PYTHONPATH=str(repo), PYTHONUNBUFFERED='1', AUTHORITY_PROBE_MODE='crash')
+               PYTHONPATH=str(repo), PYTHONUNBUFFERED='1', AUTHORITY_PROBE_MODE='crash',
+               HERMES_UNATTENDED_RESUME='0' if resume == 'off' else '1', RESUME_CASE=resume)
     command = [sys.executable, str(Path(__file__).parent / 'fixtures' / 'shared_authority_peer.py')]
     with (state / 'owner.log').open('w+') as log:
         child = subprocess.Popen(command, cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
@@ -61,8 +63,12 @@ def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path):
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=10)
+    if resume == 'read':
+        (state / 'inventory.txt').write_text('SECOND_READ_SHOULD_NOT_HAPPEN')
+    if resume == 'write':
+        assert (state / 'result.txt').read_text().strip() == 'WRITTEN_ONCE'
     env['AUTHORITY_PROBE_MODE'] = 'recover'
-    for expected_calls in (1, 0):
+    for expected_calls in (expected, 0):
         result = subprocess.run(command, cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=70, check=False)
         assert result.returncode == 0, result.stdout + '\n' + result.stderr

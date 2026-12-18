@@ -152,6 +152,10 @@ class StreamDeliveryMixin:
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
         if getattr(self, "_hold_stream", False):
             return False
+        # Provider threads need not inherit the gateway's context variables.
+        turn = getattr(self, "_pending_model_turn", None)
+        if turn is not None and text and (self.stream_delta_callback is not None or self._stream_callback is not None):
+            turn.inhibit()
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
 

@@ -988,6 +988,12 @@ class GatewayTurnPrepareMixin:
             return record_unexecuted_failure(t("gateway.errors.history_unavailable")), _session_env_tokens
 
         await self._hmwa_first_contact_notes(source, history, turn_sidecar_notes, internal=event.internal)
+        from agent.model_wait import current
+        pending = current.get()
+        if pending is not None and pending.note and pending.session == session_entry.session_id:
+            turn_sidecar_notes.append(pending.note)
+            # A resumed execution is machinery, not a second submission by the person.
+            persist_user_display_kind = "hidden"
         await self._hmwa_recovered_continuity_note(session_entry, turn_sidecar_notes)
 
         # Voice channel state rides the user message ONLY when changed (in the system prompt it

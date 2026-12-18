@@ -4157,9 +4157,9 @@ patches:
     side-effect-free tool result and every bounded failure is checkpointed as it happens; boot advances each lost
     claim's plan one digest-verified step at a time (children from the delegation ledger, effects only through an
     authoritative readback) before unattended admissions settle, and a person's plan resumes at their Discard; the
-    recovered results ride the next turn once as fenced data. Future-only and status-preserving, so no admission's
-    status moves, nothing is replayed or re-dispatched, and the unknown-execution barrier, FIFO order and approvals
-    stay the ledger's. The in-memory reference implements the same contract so the suites cover both backends.
+    recovered results ride the next turn once as fenced data. By default each admission's
+    status stays unchanged. With opt-in SQLite resumption a verified interrupted wait can return to its original
+    queue under a new generation, retaining ordering, authorization and bounded retries. The in-memory reference implements the same contract so the suites cover both backends.
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
   - apps/docs/content/en/developer-guide/gateway-session-lifecycle.md
@@ -4204,7 +4204,21 @@ patches:
   - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - tests/tools/mcp/test_mcp_trust_and_capabilities.py
   - contributors/emails/t3-code@hermes.local
+  - agent/conversation_loop.py
+  - agent/model_wait.py
+  - agent/stream_delivery.py
+  - docs/unattended-resumption.md
+  - gateway/session_cron.py
+  - gateway/session_ingress.py
+  - gateway/session_resumption.py
+  - persistence/sqlite/authority/_turn_resumption.py
+  - tests/gateway/fixtures/shared_authority_peer.py
+  - tests/gateway/fixtures/shared_authority_recovery.py
+  - tests/gateway/test_session_authority.py
+  - tests/gateway/test_session_cron.py
+  - tests/persistence_sqlite/authority/test_model_resumption.py
   tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/authority/test_model_resumption.py tests/gateway/test_session_authority.py tests/gateway/test_session_cron.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_effects.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
   - scripts/run_tests.sh tests/tools/mcp/test_mcp_trust_and_capabilities.py

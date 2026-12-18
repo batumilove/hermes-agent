@@ -28,7 +28,22 @@ class ModelPeer(BaseHTTPRequestHandler):
                      if m.get("role") == "user"), "")
         marker = "WS_SHARED" if "WS_SHARED" in json.dumps(last) else "MESSAGING_WARM"
         reply = f"LOCAL_ACK_{marker}"
-        if 'BLOCK_FIFO' in json.dumps(last):
+        message = {"role": "assistant", "content": reply}
+        finish_reason = "stop"
+        if ('BLOCK_FIFO_CRASH' in json.dumps(last) and os.environ.get('RESUME_CASE') in ('read', 'write')
+                and not getattr(self.server, 'asked_for_read', False)):
+            self.server.asked_for_read = True
+            path = Path(os.environ['HERMES_HOME']) / 'inventory.txt'
+            if os.environ['AUTHORITY_PROBE_MODE'] == 'crash':
+                path.write_text('VERIFIED_INVENTORY_620')
+            call = {'id': 'read-inventory', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(path)})}}
+            if os.environ['RESUME_CASE'] == 'write':
+                call['function'] = {'name': 'write_file', 'arguments': json.dumps({
+                    'path': str(path.with_name('result.txt')), 'content': 'WRITTEN_ONCE'})}
+            message = {'role': 'assistant', 'tool_calls': [call]}
+            finish_reason = 'tool_calls'
+        elif 'BLOCK_FIFO' in json.dumps(last):
             self.server.blocked.set()
             assert self.server.release.wait(15), 'fixture model gate timed out'
         self.server.requests.append(request) if 'messages' in request else self.server.metadata_requests.append(request)
@@ -37,7 +52,9 @@ class ModelPeer(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream" if request.get("stream") else "application/json")
         self.end_headers()
         if request.get("stream"):
-            for delta, finish in [({"role": "assistant", "content": reply}, None), ({}, "stop")]:
+            if finish_reason == 'tool_calls':
+                call['index'] = 0
+            for delta, finish in [(message, None), ({}, finish_reason)]:
                 chunk = {**base, "object": "chat.completion.chunk", "choices": [
                     {"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
@@ -45,7 +62,7 @@ class ModelPeer(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             self.wfile.write(json.dumps({**base, "object": "chat.completion", "choices": [
-                {"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+                {"index": 0, "message": message, "finish_reason": finish_reason}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}).encode())
 
 

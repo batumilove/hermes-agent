@@ -767,6 +767,12 @@ def _dispatch_authorized_once(
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
+            from agent.model_wait import current
+            pending = current.get()
+            if pending is not None and not getattr(agent, "is_subagent", False):
+                cached = pending.before_tool(ref.name, ref.args)
+                if cached is not None:
+                    return cached
             return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
         finally:
             state.data_use = frozenset(data_use)

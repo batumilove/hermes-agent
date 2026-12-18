@@ -1580,8 +1580,10 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
-            if _run_phase(perform_api_call, agent, s).action == "break":
-                return None
+            from agent.model_wait import model_wait
+            with model_wait(agent):
+                if _run_phase(perform_api_call, agent, s).action == "break":
+                    return None
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":
                 return _rc.result
@@ -1772,9 +1774,12 @@ def _run_conversation_turn(
                 return _ri.result
             if _ri.action == "continue":
                 continue
-            _v = _run_phase(
-                run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
-            )
+            if s.assistant_message.tool_calls:
+                from agent.model_wait import tool_round
+                with tool_round(agent, s.assistant_message.tool_calls):
+                    _v = _run_phase(run_tool_round, agent, s)
+            else:
+                _v = _run_phase(finish_text_response, agent, s)
             if _v.action == "return":
                 return _v.result
             if _v.action == "break":
