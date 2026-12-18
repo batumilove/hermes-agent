@@ -96,7 +96,7 @@ def world(tmp_path):
     gh = tools / "gh"
     gh.write_text(
         '#!/usr/bin/env bash\nset -eu\ncase "$1 $2" in\n'
-        '"pr list") echo "${SYNC_OPEN_PRS:-0}" ;;\n'
+        '"api repos/"*) echo "${SYNC_OPEN_PRS:-[[]]}" ;;\n'
         '"pr create") printf "%s\\n" "$@" > "$SYNC_GH_ARGS"; '
         'echo https://example.invalid/review/1 ;;\n*) exit 2 ;;\nesac\n',
         encoding="utf-8",
@@ -106,6 +106,7 @@ def world(tmp_path):
     environment.update({
         "PATH": str(tools) + os.pathsep + environment["PATH"],
         "RUNNER_TEMP": str(temporary), "GITHUB_OUTPUT": str(temporary / "output"),
+        "GITHUB_EVENT_NAME": "schedule",
         "GITHUB_REPOSITORY": "batumilove/hermes-agent",
         "GH_TOKEN": "fixture-token-with-no-real-permissions",
         "SYNC_GH_ARGS": str(temporary / "gh-args"),
@@ -118,6 +119,7 @@ def test_sync_configuration_remains_daily_serial_and_repo_scoped():
     workflow = _workflow()
     assert workflow.get("on", workflow.get(True)) == {
         "schedule": [{"cron": "17 3 * * *"}], "workflow_dispatch": None,
+        "push": {"branches": ["main"]},
     }
     assert workflow["concurrency"] == {
         "group": "upstream-sync-main", "cancel-in-progress": False,
@@ -322,9 +324,10 @@ def test_conflicting_batch_never_publishes_a_partial_source_or_review(world):
     assert _git(world.origin, "for-each-ref", "--format=%(refname)", "refs/heads/sync/") == ""
 
 
-def test_no_change_and_existing_draft_do_not_publish(world):
+def test_no_change_and_push_without_a_batch_do_not_publish(world):
     assert world.run().returncode == 0
-    world.environment["SYNC_OPEN_PRS"] = "1"
+    _git(world.fork, "remote", "remove", "upstream")
+    world.environment["GITHUB_EVENT_NAME"] = "push"
     world.advance_upstream("v2\n")
     assert world.run().returncode == 0
     assert _git(world.origin, "for-each-ref", "--format=%(refname)", "refs/heads/sync/") == ""
@@ -426,3 +429,98 @@ def test_missing_pr_event_credential_fails_before_any_publication(world):
     assert result.returncode != 0 and "UPSTREAM_SYNC_PR_TOKEN" in result.stderr
     assert _git(world.origin, "for-each-ref", "--format=%(refname)", "refs/heads/sync/") == ""
     assert not (world.temporary / "gh-args").exists()
+
+
+def _open_batch(world: World, branch: str, head: str) -> None:
+    world.environment["SYNC_OPEN_PRS"] = json.dumps([[{
+        "head": {"ref": branch, "sha": head, "repo": {"full_name": "batumilove/hermes-agent"}},
+        "number": 42,
+    }]])
+    world.environment["GITHUB_EVENT_NAME"] = "push"
+    if "upstream" in _git(world.fork, "remote").splitlines():
+        _git(world.fork, "remote", "remove", "upstream")
+
+
+def _stale_batch(world: World) -> tuple[str, str, str, str]:
+    original = _git(world.fork, "rev-parse", "HEAD")
+    target = world.advance_upstream("reviewed\n")
+    assert world.run().returncode == 0
+    head, source = world.review()
+    branch = f"sync/upstream-batch-{target[:12]}-{original[:12]}"
+    world.advance_upstream("not reviewed\n")
+    (world.fork / "fork.txt").write_text("new main fix\n", encoding="utf-8")
+    live = _commit(world.fork, "advance main")
+    _git(world.fork, "push", "origin", "main")
+    _open_batch(world, branch, head)
+    return branch, live, target, source
+
+
+def test_push_refreshes_same_pr_with_pinned_tip_and_keeps_both_sources(world):
+    branch, live, target, source = _stale_batch(world)
+    (world.temporary / "gh-args").unlink()
+    result = world.run()
+    assert result.returncode == 0, result.stderr
+    head = _git(world.origin, "rev-parse", branch)
+    assert _git(world.origin, "rev-parse", f"{head}^^") == live
+    assert _git(world.origin, "show", f"{head}:fork.txt") == "new main fix"
+    assert _git(world.origin, "show", f"{head}:upstream.txt") == "reviewed"
+    proof = json.loads(_git(world.origin, "show", f"{head}:{PROOF}"))
+    assert proof["upstream_base"] == target
+    assert proof["import_tree"] == _git(world.origin, "rev-parse", f"{head}^:")
+    source_branch = f"sync/upstream-source-{target[:12]}-{live[:12]}"
+    assert proof["source_head"] == _git(world.origin, "rev-parse", source_branch)
+    assert _git(world.origin, "rev-parse", branch.replace("-batch-", "-source-")) == source
+    assert not (world.temporary / "gh-args").exists()
+    refs = _git(world.origin, "show-ref")
+    _open_batch(world, branch, head)
+    assert world.run().returncode == 0
+    assert _git(world.origin, "show-ref") == refs
+
+
+def test_second_refresh_uses_current_proof_instead_of_original_branch_suffix(world):
+    branch, _, target, _ = _stale_batch(world)
+    assert world.run().returncode == 0
+    _open_batch(world, branch, _git(world.origin, "rev-parse", branch))
+    (world.fork / "second.txt").write_text("another fix", encoding="utf-8")
+    live = _commit(world.fork, "advance main again")
+    _git(world.fork, "push", "origin", "main")
+    result = world.run()
+    assert result.returncode == 0, result.stderr
+    assert _git(world.origin, "rev-parse", f"{branch}^^") == live
+    assert _git(world.origin, "show", f"{branch}:{BASE}") == target
+
+
+def test_refresh_refuses_manual_edits_even_if_the_pr_head_is_current(world):
+    branch, _, _, _ = _stale_batch(world)
+    _git(world.fork, "fetch", "origin", branch)
+    _git(world.fork, "switch", "--detach", "FETCH_HEAD")
+    (world.fork / "manual.txt").write_text("keep me", encoding="utf-8")
+    head = _commit(world.fork, "reviewer edits")
+    _git(world.fork, "push", "origin", f"HEAD:refs/heads/{branch}")
+    _git(world.fork, "switch", "main")
+    _open_batch(world, branch, head)
+    before = _git(world.origin, "show-ref")
+    assert world.run().returncode != 0
+    assert _git(world.origin, "show-ref") == before
+
+
+def test_concurrent_review_push_rejects_both_refresh_refs(world):
+    branch, live, target, _ = _stale_batch(world)
+    old = _git(world.origin, "rev-parse", branch)
+    _git(world.fork, "fetch", "origin", branch)
+    moved = _git(world.fork, "commit-tree", f"{old}^{{tree}}", "-p", old, "-m", "new review")
+    _git(world.fork, "push", "origin", f"{moved}:refs/heads/reviewer")
+    actual_git = shutil.which("git")
+    assert actual_git
+    wrapper = Path(world.environment["PATH"].split(os.pathsep)[0]) / "git"
+    wrapper.write_text(
+        '#!/usr/bin/env bash\nset -eu\nif [ "$1" = push ]; then\n'
+        f'  {shlex.quote(actual_git)} --git-dir={shlex.quote(str(world.origin))} '
+        f'update-ref refs/heads/{branch} {moved} {old}\nfi\n'
+        f'exec {shlex.quote(actual_git)} "$@"\n', encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    assert world.run().returncode != 0
+    assert _git(world.origin, "rev-parse", branch) == moved
+    source = f"refs/heads/sync/upstream-source-{target[:12]}-{live[:12]}"
+    assert _git(world.origin, "for-each-ref", "--format=%(refname)", source) == ""
