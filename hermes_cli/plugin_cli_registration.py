@@ -24,7 +24,7 @@ def register_plugin_cli_commands(subparsers, *, parents=None) -> None:
     """
     from hermes_cli import main
 
-    if not main._plugin_cli_discovery_needed():
+    if not main._plugin_cli_discovery_needed() and main._first_positional_argv() not in (parents or {}):
         return
     try:
         from plugins.memory import discover_plugin_cli_commands
