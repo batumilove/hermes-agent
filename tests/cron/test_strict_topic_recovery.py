@@ -19,6 +19,7 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     monkeypatch.setattr(ledger, '_owner_alive', lambda *a: False)
     monkeypatch.setattr(ledger, 'ledger_enabled', lambda: True)
     metadata = {'thread_id': '333907', 'strict_topic': True}
+    monkeypatch.setattr("hermes_cli.profiles.get_active_profile_name", lambda: "job-owner")
     if native:
         metadata.update(direct_messages_topic_id='333907', telegram_dm_topic=True)
     monkeypatch.setattr(delivery, '_live_route_metadata', lambda t: (None, metadata, metadata))
@@ -32,7 +33,8 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     rows = (ledger.sweep_recoverable() if startup
             else ledger.sweep_failed_for_runtime('telegram'))
     assert len(rows) == 1
-    assert rows[0].get('routing_metadata') == metadata
+    expected = {**metadata, 'profile': 'job-owner'}
+    assert rows[0].get('routing_metadata') == expected
     from gateway.run import GatewayRunner
     from gateway.platforms.base import SendResult
     from unittest.mock import AsyncMock
@@ -40,7 +42,6 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     calls = []
     async def reject(**kwargs):
         calls.append(kwargs)
-        assert kwargs['metadata'] == metadata
         return SendResult(success=False, error='Message thread not found')
     adapter = NS(send=reject)
     runner.adapters = {Platform.TELEGRAM: adapter}
@@ -51,6 +52,7 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     runner._run_delivery_ledger_sync = run_operation
     assert asyncio.run(runner._redeliver_claimed_obligations(rows)) == 0
     assert len(calls) == 1
+    assert calls[0]['metadata'] == expected
 
 
 @pytest.mark.parametrize('startup', [True, False])
