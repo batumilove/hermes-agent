@@ -713,7 +713,8 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
 
     The current timeline starts at t=0, the earliest job creation (queue
     bars start there). Each baseline bar is drawn from its current job's
-    start, so durations compare directly; the axis spans both.
+    start, so durations compare directly; the axis spans to the latest
+    current or aligned baseline end.
     """
     jobs = [j for j in timings.get("jobs", [])
             if j.get("started_at") and j.get("completed_at") and not is_skipped(j)]
@@ -729,18 +730,25 @@ def _gantt_bars(timings: dict, baseline: dict | None) -> str:
     cur_t0 = min(cur_starts)
     cur_max = (max(cur_ends) - cur_t0).total_seconds()
 
-    # Baseline run: max duration (for axis scale only — bars are aligned
-    # to the current job's start, not to the baseline timeline)
-    bl_max_dur = 0.0
-    for bl_j in bl_map.values():
-        if is_skipped(bl_j):
+    # Baseline run: the latest end a baseline bar reaches (axis scale only).
+    # Bars are aligned to their current job's start, so one ends at that
+    # start's offset plus the baseline duration; the baseline's own
+    # queue/position stays irrelevant for the duration diff. Only matched,
+    # unskipped baseline jobs get a bar, so only they stretch the axis.
+    bl_max_end = 0.0
+    for j in jobs:
+        bl = bl_map.get(j["name"])
+        if not bl or is_skipped(bl):
             continue
-        s = parse_ts(bl_j.get("started_at"))
-        e = parse_ts(bl_j.get("completed_at"))
-        if s is not None and e is not None:
-            bl_max_dur = max(bl_max_dur, (e - s).total_seconds())
+        s = parse_ts(j.get("started_at"))
+        e = parse_ts(j.get("completed_at"))
+        bl_s = parse_ts(bl.get("started_at"))
+        bl_e = parse_ts(bl.get("completed_at"))
+        if s is None or e is None or bl_s is None or bl_e is None:
+            continue
+        bl_max_end = max(bl_max_end, (s - cur_t0).total_seconds() + (bl_e - bl_s).total_seconds())
 
-    total_s = max(cur_max, bl_max_dur)
+    total_s = max(cur_max, bl_max_end)
     if total_s <= 0:
         total_s = 1
 
