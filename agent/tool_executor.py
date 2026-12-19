@@ -6,6 +6,7 @@ Resolve ``run_agent`` lazily via ``_ra()`` so patches to ``_set_interrupt`` stil
 
 from __future__ import annotations
 
+from agent.model_wait import cached_or_execute
 from agent.tool_executor_display import (
     _delegate_spinner_label, _preview, _print_tool_completed,
     _start_quiet_tool_spinner, _finish_quiet_tool_spinner,
@@ -767,13 +768,7 @@ def _dispatch_authorized_once(
     with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_data_use() as data_use, \
             bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent):
         try:
-            from agent.model_wait import current
-            pending = current.get()
-            if pending is not None and not getattr(agent, "is_subagent", False):
-                cached = pending.before_tool(ref.name, ref.args)
-                if cached is not None:
-                    return cached
-            return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            return _run_with_activity_heartbeat(agent, ref.name, lambda: cached_or_execute(agent, ref.name, ref.args, execute))
         finally:
             state.data_use = frozenset(data_use)
 

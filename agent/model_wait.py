@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def enabled():
-    return os.getenv("HERMES_UNATTENDED_RESUME", "").lower() in {
+    return os.getenv("HERMES_UNATTENDED_RESUME", "").lower() in {  # health: allow HX002 -- opt-in gate carried verbatim from the deploy branch (default off); moving it to config.yaml is the follow-up
         "1",
         "true",
         "yes",
@@ -161,3 +161,15 @@ def tool_round(agent, calls):
         return
     with model_wait(agent):
         yield
+
+
+def cached_or_execute(agent, name, args, execute):
+    """Return the replayed result a resumed turn already holds for this exact call, else run ``execute``.
+
+    Subagents never replay: only the turn that was interrupted holds the pending model wait."""
+    pending = current.get()
+    if pending is not None and not getattr(agent, "is_subagent", False):
+        cached = pending.before_tool(name, args)
+        if cached is not None:
+            return cached
+    return execute(args)

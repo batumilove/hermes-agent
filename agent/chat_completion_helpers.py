@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- legacy 3.9k-line call helper (pre-ratchet); the request-deadline hook must wrap the model call boundary, splitting the file is tracked separately
 """API-call helpers extracted from :class:`AIAgent`: non-streaming and streaming
 request drivers, request kwargs builder, assistant-message materializer,
 provider-fallback activator, max-iterations handler, per-turn resource cleanup.
@@ -19,6 +20,7 @@ import re
 import sys
 import threading
 import time
+from agent.recovery_watchdog import request_deadline, transport_incident
 import hermes_time
 import uuid
 from dataclasses import dataclass
@@ -986,7 +988,6 @@ def direct_api_call(agent, api_kwargs: dict):
     # Resolve the budget BEFORE the heartbeat starts: the resolver may raise
     # (fail-closed), and a leaked heartbeat thread would mask real stalls forever.
     call_start = time.time()
-    from agent.recovery_watchdog import request_deadline
     stale_timeout = request_deadline(agent, _resolve_direct_stale_timeout(agent, api_kwargs))
     # Never override an explicit per-call timeout; otherwise pin read=stale_timeout so a
     # no-op abort can't leave the read=None socket hanging until TCP dies (#85252).
@@ -1235,7 +1236,6 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
     idle_explicit = env_float("HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS", -1.0) != -1.0
     idle_timeout = env_float("HERMES_CODEX_EVENT_STALE_TIMEOUT_SECONDS", idle_default)
     progress_gated = codex and openai_codex_backend and codex_floor > 0 and not idle_explicit
-    from agent.recovery_watchdog import request_deadline
     if not codex:
         stale_timeout = request_deadline(agent, stale_timeout)
     return _NonStreamWatchdogs(stale_timeout=stale_timeout, codex=codex, est_tokens=est_tokens,
@@ -2470,7 +2470,6 @@ class _BedrockStream:
         # still resolve the same region.
         self.region = api_kwargs.get("__bedrock_region__", "us-east-1")
         # Same patience budget as the OpenAI/Anthropic stale detector.
-        from agent.recovery_watchdog import request_deadline
         self.stale_timeout = request_deadline(agent, _derive_stream_stale_timeout(agent, api_kwargs), streaming=True)
 
     def _model(self) -> str:
@@ -3414,7 +3413,6 @@ class _StreamingCall(StreamingWaitMonitor):
         """Warn about the drop and tear down the request-local client. Shared
         clients are never closed from inside a request (FD-recycle hazard); the
         OpenAI primary is replaced lazily."""
-        from agent.recovery_watchdog import transport_incident
         transport_incident(self.agent, "stream_reconnect")
         self.agent._emit_stream_drop(
             error=e, attempt=attempt + 1, max_attempts=max_retries + 1, mid_tool_call=mid_tool_call, diag=self.clients.diag)
@@ -3594,7 +3592,6 @@ class _StreamingCall(StreamingWaitMonitor):
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
             return False  # one probe per 60s window
-        from agent.recovery_watchdog import transport_incident
         transport_incident(self.agent, "stream_server_error")
         self.agent._stream_5xx_probe_ts = now
         probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
@@ -3856,7 +3853,6 @@ class _StreamingCall(StreamingWaitMonitor):
         """Resolve the stale timeout, run the request (worker thread or inline),
         drive the heartbeat/stale/interrupt monitor, then translate the outcome."""
         self._resolve_stale_timeout()
-        from agent.recovery_watchdog import request_deadline
         self._stream_stale_timeout = request_deadline(self.agent, self._stream_stale_timeout, streaming=True)
         # Delegated children and cron turns run the request INLINE (a worker inside
         # their nested pools wedges before the socket opens) but must still STREAM
