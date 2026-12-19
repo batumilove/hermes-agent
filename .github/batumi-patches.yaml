@@ -4344,3 +4344,16 @@ patches:
   tests:
   - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
   retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.
+
+- id: telegram-real-sdk-error-text-casing
+  kind: compatibility
+  rationale: Accept python-telegram-bot's capitalized Telegram error descriptions in the gateway
+    Telegram tests so the redaction and stale-callback suites pass both with the repository's
+    test stand-ins and with the real SDK installed.
+  paths:
+  - tests/gateway/test_telegram_rich_messages.py
+  - tests/gateway/test_telegram_stale_callback.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_stale_callback.py
+  retirement: Remove when upstream Telegram error-text assertions tolerate PTB's capitalized
+    descriptions with the real SDK installed.
