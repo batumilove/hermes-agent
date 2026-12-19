@@ -26,9 +26,34 @@ class ModelPeer(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         last = next((m.get("content", "") for m in reversed(request.get("messages", []))
                      if m.get("role") == "user"), "")
+        if "MESSAGING_WARM" in json.dumps(last) and os.environ.get("WATCHDOG_CASE"):
+            self.server.attempts += 1
+            if self.server.attempts == 1:
+                if os.environ["WATCHDOG_CASE"] == "unavailable":
+                    self.send_error(503)
+                    return
+                self.server.blocked.set()
+                assert self.server.release.wait(28), "watchdog never retired the silent request"
+                return
+            self.server.release.set()
         marker = "WS_SHARED" if "WS_SHARED" in json.dumps(last) else "MESSAGING_WARM"
         reply = f"LOCAL_ACK_{marker}"
-        if 'BLOCK_FIFO' in json.dumps(last):
+        message = {"role": "assistant", "content": reply}
+        finish_reason = "stop"
+        if ('BLOCK_FIFO_CRASH' in json.dumps(last) and os.environ.get('RESUME_CASE') in ('read', 'write')
+                and not getattr(self.server, 'asked_for_read', False)):
+            self.server.asked_for_read = True
+            path = Path(os.environ['HERMES_HOME']) / 'inventory.txt'
+            if os.environ['AUTHORITY_PROBE_MODE'] == 'crash':
+                path.write_text('VERIFIED_INVENTORY_620')
+            call = {'id': 'read-inventory', 'type': 'function', 'function': {
+                'name': 'read_file', 'arguments': json.dumps({'path': str(path)})}}
+            if os.environ['RESUME_CASE'] == 'write':
+                call['function'] = {'name': 'write_file', 'arguments': json.dumps({
+                    'path': str(path.with_name('result.txt')), 'content': 'WRITTEN_ONCE'})}
+            message = {'role': 'assistant', 'tool_calls': [call]}
+            finish_reason = 'tool_calls'
+        elif 'BLOCK_FIFO' in json.dumps(last):
             self.server.blocked.set()
             assert self.server.release.wait(15), 'fixture model gate timed out'
         self.server.requests.append(request) if 'messages' in request else self.server.metadata_requests.append(request)
@@ -37,7 +62,9 @@ class ModelPeer(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream" if request.get("stream") else "application/json")
         self.end_headers()
         if request.get("stream"):
-            for delta, finish in [({"role": "assistant", "content": reply}, None), ({}, "stop")]:
+            if finish_reason == 'tool_calls':
+                call['index'] = 0
+            for delta, finish in [(message, None), ({}, finish_reason)]:
                 chunk = {**base, "object": "chat.completion.chunk", "choices": [
                     {"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
@@ -45,7 +72,7 @@ class ModelPeer(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
         else:
             self.wfile.write(json.dumps({**base, "object": "chat.completion", "choices": [
-                {"index": 0, "message": {"role": "assistant", "content": reply}, "finish_reason": "stop"}],
+                {"index": 0, "message": message, "finish_reason": finish_reason}],
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}).encode())
 
 
@@ -102,12 +129,64 @@ async def probe():
     if os.environ.get('AUTHORITY_PROBE_MODE') == 'recover':
         await recover_probe(runner, adapter, source, peer)
         return
+    case = os.getenv("WATCHDOG_CASE")
+    if case:
+        import logging
+        from agent import recovery_watchdog
+        from shared_authority_recovery import rows
+        records = []
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())
+        recovery_watchdog.logger.addHandler(handler)
+        recovery_watchdog.logger.setLevel(logging.INFO)
+    if case == "cron":
+        from cron import jobs, scheduler
+        from gateway import session_cron
+        fires = []
+        jobs.get_job = lambda jid: {"id": jid, "prompt": "MESSAGING_WARM", "model": "local-wire-stub",
+                                    "provider": "custom", "base_url": base_url, "deliver": "local"}
+        actual_run = scheduler.run_job
+
+        def run_job(job, *, extra_prompt, execution_id, cancel_event):
+            fires.append(execution_id)
+            return actual_run(job, extra_prompt=extra_prompt, execution_id=execution_id, cancel_event=cancel_event)
+
+        scheduler.run_job = run_job
+        authority = runner.session_authority
+        receipt = await session_cron.operation(authority, "submit", {
+            "job_id": "inventory", "request_id": "fire1", "extra_prompt": ""})
+        await asyncio.wait_for(authority.sessions[receipt["session_id"]].task, 40)
+        state = await session_cron.operation(authority, "status", receipt)
+        assert state["status"] == "terminal" and "LOCAL_ACK" in state["result"][2], state
+        assert fires == ["fire1"] and peer.attempts == 2, (fires, peer.attempts)
+        assert any("outcome=completed" in line for line in records), records
+        return
     event = MessageEvent(text="MESSAGING_WARM", source=source, message_id="warm-1")
     await adapter.handle_message(event)
+    if case == "stop":
+        from gateway.session_contract import SessionActor
+        authority = runner.session_authority
+        await async_wait_until(peer.blocked.is_set, timeout=15, what="silent model request")
+        ref = authority.register(source)
+        actor = SessionActor("authenticated-viewer", "default", frozenset({"session:control"}), "fixture")
+        await authority.interrupt(actor, ref, authority._handle(ref).execution_generation)
+        peer.release.set()
+        await async_wait_until(lambda: not adapter._active_sessions, timeout=15, what="Stop settlement")
+        stopped = rows(authority, ref.session_id)
+        assert len(stopped) == 1 and stopped[0]["outcome"] in ("interrupted", "cancelled"), stopped
+        assert peer.attempts == 1 and not any("LOCAL_ACK" in text for text in adapter.sent)
+        return
     await async_wait_until(lambda: not adapter._active_sessions, timeout=35, what='the warm-up turn to finish')
     assert event._gateway_accepted, adapter.sent
     assert any("LOCAL_ACK_MESSAGING_WARM" in text for text in adapter.sent), adapter.sent
     entry = runner.session_store.get_or_create_session(source)
+    if case:
+        settled = rows(runner.session_authority, entry.session_id)
+        assert len(settled) == 1 and settled[0]["outcome"] == "completed", settled
+        assert peer.attempts == 2 and len(peer.requests) == 1, peer.attempts
+        assert sum("LOCAL_ACK_MESSAGING_WARM" in d["content"] for d in adapter.deliveries) == 1
+        assert any("outcome=completed" in line for line in records), records
+        return
     warm_agent = runner._cached_agent_for(entry.session_key)
     assert isinstance(warm_agent, AIAgent), "Messaging warmup must retain a real live agent"
 
@@ -248,6 +327,7 @@ async def probe():
 
 if __name__ == "__main__":
     peer = ThreadingHTTPServer(("127.0.0.1", 0), ModelPeer)
+    peer.attempts = 0
     peer.requests = []
     peer.metadata_requests = []
     peer.blocked = threading.Event()
@@ -260,7 +340,8 @@ if __name__ == "__main__":
         f"model:\n  default: local-wire-stub\n  provider: custom\n  base_url: {base_url}\n"
         f"auxiliary:\n  title_generation:\n    enabled: false\nterminal:\n  cwd: {os.environ['HERMES_HOME']}\n"
         # The durable-FIFO proof needs queue semantics; interrupt mode redirects the running turn.
-        "display:\n  busy_input_mode: queue\n")
+        "display:\n  busy_input_mode: queue\n"
+        + ("agent:\n  turn_liveness:\n    timeout_s: 6\n    poll_s: 0.2\n" if os.getenv("WATCHDOG_CASE") else ""))
     status = 0
     try:
         asyncio.run(probe())

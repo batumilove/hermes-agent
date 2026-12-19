@@ -1965,6 +1965,8 @@ def _run_agent_with_watchdog(
         _cron_pool.shutdown(wait=False, cancel_futures=True)
 
     if _inactivity_timeout:
+        from agent.recovery_watchdog import transport_incident
+        transport_incident(agent, "cron_inactivity")
         raise_inactivity_timeout(agent, job_name, _cron_inactivity_limit,
                                  tripped_idle=_trip_sample.get("idle_s"))
 

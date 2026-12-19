@@ -78,8 +78,28 @@ def read_returned(agent: Any, tool_name: str, arguments: Mapping[str, Any], resu
             logger.info("Continuity read %s not recorded for session %s: the claim's seam is busy", name, session_id)
             return None
         try:
-            store.checkpoints.record_read(epoch=epoch, admission_id=admission_id, generation=generation,
-                                          step=CheckpointStep("read", name), value=value, now=time.time() if now is None else now)
+            from agent.model_wait import current
+            from persistence.authority.checkpoints import CHECKPOINT_RETENTION_SECONDS
+            turn = current.get()
+            step = CheckpointStep("read", name)
+            clock = time.time() if now is None else now
+            key = dict(epoch=epoch, admission_id=admission_id, generation=generation)
+            if turn is not None and turn.eligible and turn.claim != key:
+                return None
+            try:
+                store.checkpoints.record_read(**key, step=step, value=value, now=clock)
+            except AuthorityRefusal as exc:
+                if (turn is None or turn.claim != key or not turn.eligible
+                        or (exc.reason, exc.field) != ("not_found", "plan")):
+                    raise
+                # A read may be the first work in a resumable turn, before any delegation.
+                store.checkpoints.register(**key, steps=[step], expires_at=clock + CHECKPOINT_RETENTION_SECONDS, now=clock)
+                store.checkpoints.record_read(**key, step=step, value=value, now=clock)
+            if turn is not None and turn.claim == key and turn.session == session_id:
+                from agent.model_wait import LOCAL_READS
+                if tool_name in LOCAL_READS:
+                    with turn.lock:
+                        turn.pending_reads -= 1
             return "recorded"
         finally:
             lock.release()
