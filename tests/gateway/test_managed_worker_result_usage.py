@@ -171,3 +171,24 @@ def test_worker_result_frame_carries_the_usage_window_refusal():
     surface = build_error_surface_from_result(result, 'nous', 'm')
     assert surface['code'] == 'usage_window' and surface['message'] == message
     assert surface['resets_at'] == 1_900_000_000.0
+
+
+def test_worker_result_frame_carries_the_completion_verdict():
+    """A managed turn's verdict (agent/completion_verifier.py) reaches the owner whole, so the stored
+    result, the message.complete frame and cron settle on it; a malformed one is refused."""
+    verdict = {'status': 'unverified', 'rounds': 0, 'summary': 'Completion not verified: `a.json` was not written.',
+               'checks': [{'kind': 'deliverable', 'target': 'a.json', 'status': 'failed', 'reason': 'not_written',
+                           'state': 'missing'},
+                          {'kind': 'format', 'target': 'b.json', 'status': 'passed', 'reason': ''}],
+               'reply_fix': '{"port": 8080}'}
+    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': result_frame(
+        {**_run_conversation_result(), 'completed': False, 'completion_verification': verdict})})))
+    result, _usage = accept_result(wire['result'])
+    assert result['completion_verification'] == {k: v for k, v in verdict.items() if k != 'reply_fix'}
+    for bad in ({'status': 'maybe'}, {'status': 'verified'}, {'status': 'verified', 'rounds': 1, 'checks': 'none'},
+                {'status': 'verified', 'rounds': 1, 'checks': [{'kind': 'x', 'extra': 1}]}):
+        try:
+            accept_result({'final_response': 'x', 'completion_verification': bad})
+        except ValueError:
+            continue
+        raise AssertionError(bad)

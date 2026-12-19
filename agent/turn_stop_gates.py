@@ -1,14 +1,14 @@
 """Text-response stop gates for the conversation turn loop.
 
-When the model stops with a text answer, five gates may instead append the answer as an
+When the model stops with a text answer, six gates may instead append the answer as an
 interim row plus a user-role nudge and continue the turn: late language-server verdicts on this
 turn's edits (a durable row, see ``_late_lsp_verdicts``), a finite turn's still-owed background
 completions (a durable row, ``agent.turn_finite_completions``), verify-on-stop (#65919),
-the ``pre_verify`` plugin hook after code edits, and the kanban worker terminal-tool guard.
-Each keeps the candidate answer as a budget-exhaustion fallback
-(``pending_verification_response``) and clears ``final_response`` so the finalizer can tell
-this gate from error exits (#61631). Nothing here imports ``agent.conversation_loop`` at
-module level (cycle).
+the ``pre_verify`` plugin hook after code edits, the kanban worker terminal-tool guard, and the
+completion verifier's formatting repair (``agent/completion_verifier.py``, opt-in, last). Each
+keeps the candidate answer as a budget-exhaustion fallback (``pending_verification_response``)
+and clears ``final_response`` so the finalizer can tell this gate from error exits (#61631).
+Nothing here imports ``agent.conversation_loop`` at module level (cycle).
 """
 
 from __future__ import annotations
@@ -96,6 +96,30 @@ def _kanban_stop_nudge(agent, messages) -> Optional[str]:
 _MAX_LSP_TURN_END_NOTES = 3
 
 
+def _completion_nudge(agent, answer, messages, request, effective_task_id) -> Optional[str]:
+    """The completion verifier's one formatting-repair round; it also stores the verdict the
+    finalizer settles on. A verifier fault never costs the turn its answer."""
+    try:
+        from agent.completion_verifier import enabled, gate
+
+        if not enabled():
+            return None
+        return gate(agent, answer=answer, messages=messages, request=request, task_id=effective_task_id,
+                    turn_id=getattr(agent, "_current_turn_id", "") or "")
+    except Exception:
+        logger.warning("Completion verification skipped: it failed", exc_info=True)
+        end_round(agent)
+        return None
+
+
+def end_round(agent) -> None:
+    """Lift the correction round's tool restrictions; a round only spans the model's continuation."""
+    if getattr(agent, "_completion_verify_round", False):
+        from agent.completion_verifier import end_round as lift
+
+        lift(agent)
+
+
 def _late_lsp_verdicts(agent) -> Optional[str]:
     """Language-server verdicts on this turn's edits that no tool result carried yet (the edit was the
     last tool call; a one-shot run has no next turn to carry them): waits briefly for checks still
@@ -136,12 +160,15 @@ def apply_stop_gates(
     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
     conversation_history: Any, pending_verification_response: Any,
     pending_verification_response_previewed: Any, effective_task_id: Optional[str] = None,
+    request: Any = None,
 ) -> StopGateVerdict:
     """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify hook →
-    kanban stop guard, in that order. Nudges
+    kanban stop guard → completion verification, in that order. Nudges
     are user-role rows appended only after the assistant answer row, so role alternation
     holds. Hook lookups are imported lazily from their origin modules (tests patch them
-    there)."""
+    there). ``request`` is the turn's clean user text: the completion verifier reads the
+    files it asks for from it."""
+    end_round(agent)  # the model answered: whatever another gate asks for next is not the repair round
 
     def _continue(nudge: str, flag: str) -> StopGateVerdict:
         """Append the synthetic nudge row and hand the turn back to the loop."""
@@ -234,6 +261,15 @@ def apply_stop_gates(
             "(kanban_complete/kanban_request_review/kanban_block) — nudging to finish"
         )
         return verdict
+
+    _completion = _completion_nudge(agent, final_response, messages, request, effective_task_id)
+    if _completion:
+        final_msg["finish_reason"] = "completion_verification"
+        _append_interim_answer(
+            agent, final_msg, messages, conversation_history, "completion-verification interim flush failed"
+        )
+        logger.debug("completion verification nudge issued")
+        return _continue(_completion, "_completion_verify_synthetic")
     return StopGateVerdict(
         continue_turn=False, final_response=final_response,
         pending_verification_response=pending_verification_response,

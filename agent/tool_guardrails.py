@@ -19,7 +19,7 @@ import threading
 from functools import wraps
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
@@ -27,6 +27,10 @@ from tools.results import (
     tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
+
+# A caller-installed policy that narrows what the rest of a turn may run (the completion verifier's
+# formatting-repair round): it returns why a call must not run, or None when the call may.
+CallPolicy = Callable[[str, Mapping[str, Any] | None], str | None]
 
 
 IDEMPOTENT_TOOL_NAMES = frozenset({
@@ -400,10 +404,24 @@ class ToolCallGuardrailController:
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
         self._web_search_soft_warned = False
+        self._call_policy: CallPolicy | None = None
 
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
         return self._halt_decision
+
+    @_serialized
+    def restrict_calls(self, policy: CallPolicy | None) -> None:
+        """From now on ``before_call`` refuses every call ``policy`` rejects, with its reason; ``None``
+        lifts the restriction. A refusal is a steer: the call does not run, the turn goes on and
+        nothing failed."""
+        self._call_policy = policy
+
+    def call_refusal(self, tool_name: str, args: Mapping[str, Any] | None) -> str | None:
+        """Why the active call policy refuses this call, or ``None`` when it may run."""
+        if self._call_policy is None:
+            return None
+        return self._call_policy(tool_name, args)
 
     def _decide(
         self, action: str, code: str, tool_name: str, count: int, signature: ToolCallSignature,
@@ -422,6 +440,9 @@ class ToolCallGuardrailController:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+        # An installed call policy outranks everything below: what it refuses never runs at all.
+        if self._call_policy is not None and (refusal := self._call_policy(tool_name, args)) is not None:
+            return self._decide("steer", "call_policy_refusal", tool_name, 0, signature, message=refusal)
         # Opt-in hard stop on an identical-call streak outranks the steers below: the call is not run
         # and the turn ends (the loop caps' path).
         identical_halt = self._identical_call_streak_halt(tool_name, signature)

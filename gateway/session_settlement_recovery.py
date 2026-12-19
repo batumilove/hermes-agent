@@ -103,6 +103,12 @@ def completion_payload(row, settled, response, captured):
     if isinstance(captured_result.get('persisted_turn'), dict):
         complete['persisted_turn'] = {**captured_result['persisted_turn'],
                                       'submission_id': row['request_id']}
+    verification = captured_result.get('completion_verification')
+    if isinstance(verification, dict) and verification.get('status') == 'unverified':
+        # An objective the evidence contradicts settles as not completed (agent/completion_verifier.py):
+        # say so in the slot every surface already renders, beside the machine-readable verdict.
+        complete['completion_verification'] = dict(verification)
+        complete.setdefault('warning', verification.get('summary') or 'Completion not verified.')
     return complete
 
 
