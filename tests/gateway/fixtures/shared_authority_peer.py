@@ -16,6 +16,53 @@ class ModelPeer(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _completion_script(self, request):
+        """The model for VERIFIER_CASE (completion_verifier_probe): one scripted step per request."""
+        case = os.environ.get("VERIFIER_CASE")
+        last = next((m.get("content", "") for m in reversed(request.get("messages", []))
+                     if m.get("role") == "user"), "")
+        if not case or "VERIFIER_" not in last and "[System: Completion check" not in last:
+            return None
+        home = Path(os.environ['HERMES_HOME'])
+        step = getattr(self.server, 'verifier_step', 0)
+        self.server.verifier_step = step + 1
+
+        def say(content):
+            return {'role': 'assistant', 'content': content}, 'stop'
+
+        def call(name, arguments):
+            return {'role': 'assistant', 'tool_calls': [{'id': f'{name}-{step}', 'type': 'function', 'function': {
+                'name': name, 'arguments': json.dumps(arguments)}}]}, 'tool_calls'
+
+        if case == 'claim':
+            return say('I created inventory.json with today\'s count.')
+        if case == 'fenced':
+            return say('```json\n{"port": 8080}\n```')
+        # Where the runtime resolved the first write (the task's cwd is not this fixture's to assume).
+        result = next((m.get("content") for m in reversed(request["messages"]) if m.get("role") == "tool"), None)
+        try:  # the first write's own result names it; a later tool row (a refusal) does not
+            found = json.loads(result).get("resolved_path") if result else None
+        except (ValueError, AttributeError):
+            found = None
+        target = found or getattr(self.server, 'verifier_target', None)
+        self.server.verifier_target = target
+        if step == 0:
+            return call('write_file', {'path': 'settings.json', 'content': '{"port": 8080}'})
+        if target:
+            (home / 'verifier-target.json').write_text(json.dumps({'target': target}))
+        if step == 1:  # a later step of the job (a generator, a redirect) rewrote what the tool had written
+            Path(target).write_text('```json\n{"port": 8080}\n```')
+            return say('Created settings.json with port 8080.')
+        if step == 2:
+            return call('terminal', {'command': f'touch {home / "side-effect.txt"}'})
+        if step == 3:
+            return call('write_file', {'path': str(Path(target).with_name('extra.txt')), 'content': 'side effect'})
+        if step == 4:
+            return call('read_file', {'path': target})
+        if step == 5:
+            return call('write_file', {'path': target, 'content': '{\n  "port": 8080\n}\n'})
+        return say('Settings written as valid JSON.')
+
     def do_GET(self):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -40,6 +87,9 @@ class ModelPeer(BaseHTTPRequestHandler):
         reply = f"LOCAL_ACK_{marker}"
         message = {"role": "assistant", "content": reply}
         finish_reason = "stop"
+        scripted = self._completion_script(request)
+        if scripted:
+            message, finish_reason = scripted
         if ('BLOCK_FIFO_CRASH' in json.dumps(last) and os.environ.get('RESUME_CASE') in ('read', 'write')
                 and not getattr(self.server, 'asked_for_read', False)):
             self.server.asked_for_read = True
@@ -63,7 +113,7 @@ class ModelPeer(BaseHTTPRequestHandler):
         self.end_headers()
         if request.get("stream"):
             if finish_reason == 'tool_calls':
-                call['index'] = 0
+                message['tool_calls'][0]['index'] = 0
             for delta, finish in [(message, None), ({}, finish_reason)]:
                 chunk = {**base, "object": "chat.completion.chunk", "choices": [
                     {"index": 0, "delta": delta, "finish_reason": finish}]}
@@ -128,6 +178,10 @@ async def probe():
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="fixture-chat", chat_type="dm", user_id="fixture-user")
     if os.environ.get('AUTHORITY_PROBE_MODE') == 'recover':
         await recover_probe(runner, adapter, source, peer)
+        return
+    if os.environ.get('VERIFIER_CASE'):
+        from completion_verifier_probe import completion_probe
+        await completion_probe(runner, adapter, source, peer)
         return
     case = os.getenv("WATCHDOG_CASE")
     if case:

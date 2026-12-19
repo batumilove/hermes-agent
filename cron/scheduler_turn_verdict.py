@@ -24,3 +24,12 @@ def refused_turn_error(result: dict, final_response: str) -> Optional[str]:
     logging.getLogger(__name__).info("Cron turn refused tools: %s", result.get("tool_calls_refused_names") or [])
     return ("Every tool call in this run was refused before it ran "
             "(by a plugin, guardrail, scope, terminal guard or approval policy); no work was done.")
+
+
+def unverified_turn_error(result: dict) -> Optional[str]:
+    """The completion verifier's one-line verdict for a run that settled as not completed: the
+    job fails on it instead of on the model's whole reply (``agent/completion_verifier.py``)."""
+    verification = result.get("completion_verification")
+    if isinstance(verification, dict) and verification.get("status") == "unverified":
+        return str(verification.get("summary") or "Completion not verified.")
+    return None
