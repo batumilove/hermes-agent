@@ -3023,9 +3023,11 @@ patches:
     tests must give phase-completion assertions watchdog leash room proportional to CI scheduling delay.
     API-worker cleanup waits for concurrent module initialization before retiring its executor.
     The cache reset race traces only the contested method and allows for local SDK startup.
-    Telegram rich markdown keeps its one-second CPU budget independent of runner contention.
+    Telegram rich markdown checks median CPU cost and scaling at two input sizes.
+    VS Code probe tests use PTY readiness and the child acknowledgment to order replies.
     Cold pooled workers use committed weights to avoid batching several slow daemon suites together.'
   paths:
+  - tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests_pooled.py
   - tests/scripts/test_run_tests_pooled.py
   - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
@@ -3034,6 +3036,7 @@ patches:
   - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
   tests:
+  - scripts/run_tests.sh tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
@@ -4167,10 +4170,17 @@ patches:
     side-effect-free tool result and every bounded failure is checkpointed as it happens; boot advances each lost
     claim's plan one digest-verified step at a time (children from the delegation ledger, effects only through an
     authoritative readback) before unattended admissions settle, and a person's plan resumes at their Discard; the
-    recovered results ride the next turn once as fenced data. Future-only and status-preserving, so no admission's
-    status moves, nothing is replayed or re-dispatched, and the unknown-execution barrier, FIFO order and approvals
-    stay the ledger's. The in-memory reference implements the same contract so the suites cover both backends.
+    recovered results ride the next turn once as fenced data. By default each admission's
+    status stays unchanged. With opt-in SQLite resumption a verified interrupted wait can return to its original
+    queue under a new generation, retaining ordering, authorization and bounded retries. The in-memory reference implements the same contract so the suites cover both backends.
   paths:
+  - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/developer-guide/gateway-session-lifecycle.md
+  - apps/docs/content/en/developer-guide/session-storage.md
+  - apps/docs/content/en/user-guide/desktop.md
+  - apps/docs/content/en/user-guide/features/api-server.md
+  - apps/docs/content/en/user-guide/features/web-dashboard.md
+  - apps/docs/content/en/user-guide/sessions.mdx
   - agent/continuity_attempts.py
   - agent/continuity_effects.py
   - agent/continuity_reads.py
@@ -4207,7 +4217,21 @@ patches:
   - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - tests/tools/mcp/test_mcp_trust_and_capabilities.py
   - contributors/emails/t3-code@hermes.local
+  - agent/conversation_loop.py
+  - agent/model_wait.py
+  - agent/stream_delivery.py
+  - docs/unattended-resumption.md
+  - gateway/session_cron.py
+  - gateway/session_ingress.py
+  - gateway/session_resumption.py
+  - persistence/sqlite/authority/_turn_resumption.py
+  - tests/gateway/fixtures/shared_authority_peer.py
+  - tests/gateway/fixtures/shared_authority_recovery.py
+  - tests/gateway/test_session_authority.py
+  - tests/gateway/test_session_cron.py
+  - tests/persistence_sqlite/authority/test_model_resumption.py
   tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/authority/test_model_resumption.py tests/gateway/test_session_authority.py tests/gateway/test_session_cron.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_effects.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
   - scripts/run_tests.sh tests/tools/mcp/test_mcp_trust_and_capabilities.py
@@ -4311,3 +4335,38 @@ patches:
   retirement: Remove when upstream feeds judge rejections into goal continuations, judges completion
     claims against session tool results, pauses repeated equivalent rejected claims with a diagnosis,
     and traces budget resets and dropped goal writes with equivalent regression coverage.
+
+- id: recovery-watchdog
+  kind: core
+  rationale: Reserve time for transport recovery before an eligible gateway or scheduled turn hits its inactivity
+    limit. Observe transient provider failures and inactivity aborts through final settlement on the original claim.
+  paths:
+  - agent/chat_completion_helpers.py
+  - agent/model_wait.py
+  - agent/recovery_watchdog.py
+  - agent/turn_api_error.py
+  - agent/turn_facade_lease.py
+  - cron/scheduler.py
+  - docs/unattended-resumption.md
+  - gateway/session_cron.py
+  - gateway/session_resumption.py
+  - gateway/session_settlement_recovery.py
+  - tests/agent/test_recovery_watchdog.py
+  - tests/gateway/fixtures/shared_authority_peer.py
+  - tests/gateway/test_session_authority.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
+  retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.
+
+- id: telegram-real-sdk-error-text-casing
+  kind: compatibility
+  rationale: Accept python-telegram-bot's capitalized Telegram error descriptions in the gateway
+    Telegram tests so the redaction and stale-callback suites pass both with the repository's
+    test stand-ins and with the real SDK installed.
+  paths:
+  - tests/gateway/test_telegram_rich_messages.py
+  - tests/gateway/test_telegram_stale_callback.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_stale_callback.py
+  retirement: Remove when upstream Telegram error-text assertions tolerate PTB's capitalized
+    descriptions with the real SDK installed.

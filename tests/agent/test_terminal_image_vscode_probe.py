@@ -15,7 +15,6 @@ import select
 import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +28,15 @@ _CHILD = textwrap.dedent("""
     from hermes_cli.pt_input_extras import install_ignored_terminal_sequences
     from prompt_toolkit.input.vt100_parser import Vt100Parser
     from prompt_toolkit.keys import Keys
+    if sys.argv[1] == "drain":
+        # Report the first wait as expired with a real reply queued on the PTY.
+        # Only the drain can read it. Do not race two 50 ms scheduling windows.
+        real_select = select.select
+        def expire_first_wait(readers, writers, errors, timeout):
+            select.select = real_select
+            assert real_select(readers, writers, errors, 15)[0], "terminal did not reply"
+            return [], [], []
+        select.select = expire_first_wait
     result = terminal_image.probe_vscode_images()
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
@@ -52,18 +60,19 @@ _ON = b"\x1b[?1;0;4096S\x1b[?62;4;9;22c"
 _OFF = b"\x1b[?1;2c"
 
 
-def _run(reply: bytes, delay: float) -> str:
+def _run(reply: bytes, phase: str) -> str:
     import pty
 
     master, slave = pty.openpty()
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("SSH_", "KITTY_", "ITERM_", "WEZTERM_", "KONSOLE_", "TMUX"))}
     env.update(TERM_PROGRAM="vscode", TERM="xterm-256color", PYTHONPATH=_REPO)
-    proc = subprocess.Popen([sys.executable, "-c", _CHILD], stdin=slave, stdout=slave,
+    proc = subprocess.Popen([sys.executable, "-c", _CHILD, phase], stdin=slave, stdout=slave,
                             stderr=subprocess.PIPE, env=env, cwd=_REPO)
     os.close(slave)
     out = b""
     answered = typed = False
+    reply_after = b"PROBED" if phase == "late" else b"\x1b[c"
     try:
         while select.select([master], [], [], 15)[0]:
             try:
@@ -73,8 +82,7 @@ def _run(reply: bytes, delay: float) -> str:
             if not data:
                 break
             out += data
-            if not answered and b"\x1b[c" in out:
-                time.sleep(delay)  # health: allow HX013 -- the late reply IS the scenario under test
+            if not answered and reply_after in out:
                 os.write(master, reply)
                 answered = True
             if answered and not typed and b"PROBED" in out:
@@ -89,15 +97,15 @@ def _run(reply: bytes, delay: float) -> str:
 
 
 @pytest.mark.parametrize(
-    ("reply", "delay", "expected"),
+    ("reply", "phase", "expected"),
     [
-        (_ON, 0, "RESULT True True iterm typed='hi'"),  # enableImages on
-        (_OFF, 0, "RESULT False False unicode typed='hi'"),  # enableImages off: DA1 only
-        (_ON, 0.08, "RESULT True True iterm typed='hi'"),  # past the 50 ms deadline, inside the drain
+        (_ON, "immediate", "RESULT True True iterm typed='hi'"),  # enableImages on
+        (_OFF, "immediate", "RESULT False False unicode typed='hi'"),  # enableImages off: DA1 only
+        (_ON, "drain", "RESULT True True iterm typed='hi'"),
         # Past every wait: the probe misses it, and the prompt's parser drops it.
-        (_ON, 0.3, "RESULT False False unicode typed='hi'"),
-        (_OFF, 0.3, "RESULT False False unicode typed='hi'"),
+        (_ON, "late", "RESULT False False unicode typed='hi'"),
+        (_OFF, "late", "RESULT False False unicode typed='hi'"),
     ],
 )
-def test_vscode_probe_reads_its_reply_and_leaves_nothing_for_the_prompt(reply, delay, expected):
-    assert _run(reply, delay) == expected
+def test_vscode_probe_reads_its_reply_and_leaves_nothing_for_the_prompt(reply, phase, expected):
+    assert _run(reply, phase) == expected

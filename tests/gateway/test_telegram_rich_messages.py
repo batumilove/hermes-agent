@@ -13,6 +13,7 @@ The ``telegram`` package is mocked by ``tests/gateway/conftest.py``
 import asyncio
 import logging
 import time
+from statistics import median
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -165,27 +166,37 @@ def test_unclosed_backticks_do_not_hide_a_pipe_table():
 
 
 def test_rich_payload_is_linear_in_unclosed_backtick_runs():
-    """A full rich-cap reply of unclosed backtick runs of distinct lengths (`a``a```a...) builds its
-    payload in under one CPU second, excluding time other CI workers hold the CPU."""
+    """Check scaling as well as the full-cap CPU budget, ignoring isolated slow samples."""
     adapter = _make_adapter()
+
+    def median_cpu(text):
+        samples = []
+        for _ in range(3):
+            started = time.thread_time()
+            adapter._rich_message_payload(text)
+            samples.append(time.thread_time() - started)
+        return median(samples)
+
+    def check_budget(text):
+        # Four times the input should cost about 4x, not the 16x of a quadratic scan.
+        quarter = median_cpu(text[:len(text) // 4])
+        full = median_cpu(text)
+        assert full < 1.0
+        assert full < 8 * quarter, (quarter, full)
+
     runs, k = [], 1
     while sum(map(len, runs)) < adapter.RICH_MESSAGE_MAX_CHARS:
         runs.append("`" * k + "a")
         k += 1
     content = "#89\n" + "".join(runs)[: adapter.RICH_MESSAGE_MAX_CHARS - 4]
 
-    started = time.thread_time()
-    payload = adapter._rich_message_payload(content)
-
-    assert time.thread_time() - started < 1.0
-    assert payload["markdown"].startswith("\\#89")
+    check_budget(content)
+    assert adapter._rich_message_payload(content)["markdown"].startswith("\\#89")
 
     # Fence-like lines that never close, and backtick runs split by paragraphs.
     unit = "```py\ntext ``` trailing\n#89\n> ```\n`open\n\n"
     content = (unit * (adapter.RICH_MESSAGE_MAX_CHARS // len(unit)))[: adapter.RICH_MESSAGE_MAX_CHARS]
-    started = time.thread_time()
-    adapter._rich_message_payload(content)
-    assert time.thread_time() - started < 1.0
+    check_budget(content)
 
 
 @pytest.mark.asyncio
@@ -411,6 +422,13 @@ async def test_rich_transport_error_redacts_bot_token_even_when_redaction_disabl
     adapter._bot.send_message.assert_not_called()
 
 
+def _assert_redacted_bot_url(text: str, token: str, method: str) -> None:
+    # PTB's BadRequest capitalizes the description, lowercasing the token and method.
+    normalized = text.casefold()
+    assert token.casefold() not in normalized
+    assert f"bot123456789:***/{method}".casefold() in normalized
+
+
 @pytest.mark.asyncio
 async def test_legacy_send_error_redacts_bot_token_without_traceback(monkeypatch, caplog):
     from agent import redact
@@ -429,10 +447,8 @@ async def test_legacy_send_error_redacts_bot_token_without_traceback(monkeypatch
 
     assert result.success is False
     assert result.error is not None
-    assert token not in result.error
-    assert "bot123456789:***/sendMessage" in result.error
-    assert token not in caplog.text
-    assert "bot123456789:***/sendMessage" in caplog.text
+    _assert_redacted_bot_url(result.error, token, "sendMessage")
+    _assert_redacted_bot_url(caplog.text, token, "sendMessage")
     adapter._bot.do_api_request.assert_not_called()
 
 
@@ -836,10 +852,8 @@ async def test_legacy_edit_error_logs_redacted_bot_token_without_traceback(monke
 
     assert result.success is False
     assert result.error is not None
-    assert token not in result.error
-    assert "bot123456789:***/editMessageText" in result.error
-    assert token not in caplog.text
-    assert "bot123456789:***/editMessageText" in caplog.text
+    _assert_redacted_bot_url(result.error, token, "editMessageText")
+    _assert_redacted_bot_url(caplog.text, token, "editMessageText")
 
 
 # --------------------------------------------------------------------------

@@ -135,6 +135,8 @@ ownership for a redelivered event.
 ├── delivery_obligations  — Gateway outbox (owed replies); created lazily by gateway/delivery_ledger.py
 ├── runtime_epoch         — Session authority's owner epoch + instance id (one row)
 ├── session_admissions    — Durable per-session input FIFO (queued → started → terminal; unknown on owner loss)
+├── checkpoint_plans      — A started admission's continuity plan under its live claim (admission_id, owner_epoch, generation); provenance digest, future-only
+├── checkpoint_steps      — A plan step's state (open → recorded/recovered), value and digest under the same key; pruned 7 days after terminal/retired
 ├── worker_executions     — Managed worker/child/cron/kanban executions bound to a session and epoch
 ├── worker_receipts       — Ordered, digest-checked results a managed worker reported
 └── schema_version        — Single-row table tracking migration state
@@ -160,7 +162,9 @@ row count is verified like `sessions`/`messages`. The four runtime-ledger tables
 (`runtime_epoch`, `session_admissions`, `worker_executions`, `worker_receipts`) are
 inventoried and reported as excluded, not copied: a partial ledger could replay
 started effects or adopt another owner's workers. A full `hermes backup` restore keeps
-the complete ledger for startup reconciliation instead.
+the complete ledger for startup reconciliation instead. The checkpoint tables
+(`checkpoint_plans`, `checkpoint_steps`) are not copied either: a recovered store creates
+the pair empty from the schema, since their rows are keyed by the owner's live claims.
 
 Key design decisions:
 - **WAL mode** for concurrent readers + one writer (gateway multi-platform)
@@ -296,7 +300,8 @@ Notes:
 The listings above cover the tables most consumers query. `SCHEMA_SQL` also
 declares `schema_version`, `system_prompts`, `session_model_usage`,
 `runtime_epoch`, `session_admissions`, `worker_executions`, `worker_receipts`,
-`state_meta`, `sessions_change_journal`, `gateway_routing`,
+`checkpoint_plans`, `checkpoint_steps`, `state_meta`, `sessions_change_journal`,
+`gateway_routing`,
 `gateway_hygiene_state`, `conversation_generations`, `gateway_heartbeats`,
 `compression_locks`, `session_turn_leases`, `async_delegations` and
 `resumable_subagents`, plus the `messages_fts` and `messages_fts_trigram`

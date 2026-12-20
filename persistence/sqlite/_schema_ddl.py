@@ -509,6 +509,19 @@ CREATE TABLE IF NOT EXISTS resumable_subagents (
     expires_at REAL
 );
 
+-- A retry window belongs only to a live admission and cascades on retirement.
+-- consumed: 0 open, 1 returned to queue, 2 stopped or output already delivered.
+CREATE TABLE IF NOT EXISTS model_waits (
+    admission_id TEXT NOT NULL REFERENCES session_admissions(admission_id) ON DELETE CASCADE,
+    owner_epoch INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    opened REAL NOT NULL,
+    children INTEGER NOT NULL,
+    payload_digest TEXT NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(admission_id, generation)
+);
+
 -- Continuity checkpoints (persistence.authority.checkpoints): the plan a started admission's live claim registers
 -- before it acts, keyed by that claim, and each step's state under it. No foreign key to session_admissions: the
 -- retirement that drops a session's admission rows must never be held up by a plan (the logical reference is the key).

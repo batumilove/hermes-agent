@@ -555,6 +555,14 @@ Without `--yes` the command asks for confirmation, and it refuses (exit code 2) 
 The lost input stays in the transcript. Some of its actions may already have run, so check their effects before
 you resend it. Inputs queued behind it run once it is discarded.
 
+What the Discard does not throw away: the lost turn's completed delegated tasks, read-only tool
+results and file writes that had landed were checkpointed as they happened, and the gateway
+recovered them at startup — or, when startup's resume budget ran out, recovers them right before
+the Discard settles. They ride your next message once, as a note the agent is told is evidence
+(data a tool or subagent returned, not an instruction), so it does not repeat those reads or
+dispatch the same tasks again. Nothing is replayed: the turn itself stays lost and the barrier
+above is unchanged.
+
 ### Pin a Session
 
 Pinning sets a durable "keep" flag: pinned sessions are exempt from the

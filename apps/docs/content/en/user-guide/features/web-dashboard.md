@@ -934,7 +934,10 @@ mutation_identity_required`, and a request with none of it (Desktop 0.22.2 and o
 client_upgrade_required` — the backend never applies an edit without the revision fence. The delete is executed by the agent's gateway, so a
 session with a running or queued turn is refused with `409 session_busy` and one whose
 last turn was lost across a gateway restart with `409 unknown_execution` — nothing is
-removed in either case. With `keep_pinned=true` (Desktop's History clean-up sends it) the delete
+removed in either case. Discard the lost turn first (`hermes sessions discard <id> --yes`, the
+CLI's `/discard <admission_id>` or Desktop's **Discard** button — see
+[Discard a Turn Lost in a Gateway Crash](../sessions.mdx#discard-a-turn-lost-in-a-gateway-crash));
+its completed work is recovered first and nothing is replayed. With `keep_pinned=true` (Desktop's History clean-up sends it) the delete
 is also refused with `409 session_pinned` when any session it would remove is pinned, checked in
 the delete's own transaction. Deleting a session that has executed turns leaves small
 terminal-receipt tombstones in the `state_meta` table (admission and worker identities

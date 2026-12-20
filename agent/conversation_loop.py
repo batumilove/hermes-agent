@@ -1580,8 +1580,10 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
-            if _run_phase(perform_api_call, agent, s).action == "break":
-                return None
+            from agent.model_wait import model_wait
+            with model_wait(agent):
+                if _run_phase(perform_api_call, agent, s).action == "break":
+                    return None
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":
                 return _rc.result
@@ -1639,6 +1641,15 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     s.api_call_count = int(codex_result.get("api_calls") or 0)
     s.active_system_prompt = _sync_failover_system_message(agent, None, s.active_system_prompt)
     return None
+
+
+def _run_assistant_phase(agent, s: _LoopState):
+    """Tool rounds run under the recovery watchdog's tool-phase budget; a text response runs as-is."""
+    if s.assistant_message.tool_calls:
+        from agent.model_wait import tool_round
+        with tool_round(agent, s.assistant_message.tool_calls):
+            return _run_phase(run_tool_round, agent, s)
+    return _run_phase(finish_text_response, agent,s)
 
 
 def _run_conversation_turn(
@@ -1772,9 +1783,7 @@ def _run_conversation_turn(
                 return _ri.result
             if _ri.action == "continue":
                 continue
-            _v = _run_phase(
-                run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
-            )
+            _v = _run_assistant_phase(agent, s)
             if _v.action == "return":
                 return _v.result
             if _v.action == "break":

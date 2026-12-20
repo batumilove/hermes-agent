@@ -141,6 +141,22 @@ clients discover the multiplexer through the default home's descriptor
 (`served_profiles`) and attach to its control socket with their own `profile_id`
 ([Local control socket](#local-control-socket-public-client-contract)).
 
+Right after `admissions.recover` fences those rows and before unattended admissions
+settle, the owner's boot advances every `unknown` claim's continuity plan one
+verified step at a time (`gateway/session_continuity.py`, off the owner loop, on a
+10 s budget): a `child` step from the delegation ledger's completed row for that
+session, a `read` step already recorded with its bytes, and an `effect` step only
+through an authoritative readback (`file_readbacks` reads a declared `write_file`
+target back; only a digest equal to the declared one reconciles). Unattended plans
+go first and are never deferred — boot settles them next — while a person's plan
+the budget skipped waits for their Discard, which resumes it right before the row
+settles. Nothing is replayed or re-dispatched and no admission's status moves here;
+the barrier, FIFO and approvals stay the ledger's. The recovered results ride the
+session's next turn once as fenced data (`gateway/session_continuity_context.py`,
+a per-lineage watermark in `state_meta`); boot then prunes plans past retention
+and logs `Continuity checkpoints: … plans (… recovered …)` beside the resume's
+outcome counts.
+
 ### Durable `/goal` continuation, post-response store reuse, and stalled-goal audit
 
 - **Durable goal continuation (`gateway/run_goal_continuation.py`, `hermes_cli/goals/continuation.py`)**:
@@ -388,6 +404,12 @@ including top-level one-shot launches. It does not become a process-wide option.
 |------|---------|
 | `gateway/run.py` | `GatewayRunner` facade — composes the `gateway/run_*.py` sibling mixins (startup, adapters, inbound, turn, busy, goals, notifications, shutdown, …) and `gateway/slash_commands_*.py` handlers |
 | `gateway/session.py` | `SessionStore` — conversation persistence and session key construction |
+| `gateway/session_continuity.py` | Continuity checkpoints (`persistence/authority/checkpoints.py`): a dispatched child joins the live claim's plan (`child_dispatched`), boot's `resume_recovered_plans` advances every `unknown` claim's plan one verified step at a time (children from the delegation ledger, `write_file` effects through `file_readbacks`), then the retention prune and the `Continuity checkpoints:` metrics line; no admission's status moves here |
+| `gateway/session_continuity_context.py` | `recovered_continuity_note`: the sidecar note that hands a session's recovered artifacts (completed children, read-only tool results, landed file writes) to its next turn once as fenced data, watermarked per lineage in `state_meta` |
+| `gateway/session_continuity_worker.py` | `join_plan`: a managed worker's persisted `delegation.dispatch` joins its claim's plan as the classic in-process dispatch does |
+| `agent/continuity_reads.py` | `read_returned`: a side-effect-free tool result (`tools.results.NO_EFFECT_TOOL_NAMES`) is recorded as a `read` step, with its bytes, the moment the tool returns |
+| `agent/continuity_effects.py` | `write_file_effect`/`effect_declared`: a `write_file` declares `write_file:<abs path>` with `sha256(content)` before it runs, so a resume reads the file back instead of the agent writing it again |
+| `agent/continuity_attempts.py` | `child_failed`: a child that ended in a definite failure (`error`, `stalled`) counts one attempt at its step; at the plan's bound the plan is `exhausted` |
 | `gateway/delivery.py` | Outbound message delivery to target platforms/channels |
 | `gateway/pairing.py` | DM pairing flow for user authorization |
 | `gateway/channel_directory.py` | Maps chat IDs to human-readable names for cron delivery |
