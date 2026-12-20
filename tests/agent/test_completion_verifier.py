@@ -577,6 +577,143 @@ def test_inline_tools_meet_the_same_policy():
     untouched._todo_store.assert_not_called()
 
 
+# --- read-back after the write: a file a later step removed ----------------------------------
+
+def test_a_deliverable_removed_after_its_write_is_not_verified(workspace):
+    """The file tools recorded the write; a later step of the turn removed it. Read-back finds no file."""
+    target = workspace / "notes.md"
+    target.write_text("agenda\n")
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    target.unlink()
+    assert _judge(agent, "I created notes.md.", "create notes.md") is None
+    reply, completed, block = _settle(agent, "I created notes.md.")
+    assert completed is False and (block["status"], block["rounds"]) == ("unverified", 0)
+    assert [(c["kind"], c["target"], c["reason"]) for c in block["checks"]] == [("deliverable", "notes.md", "not_written")]
+    assert block["summary"] == "Completion not verified: `notes.md` was not written."
+    assert "a write was recorded in this turn, but read-back found no file: a later step removed it" in reply
+
+
+def test_a_claimed_write_whose_file_is_gone_is_not_verified(workspace):
+    target = workspace / "notes.md"
+    target.write_text("agenda\n")
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    target.unlink()
+    assert _judge(agent, "I wrote notes.md.", "take a look and tell me what you found") is None
+    reply, completed, block = _settle(agent, "I wrote notes.md.")
+    assert completed is False and block["status"] == "unverified"
+    assert [(c["kind"], c["reason"], c["state"]) for c in block["checks"]] == [
+        ("claim", "claim_without_evidence", "removed")]
+    assert "the reply says `notes.md` was written, but read-back found no file: a later step removed it" in reply
+
+
+def test_loop_does_not_verify_a_file_removed_after_the_write(loop_agent, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_COMPLETION_VERIFIER", "1")
+    target = tmp_path / "notes.md"
+    _script(loop_agent, [
+        _call("write_file", {"path": str(target), "content": "agenda\n"}, "c1"),
+        _call("terminal", {"command": f"rm {target}"}, "c2"),
+        _text("I created notes.md with the agenda."),
+    ])
+    result = loop_agent.run_conversation("Please create notes.md with the agenda")
+
+    assert not target.exists() and result["failed"] is False
+    assert result["completed"] is False
+    assert result["completion_verification"]["status"] == "unverified"
+    assert "`notes.md` was not written" in result["completion_verification"]["summary"]
+
+
+# --- a .json file the answer claims ---------------------------------------------------------
+
+def test_a_valid_json_claimed_but_not_requested_verifies(workspace):
+    target = workspace / "report.json"
+    target.write_text('{"port": 8080}')
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    assert _judge(agent, "I wrote report.json with the findings.", "take a look") is None
+    _reply, completed, block = _settle(agent, "I wrote report.json with the findings.")
+    assert (completed, block["status"]) == (True, "verified")
+    assert [(c["kind"], c["status"]) for c in block["checks"]] == [("claim", "passed"), ("format", "passed")]
+
+
+def test_a_malformed_json_claimed_but_not_requested_opens_the_round_and_fails_the_turn(workspace):
+    target = workspace / "report.json"
+    target.write_text(_fenced(target)["content"])
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    nudge = _judge(agent, "I wrote report.json with the findings.", "take a look")
+    assert nudge is not None and "`report.json` was written but is not valid JSON" in nudge
+    assert agent._completion_verify_round is True
+    assert _judge(agent, "I could not fix the formatting.", "take a look") is None  # still not JSON
+    _reply, completed, block = _settle(agent, "I could not fix the formatting.")
+    assert (completed, block["status"], block["rounds"]) == (False, "unverified", 1)
+    assert block["summary"] == "Completion not verified: `report.json` is not valid JSON."
+
+
+def test_a_malformed_json_no_file_tool_wrote_is_reported_without_a_round(workspace):
+    target = workspace / "report.json"
+    target.write_text(_fenced(target)["content"])  # changed by a command this turn, not by a file tool
+    agent = _agent()
+    assert _judge(agent, "I wrote report.json.", "take a look") is None
+    _reply, completed, block = _settle(agent, "I wrote report.json.")
+    assert (completed, block["status"], block["rounds"]) == (False, "unverified", 0)
+    assert [(c["kind"], c["reason"]) for c in block["checks"] if c["status"] == "failed"] == [("format", "invalid_format")]
+
+
+# --- what the round may not do: remove, rename or add a file --------------------------------
+
+def _v4a(body):
+    return {"mode": "patch", "patch": f"*** Begin Patch\n{body}\n*** End Patch"}
+
+
+def test_the_round_refuses_a_v4a_delete_move_or_add_even_on_a_written_path(workspace):
+    target = workspace / "config.json"
+    target.write_text(_fenced(target)["content"])
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    assert _judge(agent, "Created config.json.", "create config.json") is not None  # the round opens
+    refuse = agent._tool_guardrails.call_refusal
+    delete = refuse("patch", _v4a(f"*** Delete File: {target}"))
+    assert delete.startswith("patch did not run: the patch would delete a file.") and "adds nothing" in delete
+    assert refuse("patch", _v4a(f"*** Move File: {target} -> {target.with_suffix('.bak')}")).startswith(
+        "patch did not run: the patch would rename a file.")
+    assert refuse("patch", _v4a(f"*** Add File: {target}\n+x")).startswith("patch did not run: the patch would add a file.")
+    # An update of that same path stays the one repair the round allows.
+    update = _v4a(f"*** Update File: {target}\n@@\n-```json\n-{{\"port\": 8080}}\n-```\n+{{\"port\": 8080}}\n")
+    assert refuse("patch", update) is None and refuse("write_file", {"path": str(target), "content": "{}"}) is None
+
+
+def test_loop_round_does_not_let_a_v4a_delete_file_remove_the_file(loop_agent, tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_COMPLETION_VERIFIER", "1")
+    target = tmp_path / "config.json"
+    _script(loop_agent, [
+        _call("write_file", {"path": str(target), "content": "{}"}, "c1"),
+        lambda: (target.write_text(_fenced(target)["content"]), _text("Created config.json."))[1],
+        _call("patch", _v4a(f"*** Delete File: {target}"), "c2"),  # in the round: a delete is not a formatting fix
+        _text("Removed the malformed file."),
+    ])
+    result = loop_agent.run_conversation("Please create config.json with port 8080")
+
+    assert "patch did not run" in _tool_results(result).get("c2", "")
+    assert target.read_text() == _fenced(target)["content"]  # the round removed nothing
+    assert (result["completed"], result["completion_verification"]["status"]) == (False, "unverified")
+    assert "`config.json` is not valid JSON" in result["completion_verification"]["summary"]
+
+
+# --- findings that stand whatever the model says next ----------------------------------------
+
+def test_a_claim_that_stood_when_the_round_opened_outlives_a_reworded_answer(workspace):
+    """The first answer claimed a write with nothing behind it; the round was opened for another
+    file. An answer that no longer makes the claim cannot clear it."""
+    target = workspace / "config.json"
+    target.write_text(_fenced(target)["content"])
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    nudge = _judge(agent, "Created config.json and wrote notes.md.", "create config.json")
+    assert "`config.json` was written but is not valid JSON" in nudge and "notes.md" in nudge
+    target.write_text("{}")
+    assert _judge(agent, "Config written as valid JSON.", "create config.json") is None
+    _reply, completed, block = _settle(agent, "Config written as valid JSON.")
+    assert completed is False
+    assert [(c["kind"], c["target"], c["reason"]) for c in block["checks"] if c["status"] == "failed"] == [
+        ("claim", "notes.md", "claim_without_evidence")]
+
+
 # --- settlement outside the loop: cron and the gateway frame -------------------------------
 
 def _unverified():
@@ -598,6 +735,25 @@ def test_cron_fails_an_unverified_run_on_the_verdict_not_on_the_whole_reply():
     notice = _summarize_cron_failure_for_delivery({"name": "Daily notes", "id": "job"}, error)
     assert notice.startswith("⚠️ Cron 'Daily notes' failed: Completion not verified: `notes.md` was not written")
     assert "sign in" not in notice and "rate-limit" not in notice
+
+
+def test_cron_does_not_let_an_iteration_cap_handoff_carry_an_unverified_run():
+    """The cap's handoff is delivered in place of a failure, but not when the verifier settled the
+    turn as not completed: the job then fails on the verdict line."""
+    from cron.scheduler import _final_response_from_result
+
+    def handed_back(**overrides):
+        return {"final_response": "Ran out of steps; notes.md is next.", "messages": [], "completed": False,
+                "failed": False, "interrupted": False, "turn_exit_reason": "max_iterations_reached(12/12)",
+                **overrides}
+
+    summary = "Ran out of steps; notes.md is next."
+    assert _final_response_from_result(handed_back(), "job", "Daily notes", object) == summary
+    unverified = handed_back(completion_verification=_unverified()["completion_verification"])
+    with pytest.raises(RuntimeError, match=r"^Completion not verified: `notes.md` was not written\.$"):
+        _final_response_from_result(unverified, "job", "Daily notes", object)
+    corrected = handed_back(completion_verification={"status": "corrected", "rounds": 1, "checks": []})
+    assert _final_response_from_result(corrected, "job", "Daily notes", object) == summary
 
 
 def test_cron_keeps_delivering_a_verified_run():
@@ -641,9 +797,14 @@ def loop_agent(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
+    patch_schema = {"type": "object", "properties": {
+        "mode": {"type": "string"}, "path": {"type": "string"}, "old_string": {"type": "string"},
+        "new_string": {"type": "string"}, "replace_all": {"type": "boolean"}, "patch": {"type": "string"},
+    }}
     definitions = [{"type": "function", "function": {"name": name, "description": name,
-                                                      "parameters": {"type": "object", "properties": {}}}}
-                   for name in ("write_file", "read_file", "terminal")]
+                                                      "parameters": patch_schema if name == "patch" else {
+                                                          "type": "object", "properties": {}}}}
+                   for name in ("write_file", "read_file", "terminal", "patch")]
     with (
         patch("tools.schemas.get_tool_definitions", return_value=definitions),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
