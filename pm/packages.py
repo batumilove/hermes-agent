@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from pm.elf import ElfError, runpath, set_runpath
-from pm.filesystem import long_root, native, remove_tree, retry_held
+from pm.filesystem import clear_group_write, long_root, native, remove_tree, retry_held
 from pm.package import (
     DebPackage,
     InstallError,
@@ -1016,6 +1016,7 @@ class Venv(StatePackage):
             shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
         (generation / ".lease-managed").touch()
+        clear_group_write(generation)
         return {"environment": candidate, "resolved_lock": resolved_lock}
 
 
