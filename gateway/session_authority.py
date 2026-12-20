@@ -1238,8 +1238,8 @@ class SessionAuthority:
         if before is not None and before.status == 'unknown':
             # The lost turn's plan advances over its verified evidence before the admission settles: once terminal
             # its plan is held published, and a plan boot's budget deferred would never be resumed otherwise.
-            from gateway.session_continuity import file_readbacks, resume_admission_plan
-            await asyncio.to_thread(resume_admission_plan, store, self.epoch, admission_id, generation, readbacks_for=file_readbacks)
+            from gateway.session_continuity import effect_readbacks, resume_admission_plan
+            await asyncio.to_thread(resume_admission_plan, store, self.epoch, admission_id, generation, readbacks_for=effect_readbacks)
         prepared = None
         if captured is not None and before is not None and before.status == 'unknown':
             from gateway.session_results import prepare_result
@@ -1320,8 +1320,6 @@ class SessionAuthority:
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
-        from gateway.session_resumption import prevent_resumption
-        await prevent_resumption(self, ref, generation)
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):
@@ -1951,10 +1949,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # Every lost turn's plan advances over its verified evidence (completed children become artifacts) before any
     # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step, on a
     # budget, and a store failure there is logged and never holds up boot.
-    from gateway.session_continuity import continuity_at_boot, file_readbacks, log_continuity_metrics, resume_recovered_plans, set_dispatch_hook
-    await continuity_at_boot(resume_recovered_plans, persistence, epoch, readbacks_for=file_readbacks)
-    from gateway.session_resumption import resume_waiting_turns
-    await continuity_at_boot(resume_waiting_turns, persistence, epoch)
+    from gateway.session_continuity import continuity_at_boot, effect_readbacks, log_continuity_metrics, resume_recovered_plans, set_dispatch_hook
+    await continuity_at_boot(resume_recovered_plans, persistence, epoch, readbacks_for=effect_readbacks)
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
     from gateway.session_unattended_unknown import settle_recovered_unattended
