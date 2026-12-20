@@ -1,17 +1,10 @@
 """Shared fixtures for gateway tests.
 
-The ``_ensure_telegram_mock`` helper guarantees that a minimal mock of
-the ``telegram`` package is registered in :data:`sys.modules` **before**
-any test file triggers ``from plugins.platforms.telegram.adapter import ...``.
-
-Without this, pytest sessions that happen to collect
-``test_telegram_caption_merge.py`` (bare top-level import, no per-file
-mock) first will cache ``ChatType = None`` from the production
-ImportError fallback, causing 30+ downstream test failures wherever
-``ChatType.GROUP`` / ``ChatType.SUPERGROUP`` is accessed.
-
-Individual test files may still call their own ``_ensure_telegram_mock``
-— it short-circuits when the mock is already present.
+``_ensure_telegram_mock`` runs before test modules import the Telegram
+adapter. It uses the real ``python-telegram-bot`` SDK when available and
+supplies a stand-in otherwise. Installing the stand-in at collection time
+prevents an early adapter import from caching ``ChatType = None`` and
+breaking later tests that use ``ChatType.GROUP`` or ``ChatType.SUPERGROUP``.
 
 Plugin-adapter anti-pattern guard
 ---------------------------------
@@ -140,12 +133,11 @@ def _fake_str_enum(enum_name: str, **members: str):
 
 
 def _ensure_telegram_mock() -> None:
-    """Install a comprehensive telegram mock in sys.modules.
+    """Keep a loaded or discoverable Telegram SDK, otherwise supply a stand-in.
 
-    Idempotent — skips when the real library is already imported.
-    Uses ``sys.modules[name] = mod`` (overwrite) instead of
-    ``setdefault`` so it wins even if a partial/broken import
-    already cached a module with ``ChatType = None``.
+    Preserve a cached module with ``__file__``. If no module is cached,
+    let Python import an installed SDK. Replace partial stubs that lack
+    ``__file__`` so the adapter sees a consistent set of Telegram types.
     """
     if "telegram" in sys.modules and hasattr(sys.modules["telegram"], "__file__"):
         return  # Real library is already imported — nothing to mock

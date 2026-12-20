@@ -5,9 +5,11 @@ RAW agent markdown so tables, task lists, etc. render natively. The legacy
 MarkdownV2 ``send_message`` path stays as the fallback for unsupported /
 oversized content and for transports that lack the endpoint.
 
-The ``telegram`` package is mocked by ``tests/gateway/conftest.py``
-(:func:`_ensure_telegram_mock`), so these tests construct a real
-``TelegramAdapter`` and wire a mock bot.
+These tests use a real ``TelegramAdapter`` with a mock bot. Telegram types
+come from the installed ``python-telegram-bot`` SDK or the fallback in
+``tests/gateway/conftest.py``. The SDK can change the case of ``BadRequest``
+descriptions, so the legacy send and edit tests compare both exposed
+tokens and masked URLs case-insensitively.
 """
 
 import asyncio
