@@ -22,7 +22,7 @@ __all__ = [
     "child_dispatched",
     "clear_dispatch_hook",
     "continuity_at_boot",
-    "file_readbacks",
+    "effect_readbacks",
     "log_continuity_metrics",
     "recovered_artifacts",
     "resume_admission_plan",
@@ -149,32 +149,65 @@ def resume_recovered_plans(store, epoch: int, now: float | None = None,
     return dict(counts)
 
 
-def file_readbacks(record, plan: CheckpointRecord, *, root: str | None = None) -> dict[int, bytes] | None:
-    """The authoritative readback for the plan's ``write_file`` effects: the bytes each named on-disk target holds now,
-    as the file tools' own writer would have left the declared content (line endings and a byte-order mark aside),
-    keyed by step index; ``None`` when the plan declares none. A target that is missing, unreadable, oversized or not
-    absolute on this host (a container's, a user's device) is simply not presented, so its step holds. The reader
-    vouches for nothing: it presents the disk, and the resume reconciles only a digest that equals the declared one."""
+def effect_readbacks(record, plan: CheckpointRecord, *, root: str | None = None) -> dict[int, bytes] | None:
+    """The authoritative readbacks for the plan's effects, keyed by step index; ``None`` when the plan declares none.
+
+    ``write_file:<target>``: the bytes the on-disk target holds now, as the file tools' own writer would have left the
+    declared content (line endings and a byte-order mark aside); a target that is missing presents the empty bytes — a
+    definite absence the resume counts as an attempt — while one that is unreadable, oversized or not absolute on this
+    host (a container's, a user's device) is not presented, so its step holds. ``cron_create:<name>`` and
+    ``cron_remove:<name>``: the profile's cron store read back through ``cron.jobs`` — a present job presents its name's
+    projection, an absent one the empty bytes — so a create reconciles only a job that stands and a remove only a store
+    without it; a store that cannot be read presents nothing. The reader vouches for nothing: it presents the mutated
+    system, and the resume reconciles only a digest that equals the declared one."""
     import os
 
-    from agent.continuity_effects import EFFECT_PREFIX
+    from agent.continuity_effects import CRON_CREATE_PREFIX, CRON_REMOVE_PREFIX, EFFECT_PREFIX, cron_projection
 
     readbacks: dict[int, bytes] = {}
+    cron_names: set[str] | None = None
     for index, step in enumerate(plan.steps):
-        if step.kind != "effect" or not step.name.startswith(EFFECT_PREFIX):
+        if step.kind != "effect":
             continue
-        target = step.name[len(EFFECT_PREFIX):]
-        if not os.path.isabs(target):
-            continue
-        try:
-            if os.path.getsize(target) > CHECKPOINT_VALUE_MAX_BYTES:
+        if step.name.startswith(EFFECT_PREFIX):
+            target = step.name[len(EFFECT_PREFIX):]
+            if not os.path.isabs(target):
                 continue
-            with open(target, "rb") as handle:
-                raw = handle.read()
-        except OSError:
-            continue
-        readbacks[index] = _as_declared(raw, step.digest)
+            try:
+                if os.path.getsize(target) > CHECKPOINT_VALUE_MAX_BYTES:
+                    continue
+                with open(target, "rb") as handle:
+                    raw = handle.read()
+            except FileNotFoundError:
+                readbacks[index] = b""  # the write did not land (or was undone): a definite absence, counted as an attempt
+                continue
+            except OSError:
+                continue
+            readbacks[index] = _as_declared(raw, step.digest)
+        elif step.name.startswith((CRON_CREATE_PREFIX, CRON_REMOVE_PREFIX)):
+            if cron_names is None:
+                cron_names = _cron_job_names()
+            if cron_names is None:
+                continue
+            prefix = CRON_CREATE_PREFIX if step.name.startswith(CRON_CREATE_PREFIX) else CRON_REMOVE_PREFIX
+            name, present = step.name[len(prefix):], step.name[len(prefix):] in cron_names
+            if prefix == CRON_CREATE_PREFIX:  # landed: the job stands (its projection); not landed: the empty bytes
+                readbacks[index] = cron_projection(name) if present else b""
+            else:  # landed: the store without the job (the empty bytes); not landed: the job still stands
+                readbacks[index] = b"" if not present else cron_projection(name)
     return readbacks or None
+
+
+def _cron_job_names() -> set[str] | None:
+    """The names of the jobs in the profile's cron store as ``cron.jobs`` reads it under the current home; ``None`` when
+    the store cannot be read, so every cron effect holds rather than answers from a guess."""
+    try:
+        from cron.jobs import load_jobs
+
+        return {str(job.get("name")) for job in load_jobs() if job.get("name")}
+    except Exception:  # health: allow BLE001 -- an unreadable store presents nothing
+        logger.info("Continuity cron readbacks not read: the cron store could not be loaded", exc_info=True)
+        return None
 
 
 def _as_declared(raw: bytes, digest: str | None) -> bytes:
