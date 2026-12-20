@@ -54,6 +54,7 @@ __all__ = [
     "end_round",
     "gate",
     "json_verdict",
+    "lift_round",
     "notice",
     "requested_deliverables",
     "round_refusal",
@@ -822,10 +823,19 @@ def _log(agent: Any, state: _State, block: dict[str, Any] | None) -> None:
                len(block["checks"]) - failed, state.round)
 
 
+def lift_round(agent: Any) -> None:
+    """Lift the correction round's restrictions when one is open. The stop gates call this each time
+    the model answers: a round only spans the model's continuation."""
+    if getattr(agent, "_completion_verify_round", False):
+        end_round(agent)
+
+
 def gate(agent: Any, *, answer: str, messages: list[Any], request: Any, task_id: str | None,
-         turn_id: str) -> str | None:
+         turn_id: str | None = None) -> str | None:
     """Judge ``answer`` before it ends the turn: the nudge that opens the one correction round, or
     ``None`` when the answer may stand (its verdict is then stored for ``settle``)."""
+    if turn_id is None:
+        turn_id = getattr(agent, "_current_turn_id", "") or ""
     guardrails = getattr(agent, "_tool_guardrails", None)
     if guardrails is not None:
         guardrails.restrict_calls(None)

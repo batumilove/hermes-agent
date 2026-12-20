@@ -104,8 +104,7 @@ def _completion_nudge(agent, answer, messages, request, effective_task_id) -> Op
 
         if not enabled():
             return None
-        return gate(agent, answer=answer, messages=messages, request=request, task_id=effective_task_id,
-                    turn_id=getattr(agent, "_current_turn_id", "") or "")
+        return gate(agent, answer=answer, messages=messages, request=request, task_id=effective_task_id)
     except Exception:
         logger.warning("Completion verification skipped: it failed", exc_info=True)
         end_round(agent)
@@ -113,11 +112,11 @@ def _completion_nudge(agent, answer, messages, request, effective_task_id) -> Op
 
 
 def end_round(agent) -> None:
-    """Lift the correction round's tool restrictions; a round only spans the model's continuation."""
-    if getattr(agent, "_completion_verify_round", False):
-        from agent.completion_verifier import end_round as lift
+    """Lift the correction round's tool restrictions; a round only spans the model's continuation.
+    The verifier owns that bookkeeping and says whether a round is open."""
+    from agent.completion_verifier import lift_round
 
-        lift(agent)
+    lift_round(agent)
 
 
 def _late_lsp_verdicts(agent) -> Optional[str]:
