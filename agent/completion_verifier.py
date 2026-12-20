@@ -80,9 +80,10 @@ UNSUPPORTED_CLAIM = "unsupported_claim"
 # correction round (``round``). Anything else stands.
 INLINE, ROUND = "inline", "round"
 
-# What the host knows about one path at the end of the turn.
-_WRITTEN, _FAILED, _MISSING, _UNCHANGED, _UNKNOWN = (
-    "written", "failed", "missing", "unchanged", "unknown",
+# What the host knows about one path at the end of the turn. ``removed`` is a file the file tools
+# wrote this turn that a later step deleted: the write was recorded, read-back finds nothing.
+_WRITTEN, _FAILED, _MISSING, _REMOVED, _UNCHANGED, _UNKNOWN = (
+    "written", "failed", "missing", "removed", "unchanged", "unknown",
 )
 _MTIME_SLACK_S = 2.0
 _MAX_READBACK_BYTES = 4 * 1024 * 1024
@@ -208,6 +209,8 @@ _REPORTING_RE = re.compile(
 
 _ROUND_READS = frozenset({"read_file", "search_files", "session_search"})
 _ROUND_FORMATTERS = frozenset({"write_file", "patch"})
+# The operations a V4A patch names: only an update of a file this turn wrote is a formatting fix.
+_V4A_OPERATION_RE = re.compile(r"^\*\*\*\s*(Update|Add|Delete|Move)\s+File:", re.MULTILINE)
 
 
 def enabled() -> bool:
@@ -581,18 +584,21 @@ class _Evidence:
                        ((_host_path(path, self.task_id), info) for path, info in failed.items()) if host}
 
     def state(self, path: str) -> tuple[str, str]:
-        """``(state, error preview)`` for a path: written this turn, a write that failed, or neither."""
+        """``(state, error preview)`` for a path: written this turn, a write that failed, a file a
+        later step removed, or neither."""
         host = _host_path(path, self.task_id)
         if host is None:
             return _UNKNOWN, ""
-        if host in self.landed:
-            return _WRITTEN, ""
-        if host in self.failed:
+        if host in self.failed and host not in self.landed:
             return _FAILED, self.failed[host]
         try:
-            modified = os.stat(host).st_mtime
+            os.stat(host)
         except OSError:
-            return _MISSING, ""
+            # A recorded write is not a delivered file: a later step of the turn may have removed it.
+            return (_REMOVED if host in self.landed else _MISSING), ""
+        if host in self.landed:
+            return _WRITTEN, ""
+        modified = os.stat(host).st_mtime
         if self.started and modified >= self.started - _MTIME_SLACK_S:
             return _WRITTEN, ""
         return _UNCHANGED, ""
@@ -630,7 +636,7 @@ def _written_check(kind: str, path: str, evidence: _Evidence) -> list[_Check]:
         return []
     if state == _FAILED:
         return [_Check(kind, path, False, WRITE_FAILED, detail=preview, state=state)]
-    if state in (_MISSING, _UNCHANGED):
+    if state in (_MISSING, _REMOVED, _UNCHANGED):
         return [_Check(kind, path, False, NOT_WRITTEN if kind == "deliverable" else CLAIM_WITHOUT_EVIDENCE, state=state)]
     return [_Check(kind, path, True, state=state)]
 
@@ -643,18 +649,23 @@ def _format_check(path: str, evidence: _Evidence) -> list[_Check]:
     return [_Check("format", path, valid, INVALID_FORMAT if not valid else "", why, repair=repair)]
 
 
+def _written_json_checks(kind: str, path: str, evidence: _Evidence) -> list[_Check]:
+    """The write check, and for a ``.json`` file that is there to be judged, its format check."""
+    written = _written_check(kind, path, evidence)
+    if path.lower().endswith(".json") and (not written or written[0].ok):
+        return written + _format_check(path, evidence)
+    return written
+
+
 def _run_checks(evidence: _Evidence, answer: str, view: list[Any], request: str, turn_id: str) -> list[_Check]:
     checks: list[_Check] = []
     requested = requested_deliverables(request)
     for path in requested:
-        written = _written_check("deliverable", path, evidence)
-        checks += written
-        if path.lower().endswith(".json") and (not written or written[0].ok):
-            checks += _format_check(path, evidence)
+        checks += _written_json_checks("deliverable", path, evidence)
     seen = {_host_path(path, evidence.task_id) for path in requested}
     for path in claimed_writes(answer):
         if _host_path(path, evidence.task_id) not in seen:
-            checks += _written_check("claim", path, evidence)
+            checks += _written_json_checks("claim", path, evidence)
     if wants_json_reply(request):
         checks.append(_reply_check(answer))
     decision = evaluate_side_effect_evidence(view, answer, turn_id=turn_id)
@@ -668,6 +679,7 @@ def _run_checks(evidence: _Evidence, answer: str, view: list[Any], request: str,
 _NOT_WRITTEN_DETAIL = "`{target}` was requested, but {found}."
 _NOT_WRITTEN_FOUND = {
     _MISSING: "no write was recorded in this turn and read-back found no file",
+    _REMOVED: "a write was recorded in this turn, but read-back found no file: a later step removed it",
     _UNCHANGED: "it was not changed in this turn (no write recorded; read-back found an older file)",
 }
 _DETAILS = {
@@ -677,6 +689,8 @@ _DETAILS = {
     CLAIM_WITHOUT_EVIDENCE: "the reply says `{target}` was written, but no write was recorded in this turn and read-back found no change.",
     UNSUPPORTED_CLAIM: "the reply claims an action with no tool result in this turn: {target}.",
 }
+# The same finding when the file tools did write the file and it is gone at read-back.
+_REMOVED_CLAIM_DETAIL = "the reply says `{target}` was written, but read-back found no file: a later step removed it."
 _LABELS = {
     NOT_WRITTEN: "`{target}` was not written",
     WRITE_FAILED: "the write to `{target}` failed",
@@ -690,6 +704,8 @@ _LABELS = {
 def _detail(check: Mapping[str, Any]) -> str:
     if check["reason"] == NOT_WRITTEN:
         return _NOT_WRITTEN_DETAIL.format(target=check["target"], found=_NOT_WRITTEN_FOUND.get(check["state"], "it was not written"))
+    if check["reason"] == CLAIM_WITHOUT_EVIDENCE and check.get("state") == _REMOVED:
+        return _REMOVED_CLAIM_DETAIL.format(target=check["target"])
     text = _DETAILS[check["reason"]].format(target=check["target"], detail=check["detail"])
     return text.replace(" ()", "").replace("(,", "(").strip()
 
@@ -772,6 +788,13 @@ def _out_of_scope(agent: Any) -> bool:
     )
 
 
+def _standing(earlier: list[_Check], now: list[_Check]) -> list[_Check]:
+    """The findings that stand whatever the model says next: this pass's, then the earlier ones a
+    rephrased answer no longer re-derives (a write it claimed once was claimed for the turn)."""
+    seen = {(check.kind, check.target, check.reason) for check in now}
+    return now + [check for check in earlier if (check.kind, check.target, check.reason) not in seen]
+
+
 def _nudge(checks: list[_Check]) -> str:
     def scope(check: _Check) -> str:
         if check.repair == ROUND:
@@ -822,14 +845,16 @@ def gate(agent: Any, *, answer: str, messages: list[Any], request: Any, task_id:
     roundable = [check for check in failed if check.repair == ROUND] if not state.round else []
     if roundable:
         state.round = True
-        state.sticky, state.open, state.inline = [check for check in failed if not check.repair], roundable, []
+        state.sticky, state.open, state.inline = _standing(state.sticky, [c for c in failed if not c.repair]), roundable, []
         agent._completion_verify_round = True
         if guardrails is not None:
             guardrails.restrict_calls(lambda name, args: round_refusal(agent, name, args, task_id))
         logger.info("Completion verification turn=%s opens a formatting correction round for %s",
                     turn_id, ", ".join(check.target for check in roundable))
         return _nudge(failed)
-    state.sticky, state.open = failed, []
+    rederived = {(check.kind, check.target) for check in checks}
+    state.open = [check for check in state.open if (check.kind, check.target) not in rederived]
+    state.sticky = _standing(state.sticky, failed)
     block = _resolve(state, evidence)
     agent._completion_verdict = block
     _log(agent, state, block)
@@ -850,7 +875,15 @@ def round_refusal(agent: Any, tool_name: str, args: Mapping[str, Any] | None, ta
         return None
     if tool_name in _ROUND_FORMATTERS:
         task = task_id or "default"
-        targets = _extract_file_mutation_targets(tool_name, args if isinstance(args, Mapping) else {})
+        arguments = args if isinstance(args, Mapping) else {}
+        structural = sorted(set(_V4A_OPERATION_RE.findall(str(arguments.get("patch") or ""))) - {"Update"})
+        if structural:
+            # A delete, a rename or a new file is not a formatting correction, whatever path it names.
+            verbs = " or ".join({"Delete": "delete", "Move": "rename", "Add": "add"}[op] for op in structural)
+            return (f"{tool_name} did not run: the patch would {verbs} a file. The completion check only "
+                    "corrects the formatting of files this turn already wrote; it removes, renames and "
+                    "adds nothing. Report what is left instead.")
+        targets = _extract_file_mutation_targets(tool_name, arguments)
         landed = {_host_path(raw, task) for raw in (getattr(agent, "_turn_file_mutation_paths", None) or ())}
         fresh = [target for target in targets if _host_path(target, task) not in landed]
         if targets and not fresh:

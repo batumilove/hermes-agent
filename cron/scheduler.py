@@ -1989,7 +1989,10 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     turn_exit_reason = str(result.get("turn_exit_reason") or "")
     final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
-    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
+    # The cap's handoff is a valid end of a fire, unless the completion verifier settled the turn as
+    # not completed: the job then fails on the verdict line, not on the whole reply.
+    handoff_stands = max_iteration_summary and unverified_turn_error(result) is None
+    if result.get("failed") is True or (result.get("completed") is False and not handoff_stands):
         raise RuntimeError(result.get("error") or unverified_turn_error(result) or final_response_text or "agent reported failure")
     if (err := refused_turn_error(result, result.get("final_response") or "")):
         raise RuntimeError(err)
