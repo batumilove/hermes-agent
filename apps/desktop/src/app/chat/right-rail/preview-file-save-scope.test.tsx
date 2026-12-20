@@ -43,6 +43,8 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
       releaseRead = resolve
     })
 
+    const refreshStarted = Promise.withResolvers<void>()
+    const pendingRefresh = Promise.withResolvers<void>()
     let originReads = 0
     let validationStarted!: () => void
 
@@ -86,6 +88,9 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
             if (file === originFile && ++originReads === 2) {
               validationStarted()
               await pendingRead
+            } else if (destination === 'connection' && file === originFile && originReads === 3) {
+              refreshStarted.resolve()
+              await pendingRefresh.promise
             }
 
             return snapshot
@@ -153,10 +158,13 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
       await act(async () => activate(origin))
 
       if (destination === 'connection') {
+        // Hold the reconnect refresh at its old snapshot while Save validates a newer edit.
+        await refreshStarted.promise
         // An Overwrite decision belongs to the same owner as the conflict.
         await writeFile(originFile, 'external edit at origin')
         fireEvent.click(screen.getByRole('button', { name: /Save/ }))
         await screen.findByRole('button', { name: /Overwrite/ })
+        pendingRefresh.resolve()
         await act(async () => activate(other))
         fireEvent.click(screen.getByRole('button', { name: /Overwrite/ }))
         await screen.findByText(/original connection/)
@@ -174,6 +182,7 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
       expect(await readFile(otherFile, 'utf8')).toBe('unrelated valuable contents')
     } finally {
       releaseRead()
+      pendingRefresh.resolve()
       cleanup()
       vi.unstubAllGlobals()
       $connection.set(null)
