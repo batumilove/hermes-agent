@@ -237,6 +237,9 @@ _RICH_REGION_START_RE = re.compile(r'(?P<fence>```)|' + _RICH_TABLE_RE.pattern, 
 
 def _protected_regions(text: str):
     """Scan a fence opener's line once, even when it contains thousands of backticks."""
+    # Tables need a pipe and fence openers need a following newline.
+    if "|" not in text and text.find("```", 0, text.rfind("\n")) < 0:
+        return
     pos = 0
     while match := _RICH_REGION_START_RE.search(text, pos):
         start, pos = match.span()

@@ -1290,8 +1290,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         try:
             # run_sync is off-loop (executor); sync DB is fine.
-            store = self._runner.persistence
-            if store is None:
+            if (store := self._runner.persistence) is None:
                 return
             binding = store.routing.get_topic_binding_for_session(session_id=agent_session_id)
             if binding and binding.thread_id:
@@ -1349,7 +1348,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 src = ctx.source
                 if (
                     getattr(src, "platform", None) == Platform.TELEGRAM and getattr(src, "chat_type", None) == "dm"
-                    and getattr(src, "thread_id", None) is None and runner.persistence is not None
+                    and getattr(src, "thread_id", None) is None
                 ):
                     self._restore_telegram_thread_id_after_split(agent_session_id)
                 runner._sync_telegram_topic_binding(src, entry, reason="agent-run-compression")
