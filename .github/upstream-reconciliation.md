@@ -238,7 +238,10 @@ draft PR branch. Initial publication creates both branches atomically with
 create-only leases.
 
 When `main` advances, the controller refreshes the single open same-repository
-batch targeting `main`. A push without a batch does nothing. Scheduled and
+batch targeting `main`. A push without a batch does nothing. A batch is only
+refreshed when its import commit carries the controller committer identity; a
+hand-built branch sharing the `sync/upstream-batch-` namespace is announced
+and skipped, leaving its branch and pull request untouched. Scheduled and
 manual runs can also recover a stale batch. The branch name retains its original
 suffix. Read the PR head's provenance file for the current immutable source.
 The controller keeps the reviewed upstream commit pinned, verifies the previous

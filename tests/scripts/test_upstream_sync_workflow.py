@@ -504,6 +504,31 @@ def test_refresh_refuses_manual_edits_even_if_the_pr_head_is_current(world):
     assert _git(world.origin, "show-ref") == before
 
 
+def test_handbuilt_batch_in_the_namespace_is_skipped_without_touching_it(world):
+    base = _git(world.fork, "rev-parse", "HEAD")
+    target = world.advance_upstream("reviewed\n")
+    branch = f"sync/upstream-batch-{target[:12]}-{base[:12]}"
+    _git(world.fork, "checkout", "-q", "-b", branch)
+    (world.fork / "imported.txt").write_text("hand-built import\n", encoding="utf-8")
+    _commit(world.fork, f"sync(upstream): import reviewed {target[:12]} tree")
+    (world.fork / PROOF).write_text("{}", encoding="utf-8")
+    _commit(world.fork, "sync(upstream): record projected-tree provenance")
+    (world.fork / "manual.txt").write_text("manual follow-up\n", encoding="utf-8")
+    _commit(world.fork, "test(cron): manual follow-up")
+    (world.fork / "manual.txt").write_text("lint-adjusted follow-up\n", encoding="utf-8")
+    head = _commit(world.fork, "fix(lint): manual follow-up")
+    _git(world.fork, "push", "-q", "origin", branch)
+    _git(world.fork, "checkout", "-q", "main")
+    _open_batch(world, branch, head)
+    before = _git(world.origin, "show-ref")
+    result = world.run()
+    assert result.returncode == 0, result.stderr
+    assert "::notice::" in result.stdout and "not controller-generated" in result.stdout
+    assert "has_update=false" in (world.temporary / "output").read_text(encoding="utf-8")
+    assert _git(world.origin, "show-ref") == before
+    assert not (world.temporary / "gh-args").exists()
+
+
 def test_concurrent_review_push_rejects_both_refresh_refs(world):
     branch, live, target, _ = _stale_batch(world)
     old = _git(world.origin, "rev-parse", branch)
