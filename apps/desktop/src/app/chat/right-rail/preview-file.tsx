@@ -292,9 +292,9 @@ function dataUrlToBlob(dataUrl: string) {
   return new Blob([bytes], { type: 'application/pdf' })
 }
 
-async function readTextPreview(filePath: string, sessionId?: string) {
+async function readTextPreview(filePath: string, sessionId?: string, fresh = false) {
   try {
-    return await readDesktopFileText(filePath, { sessionId })
+    return await readDesktopFileText(filePath, { sessionId, fresh })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 
@@ -803,7 +803,8 @@ async function runCoordinatedFileSave(options: {
     // choice. `force` is the user picking "overwrite" from that banner.
     if (!force) {
       try {
-        const current = await readTextPreview(filePath, sessionId)
+        // A pending reconnect refresh may have sampled the file before an external edit.
+        const current = await readTextPreview(filePath, sessionId, true)
 
         requireEditorOwner()
         requirePathUnchanged()

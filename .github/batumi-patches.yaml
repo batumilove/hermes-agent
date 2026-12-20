@@ -248,6 +248,19 @@ patches:
   - scripts/run_tests.sh tests/tools/test_async_delegation_dispatch_persistence.py tests/tools/test_async_delegation.py tests/agent/subagents/test_async_delegation_worker_routing.py
   retirement: Remove when upstream provides equivalent pre-submission failure containment, slot
     release, best-effort retention, and worker-owned ledger cleanup for single and batch dispatch.
+- id: desktop-fresh-save-validation
+  kind: core
+  rationale: Recheck remote file contents before saving so a stale reconnect
+    snapshot cannot overwrite a newer edit.
+  paths:
+  - apps/desktop/src/api/client.ts
+  - apps/desktop/src/app/chat/right-rail/preview-file-save-scope.test.tsx
+  - apps/desktop/src/app/chat/right-rail/preview-file.tsx
+  - apps/desktop/src/lib/desktop-fs.ts
+  tests:
+  - pnpm --dir apps/desktop exec vitest run src/app/chat/right-rail/preview-file-save-scope.test.tsx
+  retirement: Remove when upstream validates remote edits before saving across
+    reconnects and covers the stale snapshot race.
 - id: desktop-reconnect-durable-history
   kind: core
   rationale: Recover the persisted reply after reconnect retires a confirmed live
@@ -1311,6 +1324,7 @@ patches:
   - contributors/emails/hermes@localhost
   - contributors/emails/repo-builder@batumi.works
   - contributors/emails/repo-ops-glm-5-1@hermes.local
+  - contributors/emails/codex@users.noreply.github.com
   - scripts/check_fork_delta.py
   - scripts/install_batumi_components.py
   - scripts/run_batumi_contracts.py
@@ -4364,3 +4378,16 @@ patches:
   - scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/gateway/test_completion_verifier.py
   retirement: Remove when upstream checks claimed file writes and JSON replies against tool evidence before
     a turn settles and reports an unverified objective instead of a completed turn.
+
+- id: telegram-real-sdk-error-text-casing
+  kind: compatibility
+  rationale: Accept python-telegram-bot's capitalized Telegram error descriptions in the gateway
+    Telegram tests so the redaction and stale-callback suites pass both with the repository's
+    test stand-ins and with the real SDK installed.
+  paths:
+  - tests/gateway/test_telegram_rich_messages.py
+  - tests/gateway/test_telegram_stale_callback.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_stale_callback.py
+  retirement: Remove when upstream Telegram error-text assertions tolerate PTB's capitalized
+    descriptions with the real SDK installed.

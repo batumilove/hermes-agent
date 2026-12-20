@@ -422,6 +422,13 @@ async def test_rich_transport_error_redacts_bot_token_even_when_redaction_disabl
     adapter._bot.send_message.assert_not_called()
 
 
+def _assert_redacted_bot_url(text: str, token: str, method: str) -> None:
+    # PTB's BadRequest capitalizes the description, lowercasing the token and method.
+    normalized = text.casefold()
+    assert token.casefold() not in normalized
+    assert f"bot123456789:***/{method}".casefold() in normalized
+
+
 @pytest.mark.asyncio
 async def test_legacy_send_error_redacts_bot_token_without_traceback(monkeypatch, caplog):
     from agent import redact
@@ -440,10 +447,8 @@ async def test_legacy_send_error_redacts_bot_token_without_traceback(monkeypatch
 
     assert result.success is False
     assert result.error is not None
-    assert token not in result.error
-    assert "bot123456789:***/sendMessage" in result.error
-    assert token not in caplog.text
-    assert "bot123456789:***/sendMessage" in caplog.text
+    _assert_redacted_bot_url(result.error, token, "sendMessage")
+    _assert_redacted_bot_url(caplog.text, token, "sendMessage")
     adapter._bot.do_api_request.assert_not_called()
 
 
@@ -847,10 +852,8 @@ async def test_legacy_edit_error_logs_redacted_bot_token_without_traceback(monke
 
     assert result.success is False
     assert result.error is not None
-    assert token not in result.error
-    assert "bot123456789:***/editMessageText" in result.error
-    assert token not in caplog.text
-    assert "bot123456789:***/editMessageText" in caplog.text
+    _assert_redacted_bot_url(result.error, token, "editMessageText")
+    _assert_redacted_bot_url(caplog.text, token, "editMessageText")
 
 
 # --------------------------------------------------------------------------

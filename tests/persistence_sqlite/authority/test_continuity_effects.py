@@ -98,7 +98,7 @@ def test_a_busy_seam_or_a_failing_store_never_reaches_the_tool_path(seam, monkey
 
 def test_the_readback_reader_presents_the_disk_as_the_declared_content(tmp_path):
     from persistence.authority.checkpoints import CheckpointStep, CheckpointRecord
-    from gateway.session_continuity import file_readbacks
+    from gateway.session_continuity import effect_readbacks
 
     def plan(*steps):
         return CheckpointRecord(admission_id="a", owner_epoch=1, generation=1, scope=SESSION, steps=tuple(steps),
@@ -115,14 +115,81 @@ def test_the_readback_reader_presents_the_disk_as_the_declared_content(tmp_path)
     steps = [CheckpointStep("effect", f"write_file:{p}", digest) for p in (exact, crlf, edited, tmp_path / "missing.md")]
     steps.append(CheckpointStep("effect", "write_file:relative.md", digest))
     steps.append(CheckpointStep("child", "d-1"))
-    readbacks = file_readbacks(None, plan(*steps))
-    # The writer's re-encodings are the declared content; an edit, a missing file and a relative target are not presented.
-    assert readbacks == {0: CONTENT.encode(), 1: CONTENT.encode(), 2: b"# notes\n- changed\n"}
-    assert file_readbacks(None, plan(CheckpointStep("child", "d-1"))) is None
+    readbacks = effect_readbacks(None, plan(*steps))
+    # The writer's re-encodings are the declared content; an edit is presented as it stands and a missing file as a
+    # definite absence (the empty bytes, an attempt); a relative target is not presented and holds.
+    assert readbacks == {0: CONTENT.encode(), 1: CONTENT.encode(), 2: b"# notes\n- changed\n", 3: b""}
+    assert effect_readbacks(None, plan(CheckpointStep("child", "d-1"))) is None
+
+
+def test_a_cron_create_or_remove_declares_the_job_by_name_and_the_store_answers_it(seam, monkeypatch):
+    from persistence.authority.checkpoints import CheckpointRecord, CheckpointStep
+    from gateway.session_continuity import effect_readbacks
+    from agent.continuity_effects import cron_effect, cron_projection, effect_declared
+
+    create = cron_effect({"action": "create", "name": "nightly", "schedule": "0 3 * * *", "prompt": "report"})
+    assert (create.name, create.digest) == ("cron_create:nightly", hashlib.sha256(cron_projection("nightly")).hexdigest())
+    remove = cron_effect({"action": "remove", "name": "nightly"})
+    assert (remove.name, remove.digest) == ("cron_remove:nightly", hashlib.sha256(b"").hexdigest())
+    assert cron_effect({"action": "update", "name": "nightly"}) is None and cron_effect({"action": "create"}) is None
+    assert effect_declared(AGENT, "cron", {"action": "create", "name": "nightly", "schedule": "0 3 * * *", "prompt": "r"}) == "declared"
+    assert effect_declared(AGENT, "cron", {"action": "list"}) is None
+
+    def plan(*steps):
+        return CheckpointRecord(admission_id="a", owner_epoch=1, generation=1, scope=SESSION, steps=tuple(steps),
+                                max_attempts=2, expires_at=2e9, active=True, exhausted=False, producer="p",
+                                provenance="x", registered_at=1e9)
+
+    from cron import jobs as cron_jobs
+    monkeypatch.setattr(cron_jobs, "load_jobs", lambda: [{"name": "nightly", "id": "j1"}, {"name": "other", "id": "j2"}])
+    readbacks = effect_readbacks(None, plan(create, CheckpointStep("effect", "cron_create:absent", "0" * 64), remove,
+                                            CheckpointStep("effect", "cron_remove:gone", "0" * 64),
+                                            CheckpointStep("effect", "cron_remove:other", "0" * 64)))
+    # A create lands only with the job standing, a remove only with the store without it; the other way round is the
+    # empty bytes or the standing job's projection — a mismatch the resume counts as an attempt.
+    assert readbacks == {0: cron_projection("nightly"), 1: b"", 2: cron_projection("nightly"), 3: b"", 4: cron_projection("other")}
+
+    def refuse():
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(cron_jobs, "load_jobs", refuse)
+    assert effect_readbacks(None, plan(create)) is None  # an unreadable store presents nothing: the effect holds
+
+
+def test_boot_recovery_reconciles_a_declared_cron_create_from_the_store(seam, monkeypatch, backend, scope_a):
+    from gateway.session_continuity import effect_readbacks, resume_recovered_plans
+    from agent.continuity_effects import cron_projection, effect_declared
+
+    _path, store, claimed, _register = seam
+    assert effect_declared(AGENT, "cron", {"action": "create", "name": "nightly", "schedule": "0 3 * * *", "prompt": "r"}) == "declared"
+    from cron import jobs as cron_jobs
+    monkeypatch.setattr(cron_jobs, "load_jobs", lambda: [{"name": "nightly", "id": "j1"}])
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    assert resume_recovered_plans(store, epoch, readbacks_for=effect_readbacks) == {"progress": 2, "ready": 1}
+    assert [(a.kind, a.value) for a in store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH,
+                                                                    generation=claimed["generation"])] == [
+        ("child", __import__("json").dumps(CHILD_RESULT).encode()), ("effect", cron_projection("nightly"))]
+
+
+def test_a_declared_cron_create_that_never_landed_is_an_attempt_never_a_second_create(seam, monkeypatch, backend, scope_a):
+    from gateway.session_continuity import effect_readbacks, resume_recovered_plans
+    from agent.continuity_effects import effect_declared
+
+    _path, store, _claimed, _register = seam
+    assert effect_declared(AGENT, "cron", {"action": "create", "name": "nightly", "schedule": "0 3 * * *", "prompt": "r"}) == "declared"
+    from cron import jobs as cron_jobs
+    created = []
+    monkeypatch.setattr(cron_jobs, "load_jobs", lambda: created)
+    epoch = restart(store, backend, scope_a)
+    assert store.admissions.recover(epoch=epoch) == 1
+    # The store without the job answers the empty bytes: a mismatch the resume counts as an attempt; nothing creates it.
+    assert resume_recovered_plans(store, epoch, readbacks_for=effect_readbacks) == {"progress": 1, "failed": 1}
+    assert created == []
 
 
 def test_boot_recovery_reconciles_the_declared_write_from_the_disk(seam, monkeypatch, tmp_path, backend, scope_a):
-    from gateway.session_continuity import file_readbacks, resume_recovered_plans
+    from gateway.session_continuity import effect_readbacks, resume_recovered_plans
     from agent.continuity_effects import effect_declared
 
     _path, store, claimed, _register = seam
@@ -132,14 +199,14 @@ def test_boot_recovery_reconciles_the_declared_write_from_the_disk(seam, monkeyp
     target.write_bytes(CONTENT.replace("\n", "\r\n").encode())  # the writer preserved the file's line endings
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    assert resume_recovered_plans(store, epoch, readbacks_for=file_readbacks) == {"progress": 2, "ready": 1}
+    assert resume_recovered_plans(store, epoch, readbacks_for=effect_readbacks) == {"progress": 2, "ready": 1}
     assert [(a.kind, a.value) for a in store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH,
                                                                     generation=claimed["generation"])] == [
         ("child", __import__("json").dumps(CHILD_RESULT).encode()), ("effect", CONTENT.encode())]
 
 
 def test_a_disk_that_disagrees_with_the_declaration_is_an_attempt_never_a_rewrite(seam, monkeypatch, tmp_path, backend, scope_a):
-    from gateway.session_continuity import file_readbacks, resume_recovered_plans
+    from gateway.session_continuity import effect_readbacks, resume_recovered_plans
     from agent.continuity_effects import effect_declared
 
     _path, store, claimed, _register = seam
@@ -149,7 +216,7 @@ def test_a_disk_that_disagrees_with_the_declaration_is_an_attempt_never_a_rewrit
     target.write_bytes(b"rewritten by someone else\n")
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1
-    assert resume_recovered_plans(store, epoch, readbacks_for=file_readbacks) == {"progress": 1, "failed": 1}
+    assert resume_recovered_plans(store, epoch, readbacks_for=effect_readbacks) == {"progress": 1, "failed": 1}
     assert target.read_bytes() == b"rewritten by someone else\n"  # nothing was written back
     artifacts = store.checkpoints.artifacts(admission_id=claimed["admission_id"], owner_epoch=EPOCH, generation=claimed["generation"])
     assert [a.kind for a in artifacts] == ["child"]  # the child recovered; the disputed write is no artifact
