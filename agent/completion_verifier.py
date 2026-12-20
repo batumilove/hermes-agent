@@ -875,7 +875,7 @@ def round_refusal(agent: Any, tool_name: str, args: Mapping[str, Any] | None, ta
         return None
     if tool_name in _ROUND_FORMATTERS:
         task = task_id or "default"
-        arguments = args if isinstance(args, Mapping) else {}
+        arguments: dict[str, Any] = dict(args) if isinstance(args, Mapping) else {}
         structural = sorted(set(_V4A_OPERATION_RE.findall(str(arguments.get("patch") or ""))) - {"Update"})
         if structural:
             # A delete, a rename or a new file is not a formatting correction, whatever path it names.
