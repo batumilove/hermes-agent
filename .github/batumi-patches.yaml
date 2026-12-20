@@ -4029,7 +4029,9 @@ patches:
     accounting (P3).
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/reference/slash-commands.md
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/reference/slash-commands.md
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py

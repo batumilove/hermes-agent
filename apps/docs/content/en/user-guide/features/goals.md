@@ -226,9 +226,9 @@ When the judge returns `continue` after a completion claim, the next prompt incl
 
 For a bare reply such as “Goal complete,” Hermes checks for a passing gate or a tool result beyond a tracker status before accepting a positive verdict. A failed command or a truncated terminal result with an unknown exit code cannot support a bare claim. Include concrete verification in your reply if the relevant output is outside the recent transcript window.
 
-After **three equivalent rejections in a row**, Hermes pauses and reports what the judge found missing. Repeating “Goal complete” as “Done” counts as the same claim. A different test result in a short reply or a change to the latest non-tracker result restarts the count. Polling a ledger again does not hide an earlier test result or restart the count just because a ticket ID changed. The detector compares bounded text, so it can miss changes outside the excerpt.
+After **three equivalent rejections in a row**, Hermes pauses with a `stalled:` reason and reports what the judge found missing. Repeating “Goal complete” as “Done” counts as the same claim. A different test result in a short reply or a change to the latest non-tracker result restarts the count. Polling a ledger again does not hide an earlier test result or restart the count just because a ticket ID changed. The detector compares bounded text, so it can miss changes outside the excerpt.
 
-Use `/goal add <criterion>` to clarify acceptance, `/goal gate add <command>` to require a check, or `/goal resume` to start a fresh round. A failing gate still runs before the judge. Parse and transport failures do not count as rejections.
+Use `/goal add <criterion>` to clarify acceptance, `/goal gate add <command>` to require a check, or `/goal resume` to start a fresh round. A failing gate still runs before the judge. Parse and transport failures do not count as rejections. A non-claim reply, `/goal add`, or `/goal resume` also resets the count.
 
 ### Turn budget
 
@@ -333,6 +333,53 @@ You: _
 ```
 
 Four turns, one `/goal` invocation, zero "keep going" prompts from you.
+
+## What an active goal does and does not prove
+
+An active goal is a saved intention, not a running worker, and the loop's guarantees are narrower than "the goal is being worked on":
+
+- **The judge sees a bounded slice.** It gets the goal text (capped at ~2000 chars), the last ~4 KB of the agent's final response, a bounded digest of the newest tool calls and results recorded in the same session since goal creation (about a dozen rows, a few hundred characters each, redacted and marked as data to check the reply against), any `wait_on_*` background-process block, any live-delegation count, and the current time. It does not see the full transcript, tool outputs outside that window, or files on disk. A verdict is only as good as what those slices surface.
+- **A verdict is a decision, not proof of execution.** `continue` means "a next step looks available," not "a turn is now running." On the gateway the continuation still has to be admitted and delivered, so there is a window where state has moved but no turn has started.
+- **Evidence honesty is enforced in the prompt and, for bare claims, by a deterministic guard.** The judge is told never to accept partial progress, unshown checks, transport failures, or a tracker/ledger status alone as `done`, and a bare completion claim such as “Goal complete” cannot end the goal unless a gate passed or the session evidence contains a non-tracker tool result that succeeded. Outside that guard the judge still trusts the agent's own report — a detailed but false account can be judged `done`.
+- **Fail-open is deliberate.** A judge error becomes `continue`; consecutive parse failures and consecutive transport failures are counted separately and auto-pause at their caps. Repeated equivalent unsupported completion claims also pause the goal (see below). The turn budget, not the judge, remains the hard stop.
+
+### When the loop can spin on an unsupported completion
+
+The most common stuck-loop shape is an agent that keeps asserting the goal is done in prose the judge reads as inconclusive, so the loop re-prompts without converging. Hermes now handles the repeated-claim case itself: the judge's sanitized rejection reason is fed into the next continuation, and after three equivalent unsupported completion claims in a row the goal pauses with a diagnosis. When that happens, or to prevent it:
+
+- **Re-set the goal more precisely.** Wrap the acceptance test into a contract (`/goal draft …`, or inline `verify:`/`constraints:`/`boundaries:`/`stop when:` lines) so the judge has a concrete, checkable criterion instead of a vibe. Tighten it iteratively with `/goal show`.
+- **Make "done" mechanical.** Add a quality gate (`/goal gate add <command>`, optionally `--freeze`) so a deterministic command, not prose, gates completion.
+- **Add the missing criterion.** If partway through you realize the goal was under-specified, `/goal add <criterion>` folds it into the judge prompt without a restart.
+- **Stop and edit.** `/goal pause` (or `/stop`) ends the current turn; `/goal clear` or a new `/goal <text>` resets. `/goal resume` resets the counter and starts a new round — reach for it only after you have changed the goal, added a gate, or fixed the environment, since an unchanged stuck loop will resume stuck.
+
+**What is automatic:** three equivalent unsupported completion claims in a row pause the goal with a `stalled:` reason and actionable advice (naming the missing evidence and, when there is no contract or gate, telling you to make acceptance explicit). A non-claim reply, a new test result, a non-`continue` verdict, `/goal add`, or `/goal resume` resets the count. An empty reply makes no completion claim, so it is not counted by this detector and the loop still runs until the budget, a gate, a judge pause, or you stop it. Parse and transport failures never count as rejections.
+
+## Regression acceptance matrix (developer guidance)
+
+When you change the goal loop, its judge prompts, or its prompts' inputs, keep the change honest with a focused matrix. Each row is a behavior contract, not a source-reading check; assert the observable decision, not an internal call shape. Prefer events over fixed sleeps, and assert *which* turn ran and *how many times*.
+
+| # | Scenario | Set up | Expect |
+|---|---|---|---|
+| 1 | True completion | Judge returns `done` | Verdict `done`, status `done`, no continuation enqueued. |
+| 2 | Partial progress | Judge returns `continue`, budget left | One continuation enqueued, `turns_used` incremented, deterministic `goal-cont:` identity. |
+| 3 | Budget exhausted | `max_turns` reached on a `continue` | Status `paused` with the budget reason; no further continuation. |
+| 4 | Unachievable | Judge returns `blocked` | Status `paused` (`judged unachievable`); a plain reply does not restart it; `/goal resume` does. |
+| 5 | Needs user | Judge returns `needs_user` | Status `paused` (`waiting on you`); the timed/idle re-checks are bounded (3), then it holds until resume. |
+| 6 | Judge error fails open | Aux client raises / returns garbage | Verdict `continue`; consecutive parse/transport counters tracked separately; auto-pause at their caps, not before. |
+| 7 | Failing gate short-circuits | A gate exits non-zero | Judge is not called; gate output is the continuation prompt; retries bounded, then auto-pause. |
+| 8 | Frozen input tampering | A `--freeze` path is edited | Gate fails without running; restoring it re-enables the gate; retry counted. |
+| 9 | Wait barrier | Judge returns `wait` / `/goal wait <pid>` | Loop parks with no turn burned; releases on the process's own trigger or the 30-min cap; pause/resume/clear drop it. |
+| 10 | Human always preempts | Deliver a real user message during retry backoff | The user turn runs first; the queued continuation yields; the judge runs on the user turn's response. |
+| 11 | Restart recovery is idempotent | Interrupt between the judge writing state and dispatch | Restart replays the same `request_id`; the turn runs exactly once, never twice. |
+| 12 | Replaced goal wins | `/goal <new text>` mid-run (or a stale slow judge) | The stale verdict never overwrites the replacement (`superseded`). |
+| 13 | Ambiguity fails closed | `unknown` admission / non-completed terminal / stranded Telegram obligation | Goal auto-pauses with an actionable notice; not silently resumed. |
+| 14 | Repeated unsupported claim | Three equivalent completion claims rejected by the judge | The first two rejections feed the sanitized judge reason into the next continuation; the third pauses (`stalled:`) with the judge's reason and advice; no further continuation. |
+| 15 | Ledger-only completion | A bare “Goal complete” with only a tracker/ledger/ticket `accepted` result and no gate | A positive verdict is downgraded to `continue`; the goal is not marked done. |
+| 16 | Rejection feedback is safe | Judge reason contains control characters, secret-looking values, or excess length | The continuation carries a redacted, bounded single-line reason; parse/transport placeholders are not fed back. |
+| 17 | Stale write cannot rewind | A slow judge returns after `/goal add`, `/goal resume`, or a newer result was saved | The compare-and-set sees the changed state (`superseded`); newer turn count, criteria, and round are preserved. |
+| 18 | Explicit budget reset | `/goal resume` after a pause, and `/goal <new text>` | Resume resets `turns_used` to 0, advances `round`, and logs the change; a new goal starts at round one. A reload preserves both. |
+
+Guidance: rows 1–5 pin the judge verdict contract; 6–8 pin the deterministic layers around it; 9–13 pin durability and priority; 14–18 pin rejected-claim feedback, the stall pause, evidence sufficiency, and budget accounting. For any behavior change, run the rows you touch plus the fail-open rows (6, 13), which are the ones most cheaply broken by a "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is its own check: the shared handler decides state, so assert the same decision reaches each surface's status line.
 
 ## When the judge gets it wrong
 
