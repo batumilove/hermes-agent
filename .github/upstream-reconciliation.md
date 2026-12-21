@@ -6,6 +6,7 @@ resolves it before fetching any missing import proof:
 
 ```sh
 git fetch --no-tags https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
+python scripts/check --full --base "$(cat .github/upstream-base)"
 python scripts/check_fork_delta.py --official-tip refs/remotes/upstream/main
 scripts/run_tests.sh tests/scripts/test_upstream_sync_workflow.py tests/scripts/test_check_fork_delta.py tests/scripts/test_fork_provenance_v2.py tests/scripts/test_fork_check_base.py tests/scripts/test_ci_workflow.py
 ```
@@ -33,6 +34,24 @@ reuse a manifest sealed for the old module with the new executable.
 The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
+
+# Upstream reconciliation through db230aed6d41, 2026-12-21
+
+After #691 landed, the next 39 commits introduced an overlap in
+`js-tests.yml`. Upstream's TypeScript cache used a shard number. The fork
+runs typechecks only in the `other` lane, alongside four isolated UI lanes.
+Only `other` restores build info. It saves a new entry on successful non-PR
+runs. The coverage receipts, full CI static guards and full CI Ruff check
+remain in place. Local `scripts/check` now defaults to the affected files.
+Use `--full` for reconciliation and keep the verified upstream comparison.
+
+Exercise the cache policy and lane coverage with these commands.
+
+```sh
+scripts/run_tests.sh tests/ci/test_cache_write_scopes.py tests/ci/test_js_tests_vitest_history.py tests/ci/test_ui_required_results.py
+node --test .github/scripts/ui-sharding.test.mjs .github/scripts/ui-discovery.test.mjs
+pnpm --dir tests-js exec vitest run run-tsrs.test.mjs
+```
 
 # Upstream reconciliation through 389370cbe100, 2026-12-21
 
@@ -342,6 +361,25 @@ For conflicts, manual edits, missing proofs or multiple batches, reconcile
 the affected branches before dispatching again. If the base or PR moved
 during preparation, retry against the latest refs after checking the PR.
 Do not use GitHub's update-branch button to merge `main` into a sync PR.
+
+After a squash, fetch both repositories again. Verify that the squash tree
+matches the reviewed head and that the recorded source is reachable. Check
+the next merge without checking out or executing incoming files.
+
+```sh
+git fetch --no-tags origin main:refs/remotes/origin/main
+git fetch --no-tags https://github.com/NousResearch/hermes-agent.git main:refs/remotes/upstream/main
+accepted=$(git show origin/main:.github/upstream-base)
+git merge-base --is-ancestor "$accepted" upstream/main &&
+  git merge-tree --write-tree --merge-base="$accepted" origin/main upstream/main
+```
+
+If this reports a conflict, reconcile it on a review branch. A successful
+push run with no open batch skips preparation. To verify live recovery,
+check for an existing scheduled or manual run and dispatch
+`upstream-sync.yml` on `main` if needed. Confirm that the workflow reports
+the accepted pin as current or creates one draft. For a new draft, verify
+its two linear commits, retained source and projected tree before review.
 
 If draft PR creation fails after publication, retry PR creation against those
 existing branches rather than replacing them. The privileged controller
