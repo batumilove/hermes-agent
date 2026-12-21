@@ -1192,6 +1192,19 @@ patches:
   - scripts/run_tests.sh tests/test_dcf_dependency_contract.py
   retirement: Remove when upstream provides an equivalently locked dependency contract for the bundled
     DCF skill.
+- id: fork-formatter-publication
+  kind: operations
+  rationale: Restrict JavaScript formatting to the existing fork delta and use a
+    repository-scoped PR identity when the upstream App is unavailable. Keep
+    PR creation separate from the patch generator and the merge command.
+  paths:
+  - .github/workflows/README.md
+  - .github/workflows/js-autofix.yml
+  - tests/scripts/test_js_autofix_workflow.py
+  tests:
+  - scripts/run_tests.sh tests/scripts/test_js_autofix_workflow.py
+  retirement: Remove when the upstream formatter supports fork-owned paths and
+    works with the fork's PR creation policy.
 - id: fork-free-runner-labels
   kind: operations
   rationale: Run CI, catalog, CodeQL, docs and release lanes on free standard GitHub-hosted runners

@@ -7,11 +7,9 @@ name: auto-fix lint issues & formatting
 # auto-corrected on merge so PRs aren't blocked by them. The PR-time oxlint
 # check in js-tests.yml fails only when un-fixable errors remain.
 #
-# NOTE: App token pushes DO trigger further workflow runs (unlike
-# secrets.GITHUB_TOKEN). The concurrency group (ts-autofix-${{ github.ref }})
-# with cancel-in-progress: true prevents an infinite loop — a re-triggered
-# run cancels the in-flight one, and since the second run finds no new fixes
-# (the first run already applied them), it exits with an empty patch.
+# Checkout pushes with GITHUB_TOKEN. An App or the fork's PR-only credential
+# opens the PR so the pull_request event starts CI. A subsequent formatting
+# run on the merged change should produce an empty patch.
 #
 # ── Security model: two-job split ───────────────────────────────────────────
 #
@@ -86,6 +84,23 @@ jobs:
       - name: Produce patch
         id: produce-patch
         run: |
+          set -euo pipefail
+          paths=(.)
+          if [[ "$GITHUB_REPOSITORY" == batumilove/hermes-agent ]]; then
+            # Workspace formatting must not turn untouched upstream files into
+            # unowned fork changes. Use the recorded import, not upstream's tip.
+            pin=$(git show HEAD:.github/upstream-base)
+            [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid upstream pin"; exit 1; }
+            if ! git cat-file -e "$pin^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 --filter=blob:none https://github.com/NousResearch/hermes-agent.git "$pin"
+            fi
+            git diff --no-renames --name-only -z --diff-filter=AM "$pin" HEAD > "$RUNNER_TEMP/fork-files"
+            paths=()
+            while IFS= read -r -d '' file; do
+              paths+=(":(top,literal)$file")
+            done < "$RUNNER_TEMP/fork-files"
+          fi
+
           # Exclude every file that the dep-version-gate ruleset guards
           # (package manifests, eslint configs, workflow files). A patch
           # that contains one of these files makes the bot PR wait for a
@@ -101,20 +116,20 @@ jobs:
             ':(exclude,glob)**/.oxfmtrc.json'
             ':(exclude,glob).github/**'
           )
-          if git diff --quiet -- . "${EXCLUDES[@]}"; then
+          if (( ${#paths[@]} == 0 )) || git diff --quiet -- "${paths[@]}" "${EXCLUDES[@]}"; then
             echo "No fixes needed."
             echo "has-fixes=false" >> "$GITHUB_OUTPUT"
             # Empty patch signals "nothing to do" to apply-patch.
             : > js-fix.patch
           else
-            git diff -- . "${EXCLUDES[@]}" > js-fix.patch
+            git diff -- "${paths[@]}" "${EXCLUDES[@]}" > js-fix.patch
             echo "has-fixes=true" >> "$GITHUB_OUTPUT"
             echo "Patch size: $(wc -c < js-fix.patch) bytes"
 
             # Reject patches that touch anything outside JS/TS/JSON sources.
             # `pnpm run fix` should only ever modify those; anything else means
             # oxlint/oxfmt or a plugin went rogue and we refuse to ship it.
-            BAD=$(git diff --name-only -- . "${EXCLUDES[@]}" | grep -vE '\.(js|cjs|mjs|ts|tsx|json)$' || true)
+            BAD=$(git diff --name-only -- "${paths[@]}" "${EXCLUDES[@]}" | grep -vE '\.(js|cjs|mjs|ts|tsx|json)$' || true)
             if [ -n "$BAD" ]; then
               echo "::error::Refusing to upload patch — touches disallowed files:"
               echo "$BAD"
@@ -135,13 +150,15 @@ jobs:
     needs: generate-patch
     # Skip entirely when generate-patch found no fixes — saves a runner,
     # avoids a redundant checkout/download, and keeps the job graph honest.
-    if: needs.generate-patch.outputs.has-fixes == 'true'
+    if: github.ref == 'refs/heads/main' && needs.generate-patch.outputs.has-fixes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: trusted-automation
     permissions:
       contents: write # needed to push to bot/js-autofix
       pull-requests: write # needed for PR creation + auto-merge
+      checks: read # inspect the formatter PR's CI results during cleanup
+      statuses: read
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -188,113 +205,116 @@ jobs:
           }
           BASH
 
-      - name: Apply patch and push to bot branch
-        env:
-          BOT_BRANCH: bot/js-autofix
+      - name: Apply patch and commit
         run: |
           set -euo pipefail
-          source "$RUNNER_TEMP/github-request.sh"
-
-          # Empty patch = nothing to do.
-          if [ ! -s "$RUNNER_TEMP/js-fix.patch" ]; then
-            echo "Patch is empty. No fixes to apply."
-            exit 0
-          fi
 
           # Apply the patch produced by the unprivileged job.
-          git apply --check "$RUNNER_TEMP/js-fix.patch" || {
+          git apply --index "$RUNNER_TEMP/js-fix.patch" || {
             echo "::error::Patch does not apply cleanly. Branch may have moved."
             exit 1
           }
-          git apply "$RUNNER_TEMP/js-fix.patch"
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -A
           git commit -m "fmt(js): \`pnpm run fix\` on merge"
 
-          # Push to the dedicated bot branch. Force-push is safe here:
-          # bot/js-autofix is a bot-only branch that gets rewritten each run.
-          # If the branch was deleted after a previous PR merge, this
-          # recreates it.
-          github_request git push --force origin HEAD:"$BOT_BRANCH"
-
       - name: Create/update PR and enable auto-merge
+        id: publish
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+          FORK_PR_TOKEN: ${{ github.repository == 'batumilove/hermes-agent' && github.ref == 'refs/heads/main' && !vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN || '' }}
           BOT_BRANCH: bot/js-autofix
         run: |
           set -euo pipefail
+          # Do not pass the fork's PR credential to git, lookup or merge commands.
+          creator=${FORK_PR_TOKEN:-}
+          unset FORK_PR_TOKEN
+          source "$RUNNER_TEMP/github-request.sh"
 
-          # Create PR if one doesn't exist. If it already exists, the
-          # force-push above already updated it with the latest fixes.
-          PR_NUM=$(gh pr list --head "$BOT_BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null || true)
-          if [ -z "$PR_NUM" ]; then
+          existing=$(gh pr list --head "$BOT_BRANCH" --base main --state open \
+            --json number,isCrossRepository,headRefOid,autoMergeRequest \
+            --jq 'map(select(.isCrossRepository == false))[0] | select(.) | [.number, .headRefOid, (.autoMergeRequest != null)] | @tsv')
+          read -r PR_NUM head auto <<< "$existing"
+          # A GITHUB_TOKEN push to an existing PR does not trigger fresh CI.
+          # Keep the original commit and checks for an identical rerun. For a
+          # different tree or base, replace the stale PR with a new opened event.
+          stale=false
+          if [[ -n "$PR_NUM" ]]; then
+            [[ "$PR_NUM" =~ ^[0-9]+$ && "$head" =~ ^[0-9a-f]{40}$ ]]
+            github_request git fetch --no-tags --depth=2 origin "$head"
+            previous=$(git show -s --format='%T %P' "$head")
+            proposed=$(git show -s --format='%T %P' HEAD)
+            if [[ "$previous" != "$proposed" ]]; then stale=true; fi
+          fi
+          if [[ -z "$PR_NUM" || "$stale" == true ]]; then
+            if [[ "$GITHUB_REPOSITORY" == batumilove/hermes-agent && -z "${APP_CLIENT_ID:-}" ]]; then
+              : "${creator:?Configure JS_AUTOFIX_PR_TOKEN in trusted-automation to open formatter PRs}"
+            else
+              creator=$GH_TOKEN
+            fi
+            if [[ "$stale" == true ]]; then
+              gh pr close "$PR_NUM"
+            else
+              head=$(github_request git ls-remote origin "refs/heads/$BOT_BRANCH" | cut -f1)
+            fi
+            github_request git push --force-with-lease="refs/heads/$BOT_BRANCH:$head" origin HEAD:"refs/heads/$BOT_BRANCH"
+            head=$(git rev-parse HEAD)
+            auto=false
             # gh pr create prints the PR URL. Extract the number from it
             # (https://github.com/<org>/<repo>/pull/<number>).
-            PR_URL=$(gh pr create \
+            PR_URL=$(GH_TOKEN="$creator" gh pr create \
               --head "$BOT_BRANCH" --base main \
-              --title 'fmt(js): `pnpm run fix` auto-fix' \
-              --body 'Auto-generated by the `auto-fix lint issues & formatting` workflow. Auto-merges (squash) once CI passes. If CI fails or `main` moves, the PR is auto-closed and the branch deleted — the next run re-applies on the current state.')
+              --title 'fmt(js): apply workspace formatting' \
+              --body 'The formatter ran pnpm run fix on main. This PR will squash-merge after CI passes. The bot checks for failures and stale changes during the first ten minutes.')
             PR_NUM=$(echo "$PR_URL" | grep -oE '[0-9]+$')
           fi
 
-          # Enable auto-merge (squash). If already enabled, this is a no-op.
-          gh pr merge "$PR_NUM" --auto --squash || true
+          # Only authorize the branch we just pushed, even if it moves during PR creation.
+          [[ "$PR_NUM" =~ ^[0-9]+$ ]]
+          if [[ "$auto" != true ]]; then
+            gh pr merge "$PR_NUM" --auto --squash --match-head-commit "$head"
+          fi
+          echo "number=$PR_NUM" >> "$GITHUB_OUTPUT"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
 
       - name: Wait for merge, auto-close on failure or stale
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUM: ${{ steps.publish.outputs.number }}
+          PR_HEAD: ${{ steps.publish.outputs.head }}
           START_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/github-request.sh"
-
-          PR_NUM=$(gh pr list --head bot/js-autofix --state open --json number --jq '.[0].number' 2>/dev/null || true)
-          if [ -z "$PR_NUM" ]; then
-            echo "No open PR. Nothing to wait for."
-            exit 0
-          fi
 
           echo "Waiting for PR #$PR_NUM to merge..."
 
           # Poll every 15s for up to ~10 minutes. Auto-merge will handle the
           # PR even if this job times out — the polling is for cleanup only
           # (auto-close on CI failure, conflicts, or main moving).
-          for i in $(seq 1 40); do
+          for _ in {1..40}; do
             sleep 15
 
-            STATE=$(github_request gh pr view "$PR_NUM" --json state --jq '.state')
-            if [ "$STATE" = "MERGED" ] || [ "$STATE" = "CLOSED" ]; then
-              echo "PR #$PR_NUM is $STATE."
+            # Query structured results. The human-readable gh pr checks command
+            # exits nonzero on failure, which can hide the failure under pipefail.
+            summary=$(github_request gh pr view "$PR_NUM" --json state,headRefOid,mergeable,statusCheckRollup \
+              --jq '[.state, .headRefOid, .mergeable, any(.statusCheckRollup[]?; .conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .state == "FAILURE" or .state == "ERROR")] | @tsv')
+            read -r state head mergeable failed <<< "$summary"
+            if [[ "$state" != OPEN || "$head" != "$PR_HEAD" ]]; then
+              echo "PR #$PR_NUM is no longer open at the published commit."
               exit 0
             fi
 
-            # If main moved, the PR may have already merged (which moves
-            # main) or another commit landed. Re-check state first.
-            CURRENT_SHA=$(github_request gh api "repos/${{ github.repository }}/branches/main" --jq '.commit.sha')
-            if [ "$CURRENT_SHA" != "$START_SHA" ]; then
-              STATE=$(github_request gh pr view "$PR_NUM" --json state --jq '.state')
-              if [ "$STATE" = "MERGED" ]; then
-                echo "PR #$PR_NUM merged (main moved to $CURRENT_SHA)."
-                exit 0
-              fi
-              echo "Main moved ($START_SHA → $CURRENT_SHA). Closing stale PR."
-              gh pr close "$PR_NUM" --delete-branch || true
-              exit 0
-            fi
-
-            # If CI checks failed, close + delete the branch.
-            if gh pr checks "$PR_NUM" 2>/dev/null | grep -qi "fail"; then
-              echo "CI failed on PR #$PR_NUM. Closing + deleting branch."
-              gh pr close "$PR_NUM" --delete-branch
-              exit 0
-            fi
-
-            # If PR is conflicted, close + delete the branch.
-            MERGEABLE=$(github_request gh pr view "$PR_NUM" --json mergeable --jq '.mergeable')
-            if [ "$MERGEABLE" = "CONFLICTING" ]; then
-              echo "PR #$PR_NUM is conflicted. Closing + deleting branch."
+            current=$(github_request gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq '.commit.sha')
+            if [[ "$current" != "$START_SHA" || "$failed" == true || "$mergeable" == CONFLICTING ]]; then
+              # A merge can itself move main. Recheck before closing or deleting.
+              open_head=$(github_request gh pr view "$PR_NUM" --json state,headRefOid --jq 'select(.state == "OPEN") | .headRefOid')
+              [[ "$open_head" == "$PR_HEAD" ]] || exit 0
+              echo "Closing PR #$PR_NUM (main=$current, checks failed=$failed, mergeable=$mergeable)."
               gh pr close "$PR_NUM" --delete-branch
               exit 0
             fi
