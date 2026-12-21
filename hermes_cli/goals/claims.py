@@ -6,6 +6,8 @@ import re
 import logging
 from typing import Any, Optional
 
+from hermes_cli.goals.progress import _truncate
+
 logger = logging.getLogger(__name__)
 
 # The judge's rejection reason, bounded and control-character free, in the agent's next continuation.
@@ -137,12 +139,6 @@ def unsupported_completion(verdict: str, gated: bool, result: str, response: str
 _JUDGE_SESSION_EVIDENCE_ROWS = 12
 _JUDGE_SESSION_EVIDENCE_ITEM_CHARS = 300
 _JUDGE_SESSION_EVIDENCE_CHARS = 2400
-
-
-def _truncate(text: str, limit: int) -> str:
-    if not text:
-        return ""
-    return text if len(text) <= limit else text[:limit] + "… [truncated]"
 
 
 def _render_evidence_row(row: Any) -> str:

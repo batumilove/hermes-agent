@@ -213,6 +213,10 @@ Build an independent interpreter for tests and editor tools:
 python -m pm.build_env --source . --out .venv --group dev --group test
 ```
 
+For CI parity, append `--no-install-project` to that command when building
+a test-only interpreter. This keeps the `hermes` launcher out of its bin
+directory so tests of a client's PATH see the same environment as CI.
+
 PM builds from the committed lock and checks dependency consistency before
 returning the new interpreter. The `test` group includes native launcher test
 dependencies and does not enter the application runtime. If tests require
@@ -785,7 +789,7 @@ See `hermes_cli/skin_engine.py` for the full schema and existing skins as exampl
 
 This fork supports standard Linux and macOS on x86_64 and ARM64, including
 Linux inside WSL2. Native Windows and Android/Termux are unsupported; see
-[Platform Support](website/docs/getting-started/platform-support.md).
+[Platform Support](apps/docs/content/en/getting-started/platform-support.md).
 
 The Windows compatibility rules below apply to retained upstream implementation
 and historical formats. Keep these safeguards when touching shared code; they

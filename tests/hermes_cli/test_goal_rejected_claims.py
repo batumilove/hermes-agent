@@ -528,7 +528,8 @@ def test_short_progress_and_new_results_survive_reload(hermes_home):
         assert mgr.evaluate_after_turn("Done.")["status"] == "active"
         assert goals.GoalManager("progress").evaluate_after_turn("Goal complete!")["status"] == "paused"
 
-def test_narrowing_acceptance_breaks_rejection_streak(hermes_home):
+@pytest.mark.parametrize("guarded", [False, True])
+def test_narrowing_acceptance_breaks_rejection_streak(hermes_home, guarded):
     from hermes_cli.goals import manager as goals
 
     mgr = goals.GoalManager("narrow")
@@ -536,7 +537,8 @@ def test_narrowing_acceptance_breaks_rejection_streak(hermes_home):
     with _judge() as judge:
         mgr.evaluate_after_turn("Goal complete")
         mgr.evaluate_after_turn("Goal complete")
-        mgr.add_subgoal("Only verify phase 3 locally")
+        stamp = mgr.state.created_at if guarded else None
+        mgr.add_subgoal("Only verify phase 3 locally", expected_created_at=stamp)
         decision = mgr.evaluate_after_turn("Goal complete")
         assert judge.call_args.kwargs["subgoals"] == ["Only verify phase 3 locally"]
         assert "Only verify phase 3 locally" in decision["continuation_prompt"]
