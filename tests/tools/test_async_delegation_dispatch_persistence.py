@@ -43,7 +43,7 @@ def test_presubmission_failure_refuses_work_and_releases_its_slot(monkeypatch, b
 
     remote_rows = {}
     ledger = SimpleNamespace(
-        dispatch=lambda record: remote_rows.update({record["delegation_id"]: record}),
+        dispatch=lambda record, siblings: remote_rows.update({r["delegation_id"]: r for r in (record, *siblings)}),
         unscheduled=lambda delegation_id: remote_rows.pop(delegation_id),
     )
 
@@ -65,12 +65,13 @@ def test_presubmission_failure_refuses_work_and_releases_its_slot(monkeypatch, b
         result = dispatch(batch, lambda: called.set())
     assert result["status"] == "rejected"
     if phase == "persist":
-        assert "persist" in result["error"].lower()
+        assert result["reason"] == ad.ADMISSION_FAILED and result["error"] == ad.ADMISSION_ERROR
     assert not called.is_set()
     assert ad.active_count() == 0
     assert ad.list_async_delegations() == []
     if remote:
-        assert remote_rows == {}
+        # A worker must not withdraw an unconfirmed RPC. Only the owner can reconcile a lost reply.
+        assert len(remote_rows) == (1 if phase == "persist" else 0)
     else:
         with ad._ledger() as store, raw_holder(store)._read_ctx() as conn:
             assert conn.execute("SELECT COUNT(*) FROM async_delegations").fetchone()[0] == 0

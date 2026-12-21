@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+from pm.filesystem import clear_group_write
 from pm.package import InstallError
 
 
@@ -49,4 +50,5 @@ def stage_runtime(uv: Path, python: Path, destination: Path, *,
     )
     if checked.returncode:
         raise InstallError("pm-runtime", f"dependency validation failed: {checked.stderr.strip()}")
+    clear_group_write(destination)
     return environment.executable

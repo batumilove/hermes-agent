@@ -9,6 +9,7 @@ decides to continue, using a deterministic identity derived from
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
@@ -28,6 +29,16 @@ def goal_continuation_identity(session_id: str, created_at: float, turns_used: i
     return f"{base}:r{round_number}" if round_number else base
 
 
+def durable_goal_round(session_id: str, state: Any) -> str:
+    """Group turns within a round. Rotating the session invalidates the old wake."""
+    return goal_continuation_identity(session_id, state.created_at, 0, state.round)
+
+
+def durable_round_from_identity(identity: str) -> str:
+    """Normalize only the turn counter, preserving session, creation time and budget round."""
+    return re.sub(r':\d+(:r\d+)?$', r':0\1', identity)
+
+
 @dataclass
 class PendingGoalContinuation:
     """Durable handoff persisted inside ``GoalState`` until admitted and settled."""
@@ -40,6 +51,7 @@ class PendingGoalContinuation:
     next_attempt_at: float = 0.0
     last_error: Optional[str] = None
     admitted: bool = False
+    coalesced_request_id: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -61,6 +73,7 @@ class PendingGoalContinuation:
             next_attempt_at=float(data.get("next_attempt_at") or 0.0),
             last_error=(str(data["last_error"]) if data.get("last_error") is not None else None),
             admitted=bool(data.get("admitted")),
+            coalesced_request_id=data.get("coalesced_request_id"),
         )
 
 
@@ -95,11 +108,14 @@ def _cas_update_pending(
     return False, None
 
 
-def mark_continuation_admitted(session_id: str, identity: str, *, db: Optional[Any] = None) -> bool:
+def mark_continuation_admitted(
+    session_id: str, identity: str, *, coalesced_request_id: Optional[str] = None, db: Optional[Any] = None,
+) -> bool:
     """Record that *identity* was durably committed to the session authority FIFO."""
 
     def _mutate(_state: Any, pending: PendingGoalContinuation) -> None:
         pending.admitted = True
+        pending.coalesced_request_id = coalesced_request_id
         pending.last_error = None
 
     ok, _ = _cas_update_pending(session_id, identity, _mutate, db=db)

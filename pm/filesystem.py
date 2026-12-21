@@ -140,7 +140,7 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             if not lock_fd(fd, wait=True, timeout=remaining):
                 os.close(fd)
                 return None
-            if os.name == "nt" or _same_file(fd, path):
+            if lock_matches_path(fd, path):
                 return fd
         except BaseException:
             os.close(fd)
@@ -150,7 +150,10 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             return None
 
 
-def _same_file(fd: int, path: Path) -> bool:
+def lock_matches_path(fd: int, path: Path) -> bool:
+    """Does a new opener still see our locked file? Windows prevents unlinking an open lock."""
+    if os.name == "nt":
+        return True
     try:
         return os.path.samestat(os.fstat(fd), os.stat(path))
     except FileNotFoundError:
@@ -242,6 +245,33 @@ def durable_write_bytes(path: Path, data: bytes) -> None:
                 os.close(directory)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def clear_group_write(root: Path) -> None:
+    """Remove group/other write bits from *root* and every entry below it.
+
+    A service manager or shell umask of 0002 (the VM user manager's default) makes
+    ``uv venv`` and ``uv sync`` leave generation directories 0775 and installed
+    files 0664. Runtime preflight refuses a loaded package tree that another local
+    account can write, so a generation built by a service process failed the
+    launcher check while one built by an operator shell passed. Normalising the
+    finished tree keeps the build result independent of the caller's umask.
+    Symlinks are never followed or changed (their targets are outside this build),
+    and Windows keeps its ACL model instead of POSIX mode bits. A file hardlinked
+    from uv's cache shares its inode, so clearing a bit there also tightens that
+    cached copy: the change only removes access, never adds it.
+    """
+    if os.name == "nt" or root.is_symlink():
+        return
+    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in (None, *dirnames, *filenames):
+            path = Path(directory) if name is None else Path(directory) / name
+            st_mode = path.lstat().st_mode
+            if stat.S_ISLNK(st_mode):
+                continue
+            mode = stat.S_IMODE(st_mode)
+            if mode & 0o022:
+                os.chmod(path, mode & ~0o022)
 
 
 def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
