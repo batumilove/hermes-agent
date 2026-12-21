@@ -88,6 +88,51 @@ async def test_cron_cancel_between_claim_and_execution_registration_stops_the_jo
 
 
 @pytest.mark.asyncio
+async def test_an_unverified_fire_is_named_in_the_admissions_completion_frame(tmp_path, monkeypatch):
+    """The job fails on the verdict line, and the admission's message.complete carries that verdict:
+    a failed cron fire settles with more than "The admitted turn failed." """
+    from contextlib import nullcontext
+    import json
+    from cron import scheduler
+    from gateway import run, session_cron
+    from gateway.session_authority import LiveSession, SessionAuthority, admission_row
+    from gateway.session_contract import SessionActor, SessionRef
+    from gateway.session_settlement_recovery import completion_payload
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'cron')
+    authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='p', instance_id='test',
+                                 epoch=db.runtime.begin_epoch(instance_id='test'), persistence=storage_handle(tmp_path))
+    authority.sessions['s'] = LiveSession(SimpleNamespace(platform=None, user_id='cron-owner'), 'route')
+    ref = SessionRef('p', 's')
+    monkeypatch.setattr(run, '_profile_runtime_scope', lambda home: nullcontext())
+    verdict = {'status': 'unverified', 'rounds': 0, 'checks': [],
+               'summary': 'Completion not verified: `notes.md` was not written.'}
+
+    def run_job(job, *, extra_prompt, execution_id, cancel_event):
+        job['_completion_verification'] = dict(verdict)  # what the scheduler stamps after the agent run
+        return False, '', '', verdict['summary']
+    monkeypatch.setattr(scheduler, 'run_job', run_job)
+
+    with db:
+        db.admissions.admit(epoch=authority.epoch, principal_id='cron-owner', session_id='s',
+                            request_id='cron:job:fire', payload={'text': ''})
+        row = admission_row(db.admissions.claim(epoch=authority.epoch, session_id='s'))
+        policy = SimpleNamespace(request_json=json.dumps({
+            'extra_prompt': None, 'request_id': 'cron:job:fire', 'cron_job': {'id': 'job'}}))
+        with pytest.raises(RuntimeError, match=r'^Completion not verified: `notes.md` was not written\.$'):
+            await session_cron.execute(authority, ref, row, policy)
+    captured = authority.pending_results[row['admission_id']]
+    assert captured['result']['failed'] is True
+    assert captured['result']['completion_verification'] == verdict
+    assert captured['result']['error'] == verdict['summary']
+    frame = completion_payload(row, {'outcome': 'failed'}, 'The admitted turn failed.', captured)
+    assert frame['status'] == 'error' and frame['warning'] == verdict['summary']
+    assert frame['completion_verification']['status'] == 'unverified'
+
+
+@pytest.mark.asyncio
 async def test_owner_execution_binds_the_scheduler_cron_identity_inside_run_job(tmp_path, monkeypatch):
     """The owner runs the job on its own loop thread, which never saw the firing scheduler's
     ``enter_cron_execution``: ``ctx.current_cron_execution()`` must still name this fire, keyed on
