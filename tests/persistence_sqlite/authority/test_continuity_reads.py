@@ -14,7 +14,7 @@ import pytest
 from hermes_constants import get_hermes_home, hermes_home_key
 from tests.persistence_sqlite.authority._admission_support import EPOCH
 from tests.persistence_sqlite.authority._checkpoint_support import (
-    CHILD_RESULT, SESSION, claimed_with_follower, dispatch, restart, rows)
+    CHILD_RESULT, SESSION, claimed_with_follower, complete_child, dispatch, restart, rows)
 from tests.persistence_sqlite.authority._support import counted_transactions, dump
 from tests.persistence_sqlite.authority.test_checkpoint_continuity import _claims, _dispatch_record
 
@@ -106,7 +106,7 @@ def test_a_read_while_a_child_runs_is_recorded_and_boot_recovers_the_whole_plan(
 
     path, store, claimed = seeded(lambda db, epoch: claimed_with_follower(db, epoch, follower=False))
     child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-1"))  # the plan; d-1 still runs
-    dispatch(store, "d-1", state="running")
+    dispatch(store, "d-1")
     seam(hermes_home_key(get_hermes_home()), store, EPOCH, _claims(claimed))
     before = dump(path, ("session_admissions", "async_delegations"))
     # A read's value is its own: it is recorded at once behind the open child, and nothing else moved.
@@ -115,7 +115,7 @@ def test_a_read_while_a_child_runs_is_recorded_and_boot_recovers_the_whole_plan(
     assert dump(path, ("session_admissions", "async_delegations")) == before
     assert read_returned(AGENT, "read_file", PATH_ARGS, "contents") == "recorded"  # the same call replays
     assert child_dispatched(store, EPOCH, _claims(claimed), _dispatch_record("d-2")) == "extended"
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    complete_child(store, "d-1", result=CHILD_RESULT)
     dispatch(store, "d-2", state="completed", result={"answer": "second"})
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1

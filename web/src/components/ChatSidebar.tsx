@@ -38,6 +38,7 @@ import { ReasoningPicker } from '@/components/ReasoningPicker'
 import { GatewayClient, type ConnectionState } from '@/lib/gatewayClient'
 import { EventsFeedClient } from '@/lib/eventsFeedClient'
 import { api } from '@/lib/api'
+import { persistentOfferedIn } from '@/lib/reasoning-effort'
 import {
   EVENTS_MAX_RECONNECT_ATTEMPTS,
   eventsGaveUpMessage,
@@ -60,7 +61,7 @@ import { titleFromSessionInfoPayload } from '@/lib/chat-title'
 
 import { cn } from '@/lib/utils'
 import { AlertCircle, ChevronDown, KeyRound, RefreshCw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 interface SessionInfo {
@@ -182,14 +183,12 @@ export function ChatSidebar({
   // the PTY even if the global dashboard switcher changes while the chat
   // is open.
   const [effectiveModel, setEffectiveModel] = useState('')
-  // Whether the effective model supports reasoning effort — gates the
-  // ReasoningPicker. Read from the same `/api/model/info` capabilities the
-  // (currently unused) ModelInfoCard surfaces, so the dashboard exposes a
-  // control to *set* the level, not just a read-only "Reasoning" badge.
-  const [supportsReasoning, setSupportsReasoning] = useState(false)
-  // Bumped on model change/save so ReasoningPicker re-reads the saved effort
-  // (config is profile-scoped the same way the model badge is).
-  const [modelRefreshKey, setModelRefreshKey] = useState(0)
+  // Only mount the picker for the lookup that confirmed support. A profile
+  // switch, reconnect or save retires its pending config read on first render.
+  const [revision, refreshEffectiveModel] = useReducer((n: number) => n + 1, 0)
+  const modelRequest = useMemo(() => ({ channel, profile, version, revision }), [channel, profile, version, revision])
+  const [reasoningFor, setReasoningFor] = useState<typeof modelRequest | null>(null)
+  const [persistentFor, setPersistentFor] = useState<typeof modelRequest | null>(null)
   // Set after the picker saves a model and the user declines the reload: config
   // is updated but the running session keeps its model until rebuilt.
   const [modelNotice, setModelNotice] = useState<string | null>(null)
@@ -197,19 +196,35 @@ export function ChatSidebar({
   // session is how the running chat adopts it; we confirm before discarding it).
   const [pendingReloadModel, setPendingReloadModel] = useState<string | null>(null)
 
-  const refreshEffectiveModel = useCallback(() => {
+  useEffect(() => {
+    let cancelled = false
     void api
-      .getModelInfo(profile)
+      .getModelInfo(modelRequest.profile)
       .then(r => {
+        if (cancelled) return
         if (r?.model) setEffectiveModel(String(r.model))
-        setSupportsReasoning(!!r?.capabilities?.supports_reasoning)
-        // Bump so ReasoningPicker re-reads the saved effort for the new model.
-        setModelRefreshKey(k => k + 1)
+        if (!r?.capabilities?.supports_reasoning) return
+        setReasoningFor(modelRequest)
+        // GPT-6.3 Astra Persistent: offered only when the catalog marks this
+        // route `persistent_reasoning` (backend signal, never the slug).
+        const model = String(r?.model ?? '')
+        const provider = String(r?.provider ?? '')
+        if (model && provider) {
+          void api
+            .getModelOptions(modelRequest.profile)
+            .then(options => {
+              if (!cancelled && persistentOfferedIn(options, provider, model)) setPersistentFor(modelRequest)
+            })
+            .catch(() => {}) // Unavailable until the current request confirms support.
+        }
       })
       .catch(() => {
         // Best-effort: keep the last known label rather than blanking it.
       })
-  }, [profile])
+    return () => {
+      cancelled = true
+    }
+  }, [modelRequest])
 
   // Profile or PTY channel change tears down both WebSockets. Bump `version`
   // (same path as the manual Reconnect button) so the gateway client is
@@ -555,12 +570,6 @@ export function ChatSidebar({
     }
   }, [channel, feed, onDashboardNewSessionRequest, onSessionTitleChange, version])
 
-  // Seed the badge on mount and re-read it whenever the sockets are rebuilt
-  // (a profile/channel switch bumps `version`).
-  useEffect(() => {
-    refreshEffectiveModel()
-  }, [refreshEffectiveModel, version])
-
   const reconnect = useCallback(() => {
     setError(null)
     setModelNotice(null)
@@ -614,12 +623,12 @@ export function ChatSidebar({
         </Badge>
       </Card>
 
-      {supportsReasoning && (
+      {reasoningFor === modelRequest && (
         <Card className="py-0">
           <ReasoningPicker
             currentModel={modelName}
             profile={profile}
-            refreshKey={modelRefreshKey}
+            persistentOffered={persistentFor === modelRequest}
             onChanged={effort =>
               setModelNotice(
                 `Reasoning effort set to ${effort}. Run /new or refresh the page to apply it to this chat.`

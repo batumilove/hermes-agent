@@ -1,6 +1,9 @@
 """Admission of new turns behind exact durable response finalization."""
 from agent.async_utils import run_sync_in_detached_daemon_thread
 from gateway.config import Platform
+from gateway.run_turn_setup_guard import (
+    PreagentSetupStopped, PreagentSetupTimeout, ended_setup_reply, preagent_setup_guard,
+)
 import asyncio
 import logging
 import re
@@ -105,7 +108,12 @@ def _turn_marker_handed_off(self, event):
                 or getattr(event, "_gateway_post_response_handoff", None))
 
 async def _claimed_turn_gate(self, event, source, is_internal, session_key, run_generation):
-    reply = await self._post_response_gate(event, source, is_internal)
+    # Finalization resolves the session before the ordinary agent setup guard starts.
+    try:
+        async with preagent_setup_guard(self, session_key):
+            reply = await self._post_response_gate(event, source, is_internal)
+    except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
+        return True, ended_setup_reply(ended, source)
     if reply is _DEFERRED_GOAL:
         return True, None
     if reply:

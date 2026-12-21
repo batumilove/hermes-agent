@@ -92,9 +92,10 @@ def _inbox(tmp_path) -> QuarantineInbox:
 def _backdate(inbox: QuarantineInbox, row_id: int, seconds: float) -> None:
     """A row written now but received long ago (``record`` always stamps the real arrival)."""
     import contextlib
+    import sqlite3
     import time as _time
 
-    with contextlib.closing(inbox._connect()) as conn, conn:
+    with contextlib.closing(sqlite3.connect(inbox.db_path)) as conn, conn:
         conn.execute("UPDATE messages SET received_at = ? WHERE id = ?", (_time.time() - seconds, row_id))
 
 

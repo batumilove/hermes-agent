@@ -35,20 +35,3 @@ dependencies themselves have to"; dates are checked by us, not users; pinned dep
 JS: `minimumReleaseAge` (14 days) in `pnpm-workspace.yaml`; an exemption is one exact
 `- name@1.2.3  # why` line in `minimumReleaseAgeExclude`, which `hermes pm update --pnpm` names
 and later drops (`apps/docs/content/en/reference/package-management.md` § Release age and package mirrors).
-
-## Temporary browser-harness compatibility package
-
-This migration branch uses `browser-harness==0.1.13+hermes.1` from the wheel in
-`pm/vendor`, with a `tool.uv.sources` path mapping. Its Python code is unchanged;
-the metadata permits Pillow 13.0.0. See `pm/vendor/README.md` for the reproducible
-build and artifact hashes. Keep the manifest, lock and packaged wheel consistent.
-Replace it when a compatible published release contains the fix, then run
-`hermes pm lock`, sync an isolated environment with PM, and validate browser/image
-integration plus the dependency gate. Retire the wheel and source mapping together.
-
-For any separately approved temporary Git source, preserve its full commit SHA
-and reassess required build backends in `nix/python.nix`. This wheel does not use
-the browser-harness Git-source setuptools override. PM installation alone does
-not prove the Nix build passes; validate the actual flake check after source changes.
-
-Source publication and passing CI are not runtime activation.

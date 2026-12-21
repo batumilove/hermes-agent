@@ -107,6 +107,21 @@ class GatewayInboundQuarantineMixin:
         def _config_extra(self, platform) -> dict[str, Any]: ...
         def _authorization_home_for_source(self, source: SessionSource): ...
 
+    async def _hm_report_ignored_dm(self, source: SessionSource) -> None:
+        """Unauthorized DM under behaviour ``ignore``: nothing goes to the sender. The owner gets the
+        sender's ID and the allowlist fix in the WARNING log and, once per sender, in the home channel."""
+        from hermes_constants import display_hermes_home
+        platform_name = source.platform.value if source.platform else "unknown"
+        hint = unauthorized_owner_hint(
+            platform_name, source.user_id, source.user_name or "", hermes_home=display_hermes_home(),
+        )
+        logger.warning("Unauthorized user (ignored): %s", hint)
+        notifier = getattr(self, "_unauthorized_owner_notifier", None)
+        if notifier is None:
+            notifier = self._unauthorized_owner_notifier = UnauthorizedOwnerNotifier()
+        if notifier.first_time(platform_name, source.user_id) and getattr(self, "config", None) is not None:
+            await notifier.notify(self, source, hint)
+
     def _quarantine_inbox_enabled(self, platform, source: Optional[SessionSource] = None) -> bool:
         """The transport that received the message owns its inbox policy."""
         if source is not None and getattr(getattr(self, "config", None), "multiplex_profiles", False):
