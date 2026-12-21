@@ -173,6 +173,18 @@ def test_worker_result_frame_carries_the_usage_window_refusal():
     assert surface['resets_at'] == 1_900_000_000.0
 
 
+def test_worker_silence_identity_coexists_with_auth_and_whole_leftover_steer():
+    """The owner keeps all three contracts when a managed result crosses the wire."""
+    steer = 'Preserve this human correction. ' * 200
+    raw = {'final_response': '', 'completed': True, 'silence_turn_id': 'held-turn',
+           'auth_kind': 'oauth', 'pending_steer': steer}
+    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': result_frame(raw)})))
+    result, _usage = accept_result(wire['result'])
+    assert result['silence_turn_id'] == 'held-turn'
+    assert result['auth_kind'] == 'oauth'
+    assert result['pending_steer'] == steer
+
+
 def test_worker_result_frame_carries_the_completion_verdict():
     """A managed turn's verdict (agent/completion_verifier.py) reaches the owner whole, so the stored
     result, the message.complete frame and cron settle on it; a malformed one is refused."""

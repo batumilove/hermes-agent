@@ -64,7 +64,7 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult,
 )
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
@@ -1470,8 +1470,11 @@ class BuzzAdapter(BuzzAttachmentMixin, BuzzConversationMixin, BuzzCursorMixin, B
         # Attachment fetch spends credentials: only the gateway's explicit ``True`` permits it (else fail closed).
         # The message still dispatches so GatewayRunner can apply denial/pairing.
         chat_type = "dm" if is_dm else "group"
-        attachments, current_failed, quoted_failed = await self._collect_inbound_attachments(
-            state, event, attachment_metadata, reply_parent_id, channel_id, chat_type, pubkey)
+        if await authorization_ready(self):
+            attachments, current_failed, quoted_failed = await self._collect_inbound_attachments(
+                state, event, attachment_metadata, reply_parent_id, channel_id, chat_type, pubkey)
+        else:
+            attachments, current_failed, quoted_failed = [], 0, False
         if quoted_failed:
             dispatch_text = f"{dispatch_text}\n[Quoted Buzz attachment unavailable or failed integrity checks.]".strip()
         if rejected_attachments:

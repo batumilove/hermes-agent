@@ -1,6 +1,7 @@
 """``hermes quarantine list|show|purge``: the owner's read path over the quarantined inbox."""
 
 import contextlib
+import sqlite3
 import json
 import time
 from argparse import Namespace
@@ -13,7 +14,7 @@ OWNER = "15550000002@s.whatsapp.net"
 
 
 def _backdate(inbox: QuarantineInbox, row_id: int, seconds: float) -> None:
-    with contextlib.closing(inbox._connect()) as conn, conn:
+    with contextlib.closing(sqlite3.connect(inbox.db_path)) as conn, conn:
         conn.execute("UPDATE messages SET received_at = ? WHERE id = ?", (time.time() - seconds, row_id))
 
 
