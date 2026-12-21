@@ -32,7 +32,11 @@ janedoe
 - Do NOT add new entries to `AUTHOR_MAP` in `scripts/releases/authors_legacy.py`. That dict
   is frozen legacy data; the release tooling merges it with this directory
   (directory entries win on duplicates).
-- GitHub noreply emails (`<id>+<login>@users.noreply.github.com` and
-  `<login>@users.noreply.github.com`) auto-resolve — no file needed.
+- GitHub `<id>+<login>@users.noreply.github.com` emails auto-resolve — no
+  file needed. A bare `<login>@users.noreply.github.com` (no numeric prefix,
+  e.g. an agent session's `codex@users.noreply.github.com`) does **not**
+  auto-resolve: the CI guard (`scripts/ci/check_contributor_emails.py`) only
+  matches the prefixed form, so add a mapping file for it
+  (`python3 scripts/add_contributor.py <email> <login>`).
 - The `Contributor Attribution Check` CI job fails a PR whose commits carry
   an unmapped email; the failure message prints the exact command to run.
