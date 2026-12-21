@@ -4029,7 +4029,9 @@ patches:
     accounting (P3).
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/reference/slash-commands.md
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/reference/slash-commands.md
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py
@@ -4347,3 +4349,17 @@ patches:
   - scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/gateway/test_completion_verifier.py
   retirement: Remove when upstream checks claimed file writes and JSON replies against tool evidence before
     a turn settles and reports an unverified objective instead of a completed turn.
+- id: pm-generation-directory-permissions
+  kind: operations
+  rationale: Normalise group/other write bits on completed PM environment generations so a build
+    under a service manager's umask 0002 does not fail the launcher's loaded-tree permission check.
+  paths:
+  - pm/environment.py
+  - pm/filesystem.py
+  - pm/packages.py
+  - pm/runtime_stage.py
+  - tests/pm/test_generation_permissions.py
+  tests:
+  - scripts/run_tests.sh tests/pm/test_generation_permissions.py tests/pm/test_environment_build.py tests/pm/test_install_states_gc.py
+  retirement: Remove when PM builds create mode-independent private trees (or the launcher accepts
+    umask-derived group write) upstream.

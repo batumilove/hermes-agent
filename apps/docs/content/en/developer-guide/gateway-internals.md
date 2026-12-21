@@ -167,6 +167,46 @@ A stored `pending_continuation` is therefore not the same thing as an admitted t
 
 A goal stall test should hold and release delivery with events rather than fixed sleeps, and assert which turn ran and how many times. Include a replaced goal, human text arriving during the retry backoff, and an interruption between the judge writing state and the dispatch. Restart recovery that replays the same deterministic `request_id` is what prevents a double execution, so a test that resumes by issuing a new request proves nothing.
 
+#### Judge inputs and evidence limits
+
+The post-turn judge (`judge_goal` in `hermes_cli/goals/manager.py`) is prompt-bounded, and its verdict is a decision, not proof of execution:
+
+- Inputs are the goal (truncated to 2000 chars), the last final response (truncated to `_JUDGE_RESPONSE_SNIPPET_CHARS` = 4000 chars), a bounded session-evidence block when the session has one, a rendered background-process block for this session's own running `terminal(background=true)` sessions (`_render_background_block`), a live-delegation count, and the wall clock. The contract or subgoal block is added when set (`JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE` / `..._WITH_SUBGOALS_TEMPLATE`). The full transcript, tool outputs outside the evidence window, and on-disk state are not inputs.
+- Session evidence (`recent_session_evidence` / `read_evidence` in `hermes_cli/goals/claims.py`) is a redacted digest of the newest transcript tool calls and results recorded in the same session since goal creation, capped at `_JUDGE_SESSION_EVIDENCE_ROWS` = 12 rows, `_JUDGE_SESSION_EVIDENCE_ITEM_CHARS` = 300 chars per row and `_JUDGE_SESSION_EVIDENCE_CHARS` = 2400 chars, rendered as `- call[...]` / `- result[...]` lines. User rows and the response under judgment are excluded. It is injected as `JUDGE_SESSION_EVIDENCE_BLOCK_TEMPLATE` and marked as data to check the response against, not instructions. A tracker/ledger/ticket status ("accepted") is never evidence by itself.
+- `_parse_judge_response` is fail-open: empty or non-JSON output becomes `continue` with `parse_failed=True`; an unrecognized `verdict`, an unusable legacy `done` value, or a `wait` with no target also becomes `continue` with `parse_failed=True`. Transport/client errors (`transport_failed=True`) also fail open to `continue`.
+- Evidence honesty is enforced in `JUDGE_SYSTEM_PROMPT` prose and, for bare completion claims, by a deterministic guard: `unsupported_completion(verdict, gated, result, response)` downgrades `done` to `continue` when the reply is a bare claim (for example "Goal complete"), no gate passed, and `_latest_non_tracker_result(evidence)` found no non-tracker tool result. Tracker/ledger/ticket statuses and failed or truncated terminal envelopes are filtered out of that result; a passing gate or a successful non-tracker result satisfies the guard. Outside the guard the judge still trusts the response text.
+- A parsed `continue` on a completion claim is fed back: `_sanitize_judge_reason` redacts secrets/URL credentials, strips control characters and newlines, collapses whitespace and bounds the text to `_FEEDBACK_MAX_CHARS` = 600 chars; `CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE` carries it into the next continuation as untrusted data. Parse/transport placeholders are not fed back.
+- Repeated unsupported claims have a breaker: `_track_rejected_claim` counts consecutive parsed `continue` verdicts on completion claims (`_claims_completion`). Equivalent claims are grouped by digest: bare boilerplate by normalized text alone, longer replies by normalized text plus the latest non-tracker result, so a new test result or a changed reply resets the count while repeated ledger polling does not. At `DEFAULT_MAX_UNSUPPORTED_COMPLETION_CLAIMS` = 3 the loop pauses via `_stall_pause` with `STALLED_PAUSE_PREFIX` (`"stalled: "`), the judge's reason and actionable advice (including a "no contract and no gate" hint when neither exists). Non-claim replies, non-`continue` verdicts, `/goal add`, `/goal resume`, and gate attempts reset the detector. Empty responses make no claim and are not counted; there is no generic empty-response breaker.
+- Failure counters are separate: `consecutive_parse_failures` (cap `DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES` = 3) and `consecutive_transport_failures` (cap `DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES` = 5) auto-pause with a config hint. Parse and transport failures never count as rejections. The turn budget (`goals.max_turns`) is the hard backstop. `_JUDGE_RESPONSE_SNIPPET_CHARS`, `DEFAULT_JUDGE_MAX_TOKENS` (4096) and the caps are the current tuning surface.
+- Budget and persistence: `unless_replaced` snapshots `asdict(state)` and `_save` compares the full stored state before writing, so a slow judge cannot overwrite a newer turn count, subgoal, contract or round (`superseded`). `/goal resume` resets `turns_used` to 0, increments `round`, resets the rejection and failure counters, and logs the reset; `/goal <text>` starts at round one and logs the replaced budget. A failed `state_meta.set` logs a warning because a reload would otherwise look like a counter reset.
+
+#### Regression acceptance matrix for goal-loop changes
+
+Any change to the judge, its prompts, or its inputs must keep the loop's observable contract. Assert the decision dict (`status`, `should_continue`, `verdict`, and the presence/value of `continuation_prompt`), not internal call shapes; drive delivery with events, not fixed sleeps.
+
+| # | Scenario | Expect |
+|---|---|---|
+| 1 | Judge `done` | `status=done`, no continuation, no `pending_continuation`. |
+| 2 | Judge `continue`, budget left | one continuation, `turns_used+1`, deterministic `goal-cont:` identity. |
+| 3 | Budget exhausted on `continue` | `status=paused` (budget reason), no continuation. |
+| 4 | Judge `blocked` | `status=paused` (`judged unachievable`); a reply does not restart it. |
+| 5 | Judge `needs_user` | `status=paused` (`waiting on you`); bounded idle checks then hold. |
+| 6 | Judge error / garbage | fail open to `continue`; parse vs transport counters independent; pause only at their caps. |
+| 7 | Failing gate | judge not called; gate tail is the continuation prompt; bounded retries then pause. |
+| 8 | Frozen path edited | gate fails without running; restore re-enables; retry counted. |
+| 9 | `wait` / `/goal wait` | parks with no turn burned; releases on trigger or 30-min cap; pause/resume/clear drop it. |
+| 10 | Real user message during backoff | user turn wins; continuation yields; judge runs on the user turn. |
+| 11 | Interrupt between state write and dispatch | restart replays the same `request_id`; turn runs exactly once. |
+| 12 | `/goal <new text>` mid-run | stale verdict marked `superseded`, never overwrites the replacement. |
+| 13 | `unknown` admission / non-completed terminal / stranded Telegram obligation | auto-pause with an actionable notice; no silent resume. |
+| 14 | Repeated unsupported claim | first two rejections carry sanitized judge feedback into the continuation; third pauses (`stalled:`) with the judge's reason and advice; no continuation. |
+| 15 | Bare claim with only tracker/ledger status | positive verdict downgraded to `continue`; goal not marked done. |
+| 16 | Rejection feedback sanitization | control characters/secrets stripped, bounded to 600 chars; parse/transport placeholders not fed back. |
+| 17 | Slow judge vs newer state | compare-and-set marks the stale verdict `superseded`; newer turn count, criteria, and round preserved. |
+| 18 | Explicit budget reset | `/goal resume` sets `turns_used=0` and advances `round` (logged); `/goal <new text>` starts at round one; reload preserves both. |
+
+Rows 1–5 pin the judge contract; 6–8 the deterministic layers around it; 9–13 durability and priority; 14–18 rejected-claim feedback, the stall breaker, evidence sufficiency and budget accounting. Run the touched rows plus 6 and 13 for any "make it stricter" edit. Cross-surface parity (CLI/TUI/Desktop/messaging vs gateway) is a separate check: the shared handler decides state, so assert the same decision reaches each surface's status line. The user-facing walkthrough of these behaviors lives in [Persistent Goals](../user-guide/features/goals.md).
+
 ## Shared authority local slash commands
 
 Authenticated local sessions accept `slash.exec({session_id, command})` and
