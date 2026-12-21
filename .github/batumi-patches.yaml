@@ -759,10 +759,11 @@ patches:
   paths:
   - gateway/run_bootstrap.py
   - tests/gateway/test_bootstrap_scheduler_status.py
+  - tests/gateway/test_control_socket_portal_drain.py
   - tests/gateway/test_housekeeping_scheduler_status.py
   - gateway/status_components.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_bootstrap_scheduler_status.py tests/gateway/test_housekeeping_scheduler_status.py tests/gateway/test_external_drain_control.py
+  - scripts/run_tests.sh tests/gateway/test_bootstrap_scheduler_status.py tests/gateway/test_control_socket_portal_drain.py tests/gateway/test_housekeeping_scheduler_status.py tests/gateway/test_external_drain_control.py
   retirement: Remove when upstream startup and live control status share the same ticker handle.
 - id: mattermost-exact-fleet-mention-routing
   kind: compatibility
@@ -1165,6 +1166,16 @@ patches:
   retirement: Remove when the recorded upstream baseline carries equivalent patched dependency floors,
     Electron pin parity, and production-only node-gyp Nix dependency closure with matching regression
     coverage.
+- id: desktop-builder-environment-parity
+  kind: compatibility
+  rationale: The fork's pinned electron-builder uses dotenv-expand 13. An empty WIN_CSC_LINK can
+    take a certificate from electron-builder.env, so unsigned inputs must fail before launch.
+  paths:
+  - apps/desktop/scripts/prepare-packaging-tools.test.mjs
+  - apps/desktop/scripts/run-electron-builder.test.mjs
+  tests:
+  - pnpm --dir apps/desktop exec vitest run --project electron scripts/prepare-packaging-tools.test.mjs scripts/run-electron-builder.test.mjs
+  retirement: Remove when upstream tests cover the same empty override behavior as the fork's pinned builder.
 - id: dcf-locked-optional-extra
   kind: operations
   rationale: Replace the dormant hashless DCF requirements file with a uv-locked optional extra and document
@@ -1596,6 +1607,7 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_launch_relaunch_loop.py
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_module_eviction.py
   - scripts/run_tests.sh tests/e2e/core/parity/test_entrypoint_parity.py
+  - scripts/run_tests.sh tests/tools/test_mcp_dispatch_recovery.py
   - scripts/run_tests.sh tests/tools/mcp/test_mcp_stdio_lifecycle.py tests/tools/mcp/test_mcp_keepalive_probe.py tests/tools/mcp/test_mcp_pure_contracts.py tests/terminal_backends/test_local_setsid_descendant_sweep.py
   - cd apps/desktop && pnpm run typecheck && pnpm run lint && pnpm run test:ui
   - python scripts/check --only ty --base 7927b03e7f8790966cdc82a7cc921fbb63342622
@@ -2628,6 +2640,7 @@ patches:
   - tests/gateway/test_multiplex_adapter_registry.py
   - tests/gateway/test_platform_reconnect.py
   - tests/gateway/test_recovery_supersession.py
+  - tests/gateway/test_restart_boot_claim_cancellation.py
   - tests/gateway/test_restart_resume_pending.py
   - tests/gateway/test_scale_to_zero_watcher.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -2651,12 +2664,12 @@ patches:
   - tests/gateway/test_profile_scope_offloop.py
   tests:
   - scripts/run_tests.sh tests/agent/test_async_utils.py tests/gateway/test_external_drain_control.py
-    tests/gateway/test_restart_resume_pending.py tests/gateway/test_platform_reconnect.py tests/gateway/test_startup_restart_race.py
+    tests/gateway/test_restart_boot_claim_cancellation.py tests/gateway/test_restart_resume_pending.py tests/gateway/test_platform_reconnect.py tests/gateway/test_startup_restart_race.py
     tests/gateway/test_multiplex_adapter_registry.py tests/gateway/test_api_server.py tests/gateway/test_adapter_connect_classification.py
     tests/gateway/test_multiplex_primary_token_scope.py tests/gateway/test_clarify_thread_followup_not_swallowed.py
     tests/gateway/test_scale_to_zero_watcher.py tests/gateway/test_async_session_db.py tests/gateway/test_session_db_recovery.py
     tests/gateway/test_gateway_command_dispatch_minimal.py tests/gateway/test_shutdown_aggregate_budget_contract.py
-    tests/gateway/test_shutdown_cache_cleanup.py tests/gateway/test_status.py tests/gateway/test_stuck_loop.py
+    tests/gateway/test_shutdown_cache_cleanup.py tests/gateway/test_status.py tests/gateway/test_control_socket_status_io.py tests/gateway/test_stuck_loop.py
     tests/gateway/test_title_command.py tests/gateway/test_turn_lease.py tests/hermes_cli/test_pre_command_hook.py
     tests/hermes_cli/test_shared_metrics_busy.py
   - python -m py_compile agent/async_utils.py gateway/platforms/api_server.py gateway/platforms/base.py
@@ -3087,6 +3100,14 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
+- id: queue-hold-cancellation-test
+  kind: compatibility
+  rationale: Verify the durable queue hold once its tracked write finishes, even if the caller cancels and the turn settles first.
+  paths:
+  - tests/gateway/test_session_queue_hold.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_session_queue_hold.py
+  retirement: Remove once the upstream cancellation test waits for the tracked hold before checking storage.
 - id: shared-daemon-fork-contract-port
   kind: compatibility
   rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup ownership handoff contracts in the shared daemon owners.

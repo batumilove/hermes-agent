@@ -359,6 +359,7 @@ async def _start_gateway_start_control_socket(runner):
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
+        from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
@@ -366,6 +367,7 @@ async def _start_gateway_start_control_socket(runner):
 
         def _identify_runtime():
             payload = build_identify_payload()
+            payload.update(listener_identity(runner))
             payload.update({key: descriptor[key] for key in (
                 "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
                 "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
@@ -503,16 +505,23 @@ async def _start_gateway_start_control_socket(runner):
                 result = {"pending": True, "served_profiles": runner.served_profile_names()}
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
-        def _live_status_handler():
+        def _live_status_handler(params=None):
             from gateway.control_socket import build_status_payload
             # This handler runs on the socket executor: read disk here, then
             # snapshot only loop-owned runtime counts on the gateway loop.
-            payload = build_status_payload()
+            payload = build_status_payload(params)
             async def _snapshot():
                 from gateway.run import _build_live_control_status
                 return _build_live_control_status(runner, payload)
             future = asyncio.run_coroutine_threadsafe(_snapshot(), _main_loop)
-            return future.result(timeout=5.0)
+            live = future.result(timeout=5.0)
+            if params and params.get("portal"):
+                # The live census can be newer than the last status file.
+                from gateway.status import derive_gateway_busy
+                live["gateway_busy"] = derive_gateway_busy(
+                    gateway_running=True, gateway_state=live.get("gateway_state"), active_agents=live["active_agents"],
+                )
+            return live
 
         _control_server = GatewayControlServer(
             verb_handlers={"status": _live_status_handler, "pause-for-update": _pause_for_update_handler,
@@ -541,14 +550,18 @@ async def _start_gateway_start_control_socket(runner):
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
+        _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
         # The Webapp's verbs answer from the socket's first moment ("starting" until the listener
         # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
         from gateway.webapp_listener import register_control_verbs
+        from gateway.drain_control import drain_control_handlers
         from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
+        home = get_hermes_home()
+        register_control_verbs(runner, home, server=_control_server)
+        _control_server.private_handlers.update(drain_control_handlers(home))
         if not await _control_server.start():
             _control_server = None
         else:

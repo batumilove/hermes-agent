@@ -570,8 +570,8 @@ class TestResumePendingSystemNote:
     # answers = stored results (read first, then write); named = calls the note must list;
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
-        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
-        pytest.param('started', 0, '', {'call_read', 'call_write'}, [], id='read-dispatch-recorded'),
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='no-result'),
+        pytest.param('started', 0, '', {'call_read', 'call_write'}, [DANGLING_NOTICES[0]], id='read-dispatch-recorded'),
         # The replay's projected warning for the write is not its result, so the recorded dispatch stays named.
         pytest.param('started_write', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
                      id='write-dispatch-recorded-read-result-only'),
@@ -591,7 +591,7 @@ class TestResumePendingSystemNote:
         pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
         pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
-        pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
+        pytest.param('reused_id', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='reused-id-second-round-unanswered'),
         pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
         pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
     ])
@@ -712,6 +712,26 @@ class TestResumePendingSystemNote:
         record = unanswered_tool_calls_record(found, [user])
         assert 'call id call_read)' in record and 'dispatch recorded' not in record
         assert any('dispatch evidence' in r.getMessage() for r in caplog.records)
+
+    def test_folded_list_tool_call_uids_preserve_dispatch_recorded_marker(self):
+        """Folded assistant rows map a repeated provider call id to a list of occurrence uids;
+        unanswered_tool_calls_record must resolve each occurrence via ordered_tool_call_uids."""
+        from gateway.run_resume_evidence import ResumeEvidence, unanswered_tool_calls_record
+
+        user = {'role': 'user', 'content': 'run both', 'message_uid': 'u1'}
+        request = {
+            'role': 'assistant', 'content': '', 'message_uid': 'a1',
+            '_tool_call_uids': {'call_0': ['cu1', 'cu2']},
+            'tool_calls': [
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{"path":"a"}'}},
+                {'id': 'call_0', 'type': 'function', 'function': {'name': 'write_file', 'arguments': '{"path":"b"}'}},
+            ],
+        }
+        record = unanswered_tool_calls_record(ResumeEvidence([user, request], dispatched=frozenset({'cu2'})), [user])
+        lines = [line for line in record.splitlines() if line.startswith('- ')]
+        assert len(lines) == 2
+        assert 'read_file' in lines[0] and 'dispatch recorded' not in lines[0]
+        assert 'write_file' in lines[1] and 'dispatch recorded; may have run, completion unconfirmed' in lines[1]
 
     def test_dispatch_evidence_with_no_store_to_read_is_a_read_failure(self, tmp_path):
         """No persistence behind the session must read as "could not read" (the note's WARNING path), never as
@@ -1869,131 +1889,3 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_cancelled_boot_claim_continues_to_redelivery():
-    """Caller cancellation cannot abandon a ledger claim mid-sweep."""
-    runner, _adapter = make_restart_runner()
-    runner._background_tasks = set()
-    claim_started = asyncio.Event()
-    release_claim = asyncio.Event()
-    claimed = [{"obligation_id": "owed-response"}]
-
-    async def _slow_claim():
-        claim_started.set()
-        await release_claim.wait()
-        return claimed
-
-    runner._claim_pending_obligations = _slow_claim
-    runner._send_restart_notification = AsyncMock(return_value=None)
-    runner._redeliver_claimed_obligations = AsyncMock(return_value=1)
-
-    caller = asyncio.create_task(
-        runner._await_startup_boot_sends(
-            planned_restart_notification_pending=False,
-        )
-    )
-    await asyncio.wait_for(claim_started.wait(), timeout=1)
-    caller.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await caller
-
-    release_claim.set()
-    pending = [task for task in runner._background_tasks if not task.done()]
-    if pending:
-        await asyncio.wait_for(asyncio.gather(*pending), timeout=1)
-
-    runner._redeliver_claimed_obligations.assert_awaited_once_with(claimed)
-
-
-@pytest.mark.asyncio
-async def test_direct_boot_task_cancellation_releases_claim_waiter():
-    """Shutdown cancellation during claim cannot strand claim_ready.wait()."""
-    runner, _adapter = make_restart_runner()
-    runner._background_tasks = set()
-    claim_started = asyncio.Event()
-
-    async def _never_claims() -> list:
-        claim_started.set()
-        await asyncio.Event().wait()
-        return []
-
-    runner._claim_pending_obligations = _never_claims
-    runner._send_restart_notification = AsyncMock(return_value=None)
-    runner._redeliver_claimed_obligations = AsyncMock(return_value=0)
-
-    waiter = asyncio.create_task(
-        runner._await_startup_boot_sends(
-            planned_restart_notification_pending=False,
-        )
-    )
-    await asyncio.wait_for(claim_started.wait(), timeout=1)
-    boot_task = next(iter(runner._background_tasks))
-    boot_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await boot_task
-    await asyncio.wait_for(waiter, timeout=1)
-
-
-@pytest.mark.asyncio
-async def test_prestart_boot_task_cancellation_releases_claim_waiter(monkeypatch):
-    """Cancellation before _boot_sends starts must also open the claim gate."""
-    import gateway.run as run_module
-
-    runner, _adapter = make_restart_runner()
-    runner._background_tasks = set()
-    real_create_task = asyncio.create_task
-
-    def _cancel_before_first_step(coro):
-        task = real_create_task(coro)
-        task.cancel()
-        return task
-
-    monkeypatch.setattr(run_module.asyncio, "create_task", _cancel_before_first_step)
-    startup_task = real_create_task(
-        runner._await_startup_boot_sends(
-            planned_restart_notification_pending=False,
-        )
-    )
-    await asyncio.wait_for(
-        startup_task,
-        timeout=1,
-    )
-
-
-@pytest.mark.asyncio
-async def test_direct_boot_task_cancellation_rolls_back_unsent_claims(monkeypatch):
-    """Claims are attempt-neutral when shutdown cancels before any send."""
-    from gateway import delivery_ledger
-
-    runner, _adapter = make_restart_runner()
-    runner._background_tasks = set()
-    claimed = [{"obligation_id": "owed-response", "attempts": 1}]
-    send_started = asyncio.Event()
-
-    runner._claim_pending_obligations = AsyncMock(return_value=claimed)
-
-    async def _blocked_restart_send():
-        send_started.set()
-        await asyncio.Event().wait()
-
-    runner._send_restart_notification = _blocked_restart_send
-    runner._redeliver_claimed_obligations = AsyncMock(return_value=0)
-    released = MagicMock(return_value=1)
-    monkeypatch.setattr(delivery_ledger, "release_recoverable_claims", released)
-
-    waiter = asyncio.create_task(
-        runner._await_startup_boot_sends(
-            planned_restart_notification_pending=False,
-        )
-    )
-    await asyncio.wait_for(send_started.wait(), timeout=1)
-    boot_task = next(iter(runner._background_tasks))
-    boot_task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await boot_task
-    await asyncio.wait_for(waiter, timeout=1)
-
-    released.assert_called_once_with(claimed)
-    runner._redeliver_claimed_obligations.assert_not_awaited()

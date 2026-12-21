@@ -258,3 +258,62 @@ def test_external_reads_do_not_arm(name):
             assert not turn.eligible
     finally:
         current.reset(token)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["uninterrupted", "stop", "hold_error", "wait_error", "cancel"])
+async def test_stop_survives_queue_hold_failure_and_owner_loss(seeded, monkeypatch, action):
+    """A rejected hold cannot turn an accepted Stop into an unattended retry."""
+    import asyncio
+    from gateway import session_managed_worker
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_contract import SessionActor, SessionRef
+
+    monkeypatch.setenv("HERMES_UNATTENDED_RESUME", "1")
+    _, store, row = seeded(claimed_with_follower)
+    epoch, generation = row["owner_epoch"], row["generation"]
+    store.checkpoints.model_wait(epoch=epoch, **key(row), waiting=True)
+    authority = SessionAuthority(
+        SimpleNamespace(_draining=False), profile_id="owned",
+        instance_id="owner", epoch=epoch, persistence=store,
+    )
+    authority.sessions[SESSION] = LiveSession(None, "route")
+    authority.claims[SESSION] = (row["admission_id"], generation)
+    authority.executing[SESSION] = generation
+    actor = SessionActor("human", "owned", frozenset({"session:control"}), "cli")
+    ref = SessionRef("owned", SESSION)
+    events = []
+    agent = SimpleNamespace(hard_interrupt=lambda: events.append("stop"))
+    authority.adopted[SESSION] = (generation, agent)
+
+    def arm_hold():
+        events.append("hold")
+        if action == "hold_error":
+            raise RuntimeError("hold_error")
+
+    async def wait_for_hold(*_):
+        events.append("wait")
+        if action == "wait_error":
+            raise RuntimeError("wait_error")
+        if action == "cancel":
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(session_managed_worker, "wait_for_hold_stop", wait_for_hold)
+    if action != "uninterrupted":
+        stop = authority.interrupt(actor, ref, generation, on_stopped=arm_hold)
+        if action == "stop":
+            await stop
+        elif action == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await stop
+        else:
+            with pytest.raises(RuntimeError, match=action):
+                await stop
+        assert events == (["stop", "hold"] if action == "hold_error" else ["stop", "hold", "wait"])
+
+    successor = store.runtime.begin_epoch(instance_id="successor")
+    store.admissions.recover(epoch=successor)
+    resume_waiting_turns(store, successor)
+    head, follower = store.admissions.list(session_id=SESSION)
+    assert head.admission_id == row["admission_id"] and follower.status == "queued"
+    assert head.status == ("queued" if action == "uninterrupted" else "unknown")

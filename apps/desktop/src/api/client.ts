@@ -1373,14 +1373,15 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
   return { ...request, passive: true }
 }
 
-function callApiCoalesced<T>(request: HermesApiRequest, fresh = false): Promise<T> {
+// File-save validation bypasses pending reads. A post-write refresh replaces the read later callers join.
+function callApiCoalesced<T>(request: HermesApiRequest, mode: 'bypass' | 'join' | 'replace' = 'join'): Promise<T> {
   const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
   // A transfer poll must not share an unpinned request for the same mutable connection ID.
   if (
-    fresh ||
+    mode === 'bypass' ||
     method !== 'GET' ||
     resolved.body !== undefined ||
     resolved.upload !== undefined ||
@@ -1397,7 +1398,7 @@ function callApiCoalesced<T>(request: HermesApiRequest, fresh = false): Promise<
   }
 
   const key = `${resolved.connectionId ?? ''}\0${resolved.profile ?? ''}\0${resolved.passive ? '1' : '0'}\0${resolved.priority ?? ''}\0${resolved.path}`
-  const existing = inFlight.get(key)
+  const existing = mode === 'replace' ? undefined : inFlight.get(key)
 
   if (existing) {
     return existing as Promise<T>
@@ -1486,7 +1487,13 @@ export function ambientOwnerConnectionId(): string | undefined {
  *  underneath it. (It used to omit the key for 'local', which made the pin
  *  unable to beat the ambient tag; helpers then had to bypass this wrapper.) */
 export function hermesApi<T>(request: HermesApiRequest, options?: { fresh?: boolean }): Promise<T> {
-  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, options?.fresh)
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, options?.fresh ? 'bypass' : 'join')
+}
+
+/** `hermesApi` for a read that must reflect a mutation just made: never joins a GET already in
+ *  flight (it may predate the write), while later identical GETs join this one. */
+export function hermesApiFresh<T>(request: HermesApiRequest): Promise<T> {
+  return callApiCoalesced<T>({ ...connectionScoped(), ...request }, 'replace')
 }
 
 // ── Capability scope: (connection, profile) routing for the Capabilities
