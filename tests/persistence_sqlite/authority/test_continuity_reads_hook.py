@@ -21,7 +21,7 @@ def executor(monkeypatch):
     calls = []
     monkeypatch.setattr("agent.continuity_reads.read_returned",
                         lambda agent, name, args, result, now=None: calls.append((name, result)))
-    monkeypatch.setattr("agent.tool_executor._append_pre_call_guardrail_warning", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
+    monkeypatch.setattr("agent.tool_executor.append_toolguard_guidance", lambda *a, **k: (_ for _ in ()).throw(_Stop()))
     agent = SimpleNamespace(verbose_logging=False, _append_guardrail_observation=lambda *a, **k: a[2],
                             _record_file_mutation_result=lambda *a, **k: None, _touch_activity=lambda *a: None, _current_tool=None)
     return agent, calls

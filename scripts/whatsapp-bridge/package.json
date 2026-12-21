@@ -15,12 +15,7 @@
     "qrcode-terminal": "^0.12.0"
   },
   "overrides": {
-    "qs": "6.16.2",
     "protobufjs": "^7.5.5",
-    "body-parser": "1.20.9",
-    "music-metadata": "11.16.1",
-    "semver": "7.8.6",
-    "sharp": "0.35.5",
-    "ws": "8.23.0"
+    "body-parser": "1.20.9"
   }
 }

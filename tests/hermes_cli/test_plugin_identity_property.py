@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import random
 import stat
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -175,11 +176,15 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(
     import hermes_constants
     import hermes_yaml as yaml
     from hermes_cli import plugins as plugins_mod
-    from hermes_cli import plugins_discovery
+    from hermes_cli import plugins_discovery, plugins_manifest
     from hermes_cli.left_core_migration import LEFT_CORE
     from hermes_cli.plugin_catalog import entry_from_mapping
     from hermes_cli.plugin_identity import one_bundled_walk
 
+    # CLI discovery rereads the same bundled versions in every home. Cache only the
+    # parse by full text so every scan still sees changes to the installed trees.
+    parse_version = lru_cache(maxsize=256)(plugins_manifest.declared_version)
+    monkeypatch.setattr(plugins_manifest, "declared_version", parse_version)
     bundled_root = plugins_mod.get_bundled_plugins_dir()
     real_scan = plugins_discovery.scan_directory
 

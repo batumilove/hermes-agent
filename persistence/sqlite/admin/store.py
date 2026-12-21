@@ -6,9 +6,10 @@ from __future__ import annotations
 from ._backup import BackupAdmin
 from ._doctor import DoctorAdmin
 from ._maintenance import MaintenanceAdmin
+from ._operator import OperatorAdmin
 
 __all__ = ["SQLiteStoreAdmin"]
 
 
-class SQLiteStoreAdmin(DoctorAdmin, MaintenanceAdmin, BackupAdmin):
+class SQLiteStoreAdmin(DoctorAdmin, MaintenanceAdmin, BackupAdmin, OperatorAdmin):
     """Every ``StoreAdmin`` operation on the one file the handle was opened for."""

@@ -770,7 +770,7 @@ async def _pre_response_inactive_route_case() -> dict[str, Any]:
     payload = b"incomplete pre-response bytes" * 24
     assert len(payload) > 0
     peer_fin_sent = asyncio.Event()
-    client_eof = asyncio.Event()
+    client_closed = asyncio.Event()
     writers: set[asyncio.StreamWriter] = set()
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -781,12 +781,17 @@ async def _pre_response_inactive_route_case() -> dict[str, Any]:
             writer.write_eof()
             await writer.drain()
             peer_fin_sent.set()
-            if not await reader.read(1):
-                client_eof.set()
+            # A peer closing with unread data can send RST instead of FIN on Linux.
+            try:
+                if await reader.read(1):
+                    return
+            except ConnectionResetError:
+                pass
+            client_closed.set()
         finally:
             writers.discard(writer)
             writer.close()
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(ConnectionResetError):
                 await writer.wait_closed()
 
     server = await asyncio.start_server(handle, "127.0.0.1", 0)
@@ -824,7 +829,7 @@ async def _pre_response_inactive_route_case() -> dict[str, Any]:
         read_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await read_task
-        await asyncio.sleep(0)
+        await asyncio.wait_for(client_closed.wait(), timeout=2.0)
         after_cancel = _owned_connections_to_port(port)
 
         opened = [m for m in capture.messages if "event=socket-opened" in m]
@@ -846,13 +851,13 @@ async def _pre_response_inactive_route_case() -> dict[str, Any]:
                 and len(opened) == 1
                 and len(closed) == 1
                 and not response_events
-                and client_eof.is_set()
+                and client_closed.is_set()
             ),
             "before_cancel": before_cancel,
             "after_cancel": after_cancel,
             "retained_inodes": sorted(retained_inodes),
             "peer_fin_sent": peer_fin_sent.is_set(),
-            "client_eof": client_eof.is_set(),
+            "client_closed": client_closed.is_set(),
             "socket_events": capture.messages,
         }
     finally:
@@ -869,7 +874,7 @@ async def _pre_response_inactive_route_case() -> dict[str, Any]:
         for writer in tuple(writers):
             writer.close()
         for writer in tuple(writers):
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(ConnectionResetError):
                 await writer.wait_closed()
     return result
 

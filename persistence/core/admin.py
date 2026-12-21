@@ -1,6 +1,6 @@
 """The physical admin capability: file-level operations outside the contracts.
 
-The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
+The assembly opens a handle with ``open_store_admin(target, *, read_only=True)`` (a profile's store or one database file) or ``open_profile_repair(scope, *, read_only)`` (crossed-profile repair on one profile's store); each handle acts on the one profile or file it was opened for. A backend without the capability answers either door with :class:`AdminUnsupported`, and ``PersistenceCapabilities.physical_admin`` says in advance which answer a backend gives: callers branch on the flag or on the result, never on a backend's name. Path-targeted operations (``verify_file``, ``recover_transcripts``, ``has_runtime_ledger_rows``, ``has_runtime_ledger_table``, ``schema_version_of``, ``table_names_of``) address a file with no live store behind it. Returns are plain dicts and tuples; errors are the typed family (``CorruptStoreError``, ``StoreReplaced``, ``StoreContention``, ``DeclarativeDrift``, ``SessionLedgered``).
 """
 
 from __future__ import annotations
@@ -10,8 +10,21 @@ from pathlib import Path
 from typing import Any, Callable, ContextManager, Iterable, Literal, Mapping, Optional, Protocol, runtime_checkable
 
 __all__ = [
-    "BROWSE_RECONCILE_BUDGET_S", "BROWSE_RECONCILE_PURPOSE", "PHYSICAL_ADMIN", "WRITE_PROBE_SKIPPED", "AdminLockHandle", "AdminUnsupported", "HealthCheckUnavailable", "ProfileRepairAdmin", "RepairGuard",
-    "SessionRecoveryError", "SessionRecoverySafetyError", "SessionRecoverySourceError", "StoreAdmin",
+    "BROWSE_RECONCILE_BUDGET_S",
+    "BROWSE_RECONCILE_PURPOSE",
+    "PHYSICAL_ADMIN",
+    "WRITE_PROBE_SKIPPED",
+    "AdminLockHandle",
+    "AdminUnsupported",
+    "DeliveryRecovery",
+    "HealthCheckUnavailable",
+    "ProfileRepairAdmin",
+    "ReadOnlyQuery",
+    "RepairGuard",
+    "SessionRecoveryError",
+    "SessionRecoverySafetyError",
+    "SessionRecoverySourceError",
+    "StoreAdmin",
 ]
 
 # The capability both admin doors answer for.
@@ -63,9 +76,45 @@ class RepairGuard(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ReadOnlyQuery:
+    """One bounded result from the operator's native query command."""
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Any, ...], ...]
+    truncated: bool
+    version: str
+
+
+class DeliveryRecovery(Protocol):
+    """An operator decision and its receipt share one snapshot, reserved for writing before any CAS."""
+
+    def snapshot(self, obligation_id: str) -> tuple[dict, list[dict]]: ...
+    def requests(self, obligation_id: str) -> list[dict]: ...
+    def pending_requests(self, after: str) -> list[dict]: ...
+    def request(self, request_id: str) -> dict | None: ...
+    def record_request(self, request_id: str, obligation_id: str, fingerprint: str, operator: str,
+                       now: float, owner: tuple[int | None, int | None]) -> None: ...
+    def review(self, request_id: str, fingerprint: str, owner: tuple[int, int], now: float) -> bool: ...
+    def active_owners(self, obligation_id: str) -> list[tuple[int, int]]: ...
+    def execution(self, request_id: str) -> dict | None: ...
+    def reserve(self, obligation_id: str, owner: tuple[int, int], now: float) -> None: ...
+    def record_execution(self, request_id: str, obligation_id: str, fingerprint: str,
+                         owner: tuple[int, int], now: float) -> None: ...
+    def finish(self, request_id: str, now: float, *, obligation_id: str | None = None, delivered: bool = False) -> None: ...
+
+
 @runtime_checkable
 class StoreAdmin(Protocol):
     """Physical operations on one store file."""
+
+    def query_read_only(self, sql: str, *, max_rows: int) -> ReadOnlyQuery:
+        """One statement on a separate read-only connection. Never attach another database."""
+        ...
+
+    def delivery_recovery(self) -> ContextManager[DeliveryRecovery]:
+        """Inspect an existing receipt, or transact on its retry ledger on a writable handle."""
+        ...
 
     def stats(self) -> dict[str, Any]:
         """Row counts and file facts of the store."""
@@ -222,6 +271,16 @@ class StoreAdmin(Protocol):
     @staticmethod
     def has_runtime_ledger_table(path: Path) -> bool:
         """Whether the file at ``path`` holds the runtime admission ledger table, rows or not, read on a read-only connection that never modifies the file; read errors raise the typed store errors (``CorruptStoreError`` for a file that is not a database)."""
+        ...
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The schema version recorded in the file at ``path``, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; None when the file records no version or a value that is not an integer. A missing, locked or unreadable file, or one without the version table, raises the typed store errors."""
+        ...
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The names of the tables the file at ``path`` holds, read on a read-only connection that waits at most ``timeout_s`` seconds for a lock; a missing, locked or unreadable file raises the typed store errors."""
         ...
 
     def change_stamp(self) -> Optional[int]:

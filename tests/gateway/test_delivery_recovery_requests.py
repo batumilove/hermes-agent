@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from persistence import PermanentStoreError
+
 
 class RecoveryRequestsTest(unittest.TestCase):
     def setUp(self):
@@ -139,7 +141,7 @@ class RecoveryRequestsTest(unittest.TestCase):
         def submit(_):
             try:
                 return self.request(s)['status']
-            except (ValueError, sqlite3.IntegrityError):
+            except (ValueError, PermanentStoreError):
                 return 'conflict'
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(submit, range(2)))
@@ -200,8 +202,9 @@ class RecoveryRequestsTest(unittest.TestCase):
             c.execute('''CREATE TRIGGER refuse_request BEFORE INSERT ON delivery_recovery_requests
                          BEGIN SELECT RAISE(ABORT, 'injected'); END''')
         before = self.rows()
-        with self.assertRaises(sqlite3.IntegrityError):
+        with self.assertRaises(PermanentStoreError) as caught:
             self.request()
+        self.assertIsInstance(caught.exception.__cause__, sqlite3.IntegrityError)
         self.assertEqual(self.rows(), before)
 
 

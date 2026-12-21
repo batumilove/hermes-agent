@@ -68,8 +68,13 @@ def dispatch(store, delegation_id: str, *, state: Optional[str] = None, result: 
         delegation_id=delegation_id, origin_session=key, origin_ui_session_id="", parent_session_id=parent,
         dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=1), task={"goal": "g"}, origin_session_id=session)
     if state is not None:
-        store.coordination.record_delegation_completion(
-            delegation_id=delegation_id, state=state, completed_at=NOW, event={}, result=result or {})
+        complete_child(store, delegation_id, result=result, state=state)
+
+
+def complete_child(store, delegation_id: str, *, result: Optional[dict], state: str = "completed") -> None:
+    """Finish the original dispatch. A second dispatch under its id is an admission conflict."""
+    assert store.coordination.record_delegation_completion(
+        delegation_id=delegation_id, state=state, completed_at=NOW, event={}, result=result or {}) is not None
 
 
 def register_plan(db, claimed: dict[str, Any], steps, *, epoch: int = EPOCH, expires: float = EXPIRES, now: float = NOW,

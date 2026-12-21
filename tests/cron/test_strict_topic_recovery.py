@@ -32,7 +32,8 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     rows = (ledger.sweep_recoverable() if startup
             else ledger.sweep_failed_for_runtime('telegram'))
     assert len(rows) == 1
-    assert rows[0].get('routing_metadata') == metadata
+    expected_route = {**metadata, 'profile': 'default'}
+    assert rows[0].get('routing_metadata') == expected_route
     from gateway.run import GatewayRunner
     from gateway.platforms.base import SendResult
     from unittest.mock import AsyncMock
@@ -40,7 +41,7 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     calls = []
     async def reject(**kwargs):
         calls.append(kwargs)
-        assert kwargs['metadata'] == metadata
+        assert kwargs['metadata'] == expected_route
         return SendResult(success=False, error='Message thread not found')
     adapter = NS(send=reject)
     runner.adapters = {Platform.TELEGRAM: adapter}

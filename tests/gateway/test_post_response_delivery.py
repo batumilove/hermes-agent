@@ -1206,7 +1206,10 @@ async def test_text_success_does_not_settle_image_failure_as_delivered(phase2_en
 
         runner._settle_final_response_handoff = capture_settlement
         await _deliver(adapter, source)
-        assert adapter.outputs == ["text", "image"]
+        assert adapter.outputs == ["text", "image", "text"]
+        # The final text warns about the failed image. It must never replay the caption.
+        assert "caption" in adapter.sent[0][1] and "caption" not in adapter.sent[1][1]
+        assert "image" in adapter.sent[1][1].lower()
         assert len(settlements) == 1
         assert _only_obligation_row(_receipt_holder(runner.session_store))[2] == "failed"
     finally:
@@ -1231,7 +1234,10 @@ async def test_partial_signal_media_batch_retains_failed_handoff_barrier(phase2_
         await _deliver(adapter, source)
         entry = _entry(runner, source)
         obligation_id = _only_obligation_row(_receipt_holder(runner.session_store))[0]
-        assert adapter.outputs == ["text", "image"]
+        assert adapter.outputs == ["text", "image", "text"]
+        # The final text warns about the failed image. It must never replay the caption.
+        assert "caption" in adapter.sent[0][1] and "caption" not in adapter.sent[1][1]
+        assert "image" in adapter.sent[1][1].lower()
         assert _wait_until(
             lambda: (
                 _obligation_state(_receipt_holder(runner.session_store), obligation_id) == "failed"

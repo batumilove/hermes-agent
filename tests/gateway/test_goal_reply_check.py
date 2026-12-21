@@ -99,9 +99,11 @@ async def test_a_reply_that_clears_the_blocker_runs_one_check_and_resumes_with_t
         patch("gateway.run_goal_continuation.dispatch_goal_continuation", new_callable=AsyncMock) as dispatch,
     ):
         await runner._post_turn_goal_continuation(session_entry=entry, source=src,
-                                                  final_response="Approved — deploying now.")
+                                                  final_response="Approved — deploying now.",
+                                                  user_message=((1, "I approve the deploy."),))
     assert judge.call_count == 1  # one reply, one check: the goal text is the blocker question
     assert "approve production deploy" in judge.call_args.args[0]
+    assert judge.call_args.args[1] == "User's reply:\nI approve the deploy."
     state = GoalManager(sid).state
     assert state.status == "active" and state.paused_reason is None
     assert state.turns_used == 1  # /goal resume's reset did not happen: the budget stays where it was
@@ -126,7 +128,8 @@ async def test_a_reply_that_does_not_clear_the_blocker_is_one_silent_counted_mis
         patch("gateway.run_goal_continuation.dispatch_goal_continuation", new_callable=AsyncMock) as dispatch,
     ):
         await runner._post_turn_goal_continuation(session_entry=entry, source=src,
-                                                  final_response="Still waiting for your approval.")
+                                                  final_response="Still waiting for your approval.",
+                                                  user_message=((1, "Wait."),))
     assert judge.call_count == 1
     dispatch.assert_not_awaited()
     runner._defer_goal_status_notice_after_delivery.assert_not_awaited()  # a miss is silent
@@ -149,7 +152,8 @@ async def test_a_reply_check_whose_judge_did_not_answer_spends_no_check_and_says
     ):
         for _ in range(3):  # three broken judge calls never add up to the hold
             await runner._post_turn_goal_continuation(session_entry=entry, source=src,
-                                                      final_response="Approved, continuing.")
+                                                      final_response="Approved, continuing.",
+                                                      user_message=((1, "I approve."),))
     dispatch.assert_not_awaited()
     state = GoalManager(sid).state
     assert state.status == "paused" and state.blocker_checks == 0
