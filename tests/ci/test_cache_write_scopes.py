@@ -95,6 +95,27 @@ def test_node_modules_tree_is_saved_outside_prs_from_the_install_not_the_checks(
             assert gha.condition(save["if"], ctx) is (event != "pull_request" and miss), (event, outputs)
 
 
+def test_only_the_typechecking_lane_uses_build_info_and_prs_cannot_save_it():
+    job = load(".github/workflows/js-tests.yml")["jobs"]["check"]
+    steps = job["steps"]
+    restore = step(steps, "Restore TypeScript build info")
+    save = step(steps, "Save TypeScript build info")
+    assert steps.index(restore) < steps.index(step(steps, "Run discovered lane")) < steps.index(save)
+    assert restore["with"]["path"] == save["with"]["path"]
+    for event in EVENTS:
+        for lane in job["strategy"]["matrix"]["lane"]:
+            outputs = {"cache-primary-key": "new-build-info"}
+            ctx = {"github": {"event_name": event}, "matrix": {"lane": lane},
+                   "steps": {restore["id"]: {"outputs": outputs}}}
+            assert gha.condition(restore["if"], ctx) is (lane == "other")
+            assert gha.condition(save["if"], ctx) is (lane == "other" and event != "pull_request")
+            assert gha.render(save["with"]["key"], ctx) == "new-build-info"
+            outputs["cache-hit"] = "true"
+            assert not gha.condition(save["if"], ctx)
+            outputs.clear()
+            assert not gha.condition(save["if"], ctx)
+
+
 # --- setup-windows-build-deps: follows setup-pm's save-python-cache ---
 
 def _windows_save_runs(event: str, outputs: dict, save_python: str | None = None) -> bool:

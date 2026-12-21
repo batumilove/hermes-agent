@@ -261,7 +261,7 @@ of every suite that reads it.
 | ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |
 | ↳ code health ratchet (step) | | PR (Python and TS) | push / dispatch / release |
 | ↳ ruff + ty diff gate (blocking on new production `ty` errors) | | PR and `python` | push, or frontend-only |
-| JS & TS checks | `js-tests.yml` | `frontend`: four isolated Desktop UI lanes, one non-UI lane, exact-once coverage aggregate | no frontend change |
+| JS & TS checks | `js-tests.yml` | `frontend` runs four isolated Desktop UI lanes, one non-UI lane and the exact-once coverage aggregate. Only the non-UI lane uses incremental TypeScript build info. Pull requests can restore it but cannot save it. | no frontend change |
 | Rust tests | `rust-tests.yml` | `rust` | no Rust change |
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |

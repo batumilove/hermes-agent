@@ -167,6 +167,21 @@ jobs:
             echo "base=" >> "$GITHUB_OUTPUT"
           fi
 
+      # Only the non-UI lane typechecks workspaces. UI partitions run Vitest.
+      - name: Restore TypeScript build info
+        id: tsbuildinfo-cache
+        if: matrix.lane == 'other'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &tsbuildinfo |
+            node_modules/.cache/hermes-tsbuildinfo
+            web/node_modules/.tmp
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
       # Discover from pnpm's current workspace graph. New check:* scripts run
       # automatically; exact-once receipts reject missing or overlapping UI files.
       - name: Protected sharding contracts
@@ -182,6 +197,19 @@ jobs:
           name: js-lane-${{ matrix.lane }}
           path: /var/tmp/hermes-ui-receipts/${{ matrix.lane }}.json
           if-no-files-found: error
+
+      - name: Save TypeScript build info
+        if: >-
+          matrix.lane == 'other' && github.event_name != 'pull_request' &&
+          steps.tsbuildinfo-cache.outputs.cache-hit != 'true' &&
+          steps.tsbuildinfo-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *tsbuildinfo
+          key: ${{ steps.tsbuildinfo-cache.outputs.cache-primary-key }}
+
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when
