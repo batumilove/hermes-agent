@@ -372,9 +372,15 @@ async def execute(authority, ref, row, policy):
         # run_job stamps run-side verdicts on ITS job copy (quota hold, unreachable model); the
         # firing scheduler's bookkeeping reads them off its own dict, so they ride the result.
         flags = {key: job[key] for key in RUN_JOB_FLAGS if key in job}
+        # run_job also stamps the completion verdict on its job copy: the admission's message.complete
+        # names an unverified fire (gateway/session_settlement_recovery.completion_payload).
+        verdict = job.get('_completion_verification')
         authority.pending_results[row['admission_id']] = {
             'result': {'final_response': result[2], 'cron_result': list(result), 'cron_job_flags': flags,
-                       'failed': not result[0], 'completed': result[0]}, 'usage': {}}
+                       'failed': not result[0], 'completed': result[0],
+                       **({'completion_verification': dict(verdict), 'error': result[3]}
+                          if isinstance(verdict, dict) and verdict.get('status') == 'unverified' else {})},
+            'usage': {}}
         if not result[0]:
             raise RuntimeError(result[3] or 'cron execution failed')
         return result[2]
