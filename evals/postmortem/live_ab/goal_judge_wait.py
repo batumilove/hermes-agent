@@ -1,5 +1,7 @@
 """Live judge A/B on the run's real "waiting" response shape. Usage: python judge_ab.py <repo_root> [n]"""
-import os, sys
+import os
+import sys
+
 root = sys.argv[1]; n = int(sys.argv[2]) if len(sys.argv) > 2 else 3
 sys.path.insert(0, root)
 os.environ.setdefault("HERMES_HOME", os.path.expanduser("~/.hermes"))  # LIVE: real auxiliary judge calls (cents)

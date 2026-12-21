@@ -36,7 +36,11 @@ def test_messaging_then_authenticated_ws_reuses_live_agent(tmp_path):
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("resume,expected", [("off", 1), ("model", 3), ("read", 4), ("write", 1)])
+# off/write: checkpoint resumption does not take the lost turn back (resume gated off; a mutation
+# disqualifies it), so #164405's settlement owns it — the turn settles interrupted, never re-runs,
+# and the safe row plus the lost turn's follower reach the model. model/read: resumption requeues
+# the turn and the fixture replays it from its verified evidence (read adds one tool call).
+@pytest.mark.parametrize("resume,expected", [("off", 2), ("model", 3), ("read", 4), ("write", 2)])
 def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path, resume, expected):
     repo = Path(__file__).resolve().parents[2]
     home, state = tmp_path / 'home', tmp_path / 'state'

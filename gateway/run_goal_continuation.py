@@ -1,10 +1,11 @@
 """Durable goal continuation dispatch and restart/crash recovery.
 
 Routes goal continuations through the authoritative admission FIFO (``admit_route_wake``)
-with a deterministic ``request_id`` derived from ``(session_id, created_at, turns_used, round)``,
-falling back to the adapter FIFO when no authority or committed route envelope exists.
-Transient failures back off with bounded retries; permanent or exhausted failures pause
-the goal with an actionable status notice.
+with a deterministic identity derived from ``(session_id, created_at, turns_used, round)``,
+embedded under upstream's goal-round tag so a round coalesces at admission and a stale one
+is dropped at execution, falling back to the adapter FIFO when no authority or committed
+route envelope exists. Transient failures back off with bounded retries; permanent or
+exhausted failures pause the goal with an actionable status notice.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Any, Optional
 
 from gateway.config import Platform
 from gateway.run_watchers_idle import has_buffered_input
+from session_rules.automation import goal_round_key
 from hermes_cli.goals.continuation import (
     PendingGoalContinuation,
     clear_pending_continuation,
@@ -73,6 +75,7 @@ async def dispatch_goal_continuation(
     mgr: GoalManager,
     pending: PendingGoalContinuation,
     now: Optional[float] = None,
+    stop_epoch: Optional[int] = None,
     from_watcher: bool = False,
 ) -> str:
     """Dispatch one durable goal continuation via authority admission or adapter FIFO."""
@@ -82,6 +85,9 @@ async def dispatch_goal_continuation(
     expected_id = goal_continuation_identity(session_entry.session_id, state.created_at, state.turns_used, state.round)
     if pending.identity != expected_id:
         return "stale"
+    # The goal round this continuation serves: upstream admission identities are round-tagged, so a
+    # wake queued for a replaced goal or a new round is coalesced at admission and dropped at execution.
+    round_key = goal_round_key(state)
 
     from agent.estop import check_paused
 
@@ -127,10 +133,15 @@ async def dispatch_goal_continuation(
             )
 
     from gateway.session_authorities import active_authority
-    from gateway.session_automation import AdmissionReplay, admit_route_wake
+    from gateway.session_automation import AdmissionReplay, admit_route_wake, goal_wake_round
 
     authority = active_authority(runner)
     if authority is not None and (adapter is not None or getattr(source, "platform", None) == Platform.LOCAL):
+        def waiting(row):  # runs inside the ordered admission write
+            is_goal, row_round = goal_wake_round(row.request_id)
+            # A pre-round (legacy) wake stands for any round: it is the one waiting.
+            return (is_goal and session_key and row.principal_id == "automation:" + session_key
+                    and (row_round == round_key or (row_round is None and row.payload.get("text") == pending.prompt)))
         replay = AdmissionReplay()
         try:
             admitted = await admit_route_wake(
@@ -139,7 +150,11 @@ async def dispatch_goal_continuation(
                 source,
                 pending.prompt,
                 "goal-continuation",
-                request_id=pending.identity,
+                # The durable identity under upstream's round tag: ``goal_wake_round`` reads the round
+                # back, and ``_request_id_matches_identity`` still recovers the identity from the tail.
+                request_id=f"{round_key}:{pending.identity}",
+                coalesce=waiting,
+                stop_epoch=stop_epoch,
                 replay=replay,
             )
         except Exception as exc:  # health: allow BLE001 -- transient/permanent admission errors must back off or pause cleanly
@@ -159,8 +174,14 @@ async def dispatch_goal_continuation(
             return "admitted"
 
     if adapter is not None and session_key:
+        waiting_event = getattr(adapter, "_pending_messages", {}).get(session_key)
+        overflow = runner._overflow_queue(session_key) or ()
+        if any(runner._is_goal_continuation_event(e) and getattr(e, "_goal_round", None) in (None, round_key)
+               for e in (waiting_event, *overflow)):
+            return "coalesced"
         event = runner._synthetic_prompt_event(source, pending.prompt)
         event._goal_origin = (session_entry.session_id, state.created_at, state.turns_used, state.round)
+        event._goal_round = round_key
         runner._enqueue_fifo(session_key, event, adapter)
         return "enqueued_fifo"
 
@@ -182,7 +203,11 @@ def _request_id_matches_identity(request_id: str, identity: str) -> bool:
         parsed = json.loads(request_id)
     except (ValueError, TypeError):
         return False
-    return isinstance(parsed, list) and bool(parsed) and parsed[-1] == identity
+    if not (isinstance(parsed, list) and len(parsed) == 3 and isinstance(parsed[2], str)):
+        return False
+    tail = parsed[2]
+    # A round-tagged durable identity ("\<round\>:\<identity\>"), or a bare embedded identity.
+    return tail == identity or tail.partition(":")[2] == identity
 
 
 def _matching_admissions(runner: Any, session_id: str, identity: str) -> Optional[list[Any]]:

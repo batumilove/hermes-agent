@@ -1,8 +1,14 @@
 """Prompt templates for goal continuations."""
 
+_STEERING_PRIORITY = (
+    "If the user interrupts, address their message before doing more goal work. "
+    "Answer questions first; never infer permission to resume from a notification."
+)
+
 CONTINUATION_PROMPT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "Continue working toward this goal. Take the next concrete step. "
     "If you believe the goal is complete, restate the final deliverable itself (the text, file contents or "
     "command output that proves it, not just that it exists) and stop. "
@@ -14,6 +20,7 @@ CONTINUATION_PROMPT_TEMPLATE = (
 CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "Completion contract:\n"
     "{contract_block}\n\n"
     "Continue working toward the outcome above. Take the next concrete step. "
@@ -28,7 +35,8 @@ CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
 CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
-    "Additional criteria the user added mid-loop:\n"
+    + _STEERING_PRIORITY + "\n\n"
+    "Goal checklist (✓ previously reported, ○ outstanding; recheck if contradicted):\n"
     "{subgoals_block}\n\n"
     "Continue working toward the goal AND all additional criteria. Take "
     "the next concrete step. If you believe the goal and every "
@@ -57,9 +65,9 @@ CONTINUATION_PROMPT_JUDGE_FEEDBACK_TEMPLATE = (
 BLOCKER_VERIFY_PROMPT_TEMPLATE = (
     "[Checking the blocker on your paused goal]\n"
     "Goal: {goal}\n"
-    "The goal paused waiting on the user for: {blocker}\n\n"
-    "Check now whether that is done: test it directly with your tools (for example, confirm the "
-    "sign-in or the state the goal needed). Take no other action toward the goal. Reply with what "
+    "The goal paused waiting on this external condition: {blocker}\n\n"
+    "This automated check is not a user reply. Never infer approval. Use read-only tools to confirm the "
+    "sign-in or the state the goal needed. Take no other action toward the goal. Reply with what "
     "you found, and say plainly whether the blocker is cleared."
 )
 
@@ -67,6 +75,7 @@ BLOCKER_VERIFY_PROMPT_TEMPLATE = (
 CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
     "[Continuing toward your standing goal — a quality gate failed]\n"
     "Goal: {goal}\n\n"
+    + _STEERING_PRIORITY + "\n\n"
     "The quality gate command below must pass before this goal can be "
     "declared done, and it just failed (attempt {attempt}/{max_retries}):\n"
     "  $ {command}\n"

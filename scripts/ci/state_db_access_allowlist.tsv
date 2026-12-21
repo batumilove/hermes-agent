@@ -1,0 +1,7 @@
+# Files outside persistence/ allowed to keep raw state.db access: path<TAB>reason.
+# A new line needs a persistence-owner review (see Making storage changes in the session storage guide).
+hermes_cli/backup_sqlite.py	integrity check of the emergency snapshot copy; stdlib-only so Desktop runs it without app imports
+gateway/delivery_recovery.py	delivery_obligations retry reader: sqlite_safe_read ro/rw connection on the caller-passed path; no state DB creation or SessionDB startup is invoked
+gateway/delivery_recovery_consumer.py	reuses gateway.delivery_recovery._connection for the consumer poll; same audited ro/rw path, no state DB creation
+gateway/quarantine_inbox.py	owns a separate 0600 quarantine DB file (messages/meta tables, not state.db); the shared table name trips the rule
+hermes_cli/state_db_cmd.py	canonical read-only state.db inspection: ro URI, PRAGMA query_only, deny-attach authorizer

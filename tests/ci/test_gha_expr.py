@@ -93,8 +93,6 @@ def test_filter_on_a_non_collection_is_an_empty_list(labels):
 def test_format_refuses_a_brace_that_is_neither_escaped_nor_a_placeholder(template):
     with pytest.raises(gha.Unsupported):
         gha.evaluate(f"format('{template}', 'a')", {})
-
-
 def _cache_keys() -> list:
     steps = YAML(typ="base").load(DOCKER.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
     keys = [step["with"]["cache-to"] for step in steps if "cache-to" in step.get("with", {})]

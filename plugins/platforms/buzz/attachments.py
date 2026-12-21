@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Optional
 from urllib.parse import urlsplit
 
 from gateway.platforms.base import CachedMedia, cache_media_bytes_async
+from gateway.platforms.helpers import authorization_ready
 
 if TYPE_CHECKING:
     from plugins.platforms.buzz.adapter import BuzzAdapter
@@ -152,7 +153,7 @@ class BuzzAttachmentMixin:
     ) -> tuple[list[CachedMedia], int, bool]:
         """Use one metadata budget for current and authorized quoted attachments."""
         api = self._attachment_runtime
-        fetch_allowed = bool(attachment_metadata) and self._is_sender_authorized(author, chat_type, channel) is True
+        fetch_allowed = bool(attachment_metadata) and await authorization_ready(self) and self._is_sender_authorized(author, chat_type, channel) is True
         if fetch_allowed:
             self._remember_event(state, event, attachment_authorized=True)
         attachments = await self._cache_inbound_attachments(attachment_metadata) if fetch_allowed else []

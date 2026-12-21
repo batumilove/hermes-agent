@@ -1382,13 +1382,13 @@ patches:
   - apps/docs/content/en/reference/faq.md
   - apps/docs/content/en/user-guide/messaging/whatsapp.md
   - tests/hermes_cli/test_import_file_modes.py
-  - hermes_cli/backup_keep_host.py
-  - tests/hermes_cli/test_import_keep_host.py
+  - hermes_cli/backup_keep_host/**
+  - tests/hermes_cli/backup_keep_host/**
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_backup.py
   - scripts/run_tests.sh tests/hermes_cli/test_backup_restore_permissions.py
   - scripts/run_tests.sh tests/hermes_cli/test_import_file_modes.py
-  - scripts/run_tests.sh tests/hermes_cli/test_import_keep_host.py
+  - scripts/run_tests.sh tests/hermes_cli/backup_keep_host/test_routines.py
   retirement: Remove when upstream preserves safe archived modes and imports large members with bounded
     memory using equivalent regression coverage, and carries equivalent profile-owned WhatsApp recovery
     and backup credential-coverage guidance.

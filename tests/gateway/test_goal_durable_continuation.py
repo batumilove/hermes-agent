@@ -27,6 +27,7 @@ from hermes_cli.goals.manager import (
     list_pending_goal_continuations,
 )
 from persistence.core.errors import AuthorityRefusal
+from session_rules.automation import goal_round_key
 
 
 @pytest.fixture
@@ -141,13 +142,15 @@ async def test_dispatch_uses_authoritative_admission_with_stable_id_and_is_idemp
         mgr.evaluate_after_turn("step 1 complete")
     pending = GoalManager(entry.session_id).state.pending_continuation
     assert pending is not None
+    # The durable identity rides under upstream's goal-round tag: "<round>:<identity>".
+    expected_request_id = f"{goal_round_key(GoalManager(entry.session_id).state)}:{pending.identity}"
 
     adapter = SimpleNamespace(_pending_messages={}, _active_sessions={})
     admitted_ids: list[str] = []
 
     async def fake_admit(runner, adp, s, text, producer, metadata=None, *, request_id=None, replay=None, **_kw):
         assert producer == "goal-continuation"
-        assert request_id == pending.identity
+        assert request_id == expected_request_id
         admitted_ids.append(request_id)
         if replay is not None:
             replay.created = len(admitted_ids) == 1
@@ -185,7 +188,7 @@ async def test_dispatch_uses_authoritative_admission_with_stable_id_and_is_idemp
             runner, session_entry=entry, source=src, mgr=GoalManager(entry.session_id), pending=pending
         )
         assert outcome2 == "admitted"
-        assert admitted_ids == [pending.identity, pending.identity]
+        assert admitted_ids == [expected_request_id, expected_request_id]
 
 
 @pytest.mark.asyncio
