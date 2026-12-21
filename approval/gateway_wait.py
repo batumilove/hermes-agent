@@ -26,7 +26,7 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+                 "owner", "reason", "result", "settle", "text_deny_only")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -39,12 +39,12 @@ class _ApprovalEntry:
         # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
         # command (#62359), so no tap can approve an entry in the window before its card is drawn.
         self.card_deny_only = True
+        # A normal text prompt never lifts the card mark. Only an explicit Deny-only
+        # text prompt limits typed answers; host clients have their own full view.
+        self.text_deny_only = False
         # Who may answer (gateway.approval_actor): the turn's actor, approvers and admins. Kept off
         # ``data`` so the prompt and replay payloads sent to clients stay exactly what was raised.
-        self.authority = _ctx.prompt_authority()
-        # Pin the exec-specific policy with the request, not a later config reload.
-        if _ctx._get_approval_config().get("approvers_only") is True:
-            self.authority["approvers_only"] = True
+        self.authority = _ctx.exec_prompt_authority()
         # Surface hook run once when the wait ends by ANY path (answer, timeout, interrupt, /approve from
         # another client): the tui_gateway withdraws its open server→client request through it.
         self.settle = None

@@ -34,6 +34,29 @@ The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
 
+# Upstream reconciliation candidate, 2026-12-20
+
+This candidate combines fork `main` at `db4e965a1c77febdcdce65e530156753e3b3e44a` with
+official upstream `02b8f3353462c1c459ea987b9c665aba91518ca3`, advancing the recorded base
+from `0769d6c829d9d38e21cc2e1c7c16a8ee185181ec`. The immutable source records the official
+parent; the linear review import carries the same tree and a version-2 receipt in a separate
+commit. Keep the source ref reachable after the review lands.
+
+The fork's `main` delta since the previous base is reconciled with the upstream changes,
+including the controller's non-generated batch ownership check (#675), the contributor
+email map (#676), Telegram gateway test documentation (#677), and completion verification
+before a turn settles (#678). Retained fork contracts include the bounded off-loop startup
+resume (its async scheduler is now awaited by the authorization mixin and recovery tests),
+bounded ACP shutdown, never-inline delegation capacity refusal, and goal/blocker verification
+semantics. Upstream now pins `browser-harness==0.1.16` with compatible Pillow metadata, so
+the fork's vendored `0.1.13+hermes.1` wheel and `pm/vendor/` are retired. The pnpm
+dependency hash is refreshed for the upstream lockfile.
+
+Local validation covered the reconciliation suites, goal and delegation tests, gateway
+recovery and session authority tests, completion verifier tests, persistence holder and
+profile-state tests, `scripts/boundary_lint.py --check`, and
+`scripts/check_fork_delta.py --official-tip 02b8f3353462c1c459ea987b9c665aba91518ca3`.
+
 # Upstream reconciliation candidate, 2026-12-13
 
 This candidate combines fork `main` at `463bbd8f2156` (including #569) with

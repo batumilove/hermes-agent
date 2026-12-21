@@ -293,7 +293,9 @@ class SubagentLifecycleService:
         from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
         from tools.delegate_tool_lifecycle import _install_deferred_child_close_gate, _retire_child_without_owner
         # Routing precedence: request.provider > delegation config > parent.
-        routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
+        routing_cfg = {"provider": request.provider} if request.provider is not None else _load_config()
+        if request.model:
+            routing_cfg = {**routing_cfg, "model": request.model}
         try:
             creds = _resolve_delegation_credentials(routing_cfg, parent)
         except ValueError as exc:
@@ -301,7 +303,7 @@ class SubagentLifecycleService:
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
-            model=request.model or creds["model"], max_iterations=_get_max_iterations(),
+            model=creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
         )
         _install_deferred_child_close_gate(child)
