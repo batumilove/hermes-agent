@@ -6,7 +6,8 @@ for example right after the computer wakes behind a VPN."
 
 The classes are deliberately narrow:
 
-* model-unreachable: a gateway unavailable before submission or a transient network/DNS failure with zero completed API calls;
+* model-unreachable: a gateway unavailable before submission, a transient network/DNS failure, or a
+  provider rate limit answering the first call (HTTP 429), each with zero completed API calls;
 * session-storage-busy: the turn failed closed on a locked session store before any
   tool call or tool result in the current turn (#138160).
 
@@ -23,6 +24,7 @@ run that gets past the transient gate — success or not — resets the ladder. 
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -81,9 +83,32 @@ def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
         return False
     if _is_gateway_unavailable(exc):
         return True
+    if _is_provider_rate_limited(exc):
+        return True
     from cron.scheduler_preflight import _is_transient_provider_resolve_error
 
     return _is_transient_provider_resolve_error(exc)
+
+
+_HTTP_429_RE = re.compile(r"HTTP 429\b")
+
+
+def _is_provider_rate_limited(exc: BaseException) -> bool:
+    """True when a provider refused the call with HTTP 429: ``HTTP 429: ...`` from
+    ``agent.api_error_summary``, or an error carrying ``status_code`` 429. The Codex quota window
+    (an ``AuthError`` with its own retry-after) is left to ``cron/quota_hold.py``, which parks
+    the job past the window instead of re-running into it."""
+    from hermes_cli.auth import AuthError
+
+    seen: set[int] = set()
+    cur: Optional[BaseException] = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if not isinstance(cur, AuthError) and (
+                getattr(cur, "status_code", None) == 429 or _HTTP_429_RE.match(str(cur))):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
 
 
 def is_session_storage_busy_failure(result: Any) -> bool:
