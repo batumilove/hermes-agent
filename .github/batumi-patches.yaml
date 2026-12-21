@@ -407,6 +407,7 @@ patches:
 - id: desktop-ui-isolated-ci-shards
   kind: operations
   rationale: Partition dynamic UI coverage into four isolated lanes and fail closed on coverage gaps.
+    Keep the incremental TypeScript cache in the non-UI lane that runs typechecks.
   paths:
   - .github/scripts/run-workspace-checks.mjs
   - .github/scripts/ui-sharding.mjs
@@ -420,7 +421,7 @@ patches:
   tests:
   - node --test .github/scripts/ui-sharding.test.mjs .github/scripts/ui-discovery.test.mjs
   - scripts/run_tests.sh tests/ci/test_ui_required_results.py tests/ci/test_required_results.py
-  - scripts/run_tests.sh tests/ci/test_js_tests_vitest_history.py
+  - scripts/run_tests.sh tests/ci/test_js_tests_vitest_history.py tests/ci/test_cache_write_scopes.py
   retirement: Remove when upstream provides equivalent isolated sharding and fail-closed exact-once coverage.
 - id: local-npm-source-cache-identity
   kind: compatibility
