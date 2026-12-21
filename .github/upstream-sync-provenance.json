@@ -1,7 +1,0 @@
-{
-  "version": 2,
-  "upstream_base": "389370cbe1003618a6dbf48fff8bb5cc24d8e119",
-  "source_head": "e0b206e7c7be225aacfd55cf49205440c439d8a6",
-  "import_tree": "5522f4a8e02404b7a794423be02b3c491df30133",
-  "fetch_depth": 8
-}

@@ -156,7 +156,10 @@ test('strict Windows dir admission rejects unsigned receipts when signing is act
       assert.equal(runElectronBuilder(noDlibArgs, { spawn: refuseSpawn, envDir }), 0)
     })
     withSigningEnv({ WIN_CSC_LINK: '' }, () => {
-      assert.equal(runElectronBuilder(validateArgs, { spawn: refuseSpawn, envDir }), 0)
+      // The pinned builder expands the file's certificate over an empty environment value.
+      assert.throws(() => runElectronBuilder(validateArgs, { spawn: refuseSpawn, envDir }), /Missing Windows tool selection/)
+      assert.throws(() => runElectronBuilder(launchArgs, { spawn: refuseSpawn, envDir }), /Missing Windows tool selection/)
+      assert.equal(runElectronBuilder(noDlibArgs, { spawn: refuseSpawn, envDir }), 0)
     })
 
     fs.writeFileSync(envFile, 'AZURE_SIGN_ENDPOINT=https://test.invalid\nAZURE_CLIENT_ID=client\n')

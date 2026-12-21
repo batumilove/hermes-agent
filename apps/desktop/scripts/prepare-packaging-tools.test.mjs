@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { afterEach, test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 import {
   markIconsToolsetCommonJS,
   requiresWindowsSigningTools,
@@ -75,7 +75,7 @@ test('Windows signing tools are required only for packaged formats or explicit s
   assert.equal(requiresWindowsSigningTools(['dir'], 'win32', { WIN_CSC_LINK: '', CSC_LINK: 'cert.pfx' }), false)
 })
 
-test('resolveBuilderEnv loads electron-builder.env without mutating input env or overriding own keys', () => {
+test('resolveBuilderEnv preserves nonempty overrides and leaves the input environment unchanged', () => {
   const repo = path.resolve(import.meta.dirname, '../../..')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packager-env-'))
   roots.push(root)
@@ -88,7 +88,7 @@ test('resolveBuilderEnv loads electron-builder.env without mutating input env or
   fs.writeFileSync(envFile, 'BASE=cert\nWIN_CSC_LINK=${BASE}.pfx\nEMPTY_OVERRIDE=from-file\nCSC_LINK=from-file.pfx\n')
   const resolved = resolveBuilderEnv(repo, base, root)
   assert.equal(resolved.WIN_CSC_LINK, 'cert.pfx')
-  assert.equal(resolved.EMPTY_OVERRIDE, '')
+  assert.equal(resolved.EMPTY_OVERRIDE, 'from-file')
   assert.equal(resolved.CSC_LINK, 'from-env.pfx')
   assert.deepEqual(base, { EMPTY_OVERRIDE: '', CSC_LINK: 'from-env.pfx' })
 
@@ -100,6 +100,27 @@ test('resolveBuilderEnv loads electron-builder.env without mutating input env or
   fs.rmSync(envFile)
   fs.mkdirSync(envFile)
   assert.throws(() => resolveBuilderEnv(repo, base, root))
+})
+
+test('an empty signing override expands the file value exactly as the pinned builder does', async () => {
+  const { loadEnv } = await import('app-builder-lib/internal')
+  const repo = path.resolve(import.meta.dirname, '../../..')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packager-signing-env-'))
+  roots.push(root)
+  const file = path.join(root, 'electron-builder.env')
+  fs.writeFileSync(file, 'WIN_CSC_LINK=${CERT_NAME}.pfx\n')
+  const base = { CERT_NAME: 'fixture', WIN_CSC_LINK: '' }
+  const resolved = resolveBuilderEnv(repo, base, root)
+  try {
+    vi.stubEnv('CERT_NAME', base.CERT_NAME)
+    vi.stubEnv('WIN_CSC_LINK', base.WIN_CSC_LINK)
+    await loadEnv(file)
+    assert.equal(process.env.WIN_CSC_LINK, 'fixture.pfx')
+    assert.equal(resolved.WIN_CSC_LINK, process.env.WIN_CSC_LINK)
+    assert.equal(requiresWindowsSigningTools(['dir'], 'win32', resolved), true)
+  } finally {
+    vi.unstubAllEnvs()
+  }
 })
 
 test('syncDirectoryTool preserves an identical runtime tree and replaces changed, stale, or linked trees', () => {

@@ -846,9 +846,11 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
             async def _call():
                 statuses.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
-                async with server._rpc_lock, _track_inflight_rpc(server, server_name, op):
-                    _check_call_admission(server)
-                    result = await rpc(server.session, args, server_name)
+                async with server._rpc_lock:
+                    # Keep callers waiting for the lock out of the teardown set.
+                    async with _track_inflight_rpc(server, server_name, op):
+                        _check_call_admission(server)
+                        result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
             session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
