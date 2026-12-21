@@ -1337,6 +1337,7 @@ patches:
   - tests/scripts/test_run_batumi_contracts.py
   - tests/scripts/test_upstream_sync_workflow.py
   - contributors/emails/agent@agents-mac-mini.local
+  - contributors/README.md
   - .github/workflows/lint.yml
   - scripts/ci/required_results.py
   - scripts/code_health/gitio.py
