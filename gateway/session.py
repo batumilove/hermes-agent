@@ -1,8 +1,9 @@
 """Gateway session management: message sources, the persisted routing index (SessionStore),
 explicit resets and the dynamic "Current Session Context" system prompt section."""
 
-import asyncio
+import functools
 import hashlib
+import inspect
 import logging
 import os
 import json
@@ -905,6 +906,29 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
+def _offload_store_call(sync):
+    @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
+    async def offloaded(*args, **kwargs):
+        from agent.async_utils import run_sync_in_detached_daemon_thread
+        return await run_sync_in_detached_daemon_thread(sync, *args, **kwargs)
+
+    return offloaded
+
+
+_OFFLOADED_STORE_CALL_CODE = _offload_store_call(lambda: None).__code__
+
+
+def session_store_sync_target(operation):
+    """The sync store method behind an unmodified AsyncSessionStore call, else None.
+
+    Setup callers run the target on their own pool; anything else (a monkeypatched async override,
+    or a decorator around the call) must be awaited as-is.
+    """
+    if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
+        return None
+    return getattr(operation, "__wrapped__", None)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -913,14 +937,10 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        if not callable(attr):
+        if not callable(attr) or inspect.iscoroutinefunction(attr):
+            # An async override patched onto the sync store is already non-blocking: await it as-is.
             return attr
-
-        async def _offloaded(*args, **kwargs) -> Any:
-            from agent.async_utils import run_sync_in_detached_daemon_thread
-            return await run_sync_in_detached_daemon_thread(attr, *args, **kwargs)
-
-        return _offloaded
+        return _offload_store_call(attr)
 
 
 class SessionStore(

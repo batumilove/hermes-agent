@@ -11,6 +11,8 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from gateway.run_runtime import managed_turn_count
+from gateway.turn_executor import drain_workers
+from gateway.turn_setup_io import GATEWAY_POOLS
 
 if TYPE_CHECKING:
     from collections.abc import MutableMapping
@@ -548,31 +550,15 @@ class GatewayShutdownBudgetMixin:
             executor.shutdown(wait=False)
         return list(getattr(executor, "_threads", None) or ())
 
-
     def _shutdown_executor(self, drain_timeout: float = 0.0) -> int:
-        """Stop the gateway-owned pools; returns the number of worker threads still running.
-        ``drain_timeout=0`` is fire-and-forget; shutdown passes a bounded budget so blocking DB work
-        cannot outlive ``SessionDB.close()``. ``cancel_futures`` only drops unstarted work and cancelling
-        a ``run_in_executor`` awaitable does not stop its thread, so running workers are joined — on
-        the turn pool AND the housekeeping pool, both of which write to SessionDB."""
+        """Drain all pools under one deadline. Any live worker can still be using SessionDB."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             return 0
         with lock:
             self._executor_closing = True
-            executor = getattr(self, "_executor", None)
-            self._executor = None
-            housekeeping = getattr(self, "_housekeeping_executor", None)
-            self._housekeeping_executor = None
-        # Housekeeping workers run SessionDB writes too (session finalize, agent cleanup), so a wedged
-        # one is exactly the mid-write worker the #101093 skip-close heuristic exists for. Both pools
-        # are therefore joined under the SAME drain deadline and both contribute to the live count.
-        # Class-qualified: run_shutdown and tests invoke these unbound on a duck-typed `self`.
-        workers = GatewayShutdownBudgetMixin._stop_pool(executor) + GatewayShutdownBudgetMixin._stop_pool(housekeeping)
-        deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
-        for worker in workers:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            worker.join(remaining)
-        return sum(1 for worker in workers if worker.is_alive())
+            pools = [getattr(self, name, None) for name in GATEWAY_POOLS]
+            for name in GATEWAY_POOLS:
+                setattr(self, name, None)
+        workers = [w for pool in pools for w in GatewayShutdownBudgetMixin._stop_pool(pool)]
+        return drain_workers(workers, drain_timeout)
