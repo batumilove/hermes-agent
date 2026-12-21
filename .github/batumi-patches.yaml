@@ -3861,6 +3861,9 @@ patches:
   rationale: Retry recurring fires that were refused before submission during a drain, and
     notify the owner when a completed cron result cannot reach its delivery target.
   paths:
+  - apps/docs/content/en/developer-guide/cron-internals.md
+  - apps/docs/content/en/guides/cron-troubleshooting.md
+  - cron/AGENTS.md
   - cron/delivery_outcome.py
   - cron/scheduler.py
   - cron/unreachable_retry.py
