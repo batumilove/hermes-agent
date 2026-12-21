@@ -276,7 +276,7 @@ class TestPlatformReconnectWatcher:
         runner = _make_runner()
         runner._sync_voice_mode_state_to_adapter = MagicMock()
         runner._redeliver_failed_obligations_for_platform = AsyncMock(return_value=1)
-        runner._schedule_resume_pending_sessions = MagicMock(return_value=1)
+        runner._schedule_resume_pending_sessions = AsyncMock(return_value=1)
 
         platform_config = PlatformConfig(enabled=True, token="test")
         runner._failed_platforms[Platform.TELEGRAM] = {
@@ -377,7 +377,7 @@ class TestPlatformReconnectWatcher:
         runner._update_platform_runtime_status = MagicMock()
         runner._install_reconnected_adapter = AsyncMock()
         platform = Platform("irc")  # bundled plugin platform (not a builtin adapter)
-        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c: True)
+        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c, *_: True)
         runner._failed_platforms[platform] = {
             "config": PlatformConfig(enabled=True), "attempts": 0, "next_retry": 0,
         }

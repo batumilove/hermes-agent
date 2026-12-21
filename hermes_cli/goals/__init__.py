@@ -1,7 +1,8 @@
 """/goal: a standing objective the agent keeps working toward, judged after every turn.
 
-- ``manager``: goal state and its persistence, the judge, completion gates and contracts, and
+- ``manager``: goal state and its persistence, the judge and contracts, and
   ``GoalManager`` (the one object every surface drives, through ``hermes_cli.goal_command``).
+- ``gates``: quality gates and frozen files in the session workspace.
 - ``claims``: completion claim detection, verification result selection and feedback sanitization.
 - ``prompts``: goal prompt templates.
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
@@ -9,6 +10,7 @@
 - ``stall_recovery``: conservative stalled-goal detection (dry-run audit) and safe bounded recovery.
 - ``continuation``: durable pending goal continuation state and CAS persistence helpers.
 """
+from hermes_cli.goals.gates import GoalGate, run_gate
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,
     KANBAN_GOAL_FINALIZE_TEMPLATE,
@@ -26,7 +28,6 @@ from hermes_cli.goals.manager import (
     GOAL_ALREADY_SEEN_KICK,
     STALLED_PAUSE_PREFIX,
     GoalContract,
-    GoalGate,
     GoalManager,
     GoalState,
     JUDGE_USER_PROMPT_TEMPLATE,
@@ -44,7 +45,6 @@ from hermes_cli.goals.manager import (
     migrate_goal_to_session,
     parse_contract,
     recent_session_evidence,
-    run_gate,
     save_goal,
 )
 

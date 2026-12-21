@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from hermes_cli.state_db_cmd import query_state_db
+from persistence import PermanentStoreError
 
 
 def test_plugin_can_extend_state_db_but_not_replace_query(tmp_path):
@@ -103,7 +104,7 @@ def test_query_state_db_enforces_row_limit(tmp_path):
 def test_query_state_db_rejects_writes(tmp_path):
     home = _make_db(tmp_path)
 
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(PermanentStoreError):
         query_state_db(
             "DELETE FROM messages",
             hermes_home=home,
@@ -119,7 +120,7 @@ def test_query_state_db_rejects_writes(tmp_path):
 def test_query_state_db_rejects_attach(tmp_path):
     home = _make_db(tmp_path)
 
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(PermanentStoreError):
         query_state_db(
             "ATTACH DATABASE ':memory:' AS extra",
             hermes_home=home,
@@ -129,8 +130,9 @@ def test_query_state_db_rejects_attach(tmp_path):
 def test_query_state_db_rejects_multiple_statements(tmp_path):
     home = _make_db(tmp_path)
 
-    with pytest.raises(sqlite3.ProgrammingError):
+    with pytest.raises(PermanentStoreError) as caught:
         query_state_db(
             "SELECT 1; SELECT 2",
             hermes_home=home,
         )
+    assert isinstance(caught.value.__cause__, sqlite3.ProgrammingError)

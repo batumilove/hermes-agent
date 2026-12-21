@@ -770,9 +770,9 @@ def toolguard_note(decision: ToolGuardrailDecision) -> str:
     return f"[{label}: {decision.code}; count={decision.count}; {decision.message}]"
 
 
-def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision) -> Any:
+def append_toolguard_guidance(result: Any, decision: ToolGuardrailDecision | None) -> Any:
     """Append runtime guidance to the current tool result content."""
-    if decision.action not in {"warn", "halt"} or not decision.message:
+    if decision is None or decision.action not in {"warn", "halt"} or not decision.message:
         return result
     return append_tool_result_note(result, toolguard_note(decision))
 

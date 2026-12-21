@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+
+from persistence import PersistenceError
+from persistence.core.admin import AdminUnsupported
+from persistence_assembly import open_store_admin, profile_scope
 
 _DEFAULT_MAX_ROWS = 500
 _MAX_ALLOWED_ROWS = 10_000
@@ -19,12 +21,6 @@ def _json_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return {"base64": base64.b64encode(value).decode("ascii")}
     return value
-
-
-def _deny_attach(action: int, _arg1, _arg2, _database, _trigger) -> int:
-    if action in {sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH}:
-        return sqlite3.SQLITE_DENY
-    return sqlite3.SQLITE_OK
 
 
 def query_state_db(
@@ -51,35 +47,18 @@ def query_state_db(
     if not db_path.is_file():
         raise FileNotFoundError(f"state database not found: {db_path}")
 
-    uri = f"file:{quote(str(db_path), safe='/')}?mode=ro"
-    from hermes_cli.sqlite_safe_read import connect_tracked
-
-    connection = connect_tracked(
-        uri,
-        tracking_path=db_path,
-        uri=True,
-        timeout=5.0,
-    )
-    try:
-        connection.execute("PRAGMA query_only=ON")
-        connection.set_authorizer(_deny_attach)
-        cursor = connection.execute(sql)
-        columns = [item[0] for item in (cursor.description or [])]
-        fetched = cursor.fetchmany(max_rows + 1)
-        rows = [
-            [_json_value(value) for value in row]
-            for row in fetched[:max_rows]
-        ]
-        return {
-            "database": str(db_path),
-            "sqlite_version": sqlite3.sqlite_version,
-            "columns": columns,
-            "rows": rows,
-            "row_count": len(rows),
-            "truncated": len(fetched) > max_rows,
-        }
-    finally:
-        connection.close()
+    admin = open_store_admin(profile_scope(home=home))
+    if isinstance(admin, AdminUnsupported):
+        raise ValueError("this store does not support read-only queries")
+    result = admin.query_read_only(sql, max_rows=max_rows)
+    return {
+        "database": str(db_path),
+        "sqlite_version": result.version,
+        "columns": list(result.columns),
+        "rows": [[_json_value(value) for value in row] for row in result.rows],
+        "row_count": len(result.rows),
+        "truncated": result.truncated,
+    }
 
 
 def cmd_state_db(args: argparse.Namespace) -> int:
@@ -89,7 +68,7 @@ def cmd_state_db(args: argparse.Namespace) -> int:
         return 0
     try:
         result = query_state_db(args.sql, max_rows=args.max_rows)
-    except (OSError, ValueError, sqlite3.Error) as exc:
+    except (OSError, ValueError, PersistenceError) as exc:
         print(f"state-db query failed: {exc}", file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
