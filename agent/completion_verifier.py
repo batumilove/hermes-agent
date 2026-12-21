@@ -444,6 +444,26 @@ def wants_json_reply(request: str) -> bool:
     )
 
 
+# The one construction site that ends a skill scaffold (agent.skill_commands.append_user_instruction):
+# everything before it is reference material the run loaded, not what the person asked for.
+_INSTRUCTION_MARKER = "The user has provided the following instruction alongside the skill invocation: "
+_CRON_HINT_PREFIX = "[IMPORTANT: You are running as a scheduled cron job. "
+_RUN_TIME_PREFIX = "[CURRENT RUN TIME: "
+_RUN_CONTEXT_RE = re.compile(r"(?ms)^## Run Context\b.*?(?=^## |\Z)")
+
+
+def _user_authored(text: str) -> str:
+    """What the person asked for, as opposed to what the run wrapped around it: the part after a
+    skill scaffold's instruction marker, without the cron hint and run-time line, the data blocks
+    a fire injects (they are fenced) and any ``## Run Context`` section."""
+    if _INSTRUCTION_MARKER in text:
+        text = text.rpartition(_INSTRUCTION_MARKER)[2]
+    for prefix in (_CRON_HINT_PREFIX, _RUN_TIME_PREFIX):
+        if text.startswith(prefix) and "]\n" in text:
+            text = text.split("]\n", 1)[1].lstrip("\n")
+    return _RUN_CONTEXT_RE.sub("", _FENCED_RE.sub("", text))
+
+
 def _bare_json(answer: str) -> str | None:
     """The JSON inside the answer's one code fence, when there is nothing else to choose."""
     fenced = _FENCED_RE.findall(answer)
@@ -660,6 +680,7 @@ def _written_json_checks(kind: str, path: str, evidence: _Evidence) -> list[_Che
 
 def _run_checks(evidence: _Evidence, answer: str, view: list[Any], request: str, turn_id: str) -> list[_Check]:
     checks: list[_Check] = []
+    request = _user_authored(request)
     requested = requested_deliverables(request)
     for path in requested:
         checks += _written_json_checks("deliverable", path, evidence)
