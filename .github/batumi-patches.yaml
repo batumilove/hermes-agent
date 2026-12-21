@@ -57,6 +57,16 @@ patches:
   tests:
   - scripts/run_tests.sh tests/gateway/test_worker_scope_memory.py
   retirement: Remove when upstream bounds swap for transient worker scopes and preserves RAM isolation on older systems.
+- id: cloud-browser-supervisor-retirement
+  kind: core
+  rationale: Stop task aliases before releasing cloud sessions while preserving replacements and shared endpoints.
+  paths:
+  - browser/session_lifecycle.py
+  - browser/supervisor.py
+  - tests/browser/test_cloud_supervisor_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/browser/test_cloud_supervisor_cleanup.py tests/browser/test_browser_cleanup.py
+  retirement: Remove when upstream retires cloud supervisor aliases safely across all teardown paths.
 - id: browser-reattach-window
   kind: core
   rationale: Bound supervisor recovery during proxy outages and avoid creating new page targets on reattach.

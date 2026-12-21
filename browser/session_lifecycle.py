@@ -145,11 +145,14 @@ def _session_owner_scope(cache_key: str):
         reset_hermes_home_override(home_token)
 
 
-def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: bool = False) -> None:
+def _forget_session_tracking(cache_key: str, *, activity: bool = True, session: bool = False,
+                             expected: Optional[dict[str, Any]] = None) -> None:
     bs = _bs()
     with bs._cleanup_lock:
         if session:
             bs._active_sessions.pop(cache_key, None)
+        elif cache_key in bs._active_sessions and bs._active_sessions[cache_key] is not expected:
+            return  # A replacement owns the tracking records now.
         if activity:
             bs._session_last_activity.pop(cache_key, None)
         bs._session_owner_homes.pop(cache_key, None)
@@ -537,8 +540,31 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
         stop_browser(launcher_key)
 
 
+def _retire_cloud_session(cache_key: str) -> bool:
+    """Claim a published cloud session and its supervisors before releasing the provider."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        info = bs._active_sessions.get(cache_key)
+        if not (info and info.get("bb_session_id") and info.get("home_key") and info.get("cdp_url")):
+            return False
+        # browser_exec also attaches under a bare task ID, even for named sessions.
+        # If another session shares the endpoint, only the exact key is safe to retire.
+        home, endpoint = info["home_key"], info["cdp_url"]
+        shared = any(key != cache_key and other.get("home_key") == home
+                     and other.get("cdp_url") == endpoint for key, other in bs._active_sessions.items())
+        retired = SUPERVISOR_REGISTRY.detach_cloud_session(home, endpoint, only_key=cache_key if shared else None)
+        bs._active_sessions.pop(cache_key)
+    _forget_session_tracking(cache_key)
+    for supervisor in retired:
+        _best_effort("Cloud supervisor stop", supervisor.stop)
+    release_session_backend(cache_key, info)
+    return True
+
+
 def cleanup_single_session(cache_key: str) -> None:
     """Tear down one session by its exact key."""
+    if _retire_cloud_session(cache_key):
+        return
     bs = _bs()
     with bs._cleanup_lock:
         existing = bs._active_sessions.get(cache_key)
@@ -689,6 +715,8 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
 
 def _force_reap(cache_key: str) -> None:
     """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
+    if _retire_cloud_session(cache_key):
+        return
     bs = _bs()
     with bs._cleanup_lock:
         session_info = bs._active_sessions.get(cache_key)
@@ -702,11 +730,13 @@ def _force_reap(cache_key: str) -> None:
 
 def _cleanup_one_inactive(cache_key: str, elapsed: int) -> None:
     bs = _bs()
+    with bs._cleanup_lock:
+        expected = bs._active_sessions.get(cache_key)
     logger.info("Cleaning up inactive session %s (inactive for %ss)", cache_key, elapsed)
     try:
         with _session_owner_scope(cache_key):
             cleanup_single_session(cache_key)
-        _forget_session_tracking(cache_key)
+        _forget_session_tracking(cache_key, expected=expected)
     except Exception as e:  # health: allow BLE001 -- counted; force-reaped after MAX_INACTIVITY_CLEANUP_FAILURES
         with bs._cleanup_lock:
             failures = bs._cleanup_failures[cache_key] = bs._cleanup_failures.get(cache_key, 0) + 1
