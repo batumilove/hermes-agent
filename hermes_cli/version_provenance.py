@@ -6,8 +6,8 @@ from pathlib import Path
 import subprocess
 
 IMPORTED_RELEASE = (
-    "0.22.5", "56b6a31fededdf7364e1a0a79548d144e7fd81a3",
-    "bf0203a794a07aac3ff764972ab9087baa4e4f4e",
+    "1.0.8", "23d9d59566e36e5ac6c611ec73328ed4af73762c",
+    "a6a705983d77be85fa50121eb5f7768f4f6c321d",
 )
 
 

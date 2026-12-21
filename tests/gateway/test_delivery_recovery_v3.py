@@ -12,6 +12,7 @@ from gateway import delivery_recovery as recovery
 from gateway import delivery_recovery_consumer as consumer
 from gateway import delivery_ledger as ledger
 from gateway.post_response import PostResponseWorker
+from persistence import StoreContention
 from persistence_assembly import open_persistence, profile_scope
 
 
@@ -89,7 +90,7 @@ async def test_bad_request_isolated_from_later_request_in_same_page(case, monkey
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise sqlite3.OperationalError('injected per-request read failure')
+            raise StoreContention('injected per-request read failure')
         return original(*args, **kwargs)
     monkeypatch.setattr(recovery, '_snapshot' if boundary == 'snapshot' else 'claim_retry', fail_once)
     sends = []
@@ -114,7 +115,7 @@ async def test_completed_send_uncertain_then_fresh_ack_single_resend(case, monke
         nonlocal failures
         if kwargs.get('write') and sends and failures < (2 if failure == 'cleanup_error' else 1) and failure != 'stale':
             failures += 1
-            raise sqlite3.OperationalError('transient settlement/cleanup write failure')
+            raise StoreContention('transient settlement/cleanup write failure')
         with original_connection(*args, **kwargs) as value:
             yield value
     monkeypatch.setattr(recovery, '_connection', connection)
@@ -154,7 +155,7 @@ async def test_exhausted_cleanup_retained_for_later_poll_without_resend(case, mo
         nonlocal writes
         if kwargs.get('write') and broken:
             writes += 1
-            raise sqlite3.OperationalError('temporarily unavailable')
+            raise StoreContention('temporarily unavailable')
         with real_connection(*args, **kwargs) as value:
             yield value
     monkeypatch.setattr(recovery, '_connection', connection)

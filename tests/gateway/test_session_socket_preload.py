@@ -61,8 +61,12 @@ async def test_a_preload_never_awaited_logs_no_unretrieved_exception(monkeypatch
     import gc
     import importlib
 
+    real = importlib.import_module
+
     def boom(name, *args, **kwargs):
-        raise ImportError("broken handler")
+        if name == "tui_gateway.ws":
+            raise ImportError("broken handler")
+        return real(name, *args, **kwargs)
     monkeypatch.delitem(sys.modules, "tui_gateway.ws", raising=False)
     monkeypatch.setattr(importlib, "import_module", boom)
     seen = []

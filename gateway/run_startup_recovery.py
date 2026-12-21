@@ -4,6 +4,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import asyncio
+from functools import partial
+from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 import logging
 from agent.async_utils import run_sync_in_detached_daemon_thread
 from gateway.config import Platform
@@ -260,16 +262,13 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 continue
             claimed.remove(row)
             try:
-                if relay_fronted:
-                    result = await send_relay_obligation(self, adapter, row, content, metadata)
-                    if result is None:
-                        continue  # deferred before sending; the claim's attempt was refunded
-                else:
-                    result = await adapter.send(
-                        chat_id=row["chat_id"],
-                        content=content,
-                        metadata=metadata,
-                    )
+                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay_fronted else
+                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                if (row.get("session_key") or "").startswith("cron:"):
+                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
+                result = await send
+                if relay_fronted and result is None:
+                    continue  # deferred before sending; the claim's attempt was refunded
             except asyncio.CancelledError:
                 await self._cancel_runtime_send(platform, row, claimed)
                 raise

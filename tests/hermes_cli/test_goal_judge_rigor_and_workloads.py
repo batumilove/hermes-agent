@@ -132,8 +132,9 @@ def test_check_blocker_never_accepts_transport_or_parse_failure_as_cleared(isola
     with patch(
         "hermes_cli.goals.manager.judge_goal",
         return_value=("continue", "judge error: TimeoutError", False, None, True),
-    ):
-        dec2 = mgr.check_blocker("user replied something")
+    ) as judge:
+        dec2 = mgr.check_blocker("Checking.", user_message="I approve.")
+    judge.assert_called_once()
     assert dec2["status"] == "paused"
     assert dec2["should_continue"] is False
 
