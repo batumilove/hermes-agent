@@ -117,7 +117,9 @@ it('finishes the detached menu focus scope before fixture cleanup returns', asyn
 describe('ModelMenuPanel MoA presets', () => {
   // MoA lists as its own provider group ("Mixture of Agents"), sorted with the others.
   const presetRow = (content: ReturnType<typeof renderPanel>['content'], name: string) =>
-    content.findByText((_, element) => element?.tagName === 'SPAN' && !element.querySelector('span') && element.textContent === name)
+    content.findByText(
+      (_, element) => element?.tagName === 'SPAN' && !element.querySelector('span') && element.textContent === name
+    )
 
   it('lists the presets as a provider group, sorted with the other providers', async () => {
     const { content } = renderPanel()
@@ -399,7 +401,6 @@ describe('ModelMenuPanel search', () => {
       expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: 'runtime-1' })
     })
   })
-
 })
 
 describe('ModelMenuPanel provider collapse', () => {
