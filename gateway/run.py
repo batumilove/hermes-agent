@@ -51,7 +51,6 @@ from gateway.run_common import _csv_or_list_to_set
 from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
-from gateway.turn_executor import _UnboundedThreadExecutor
 
 # Per-session AIAgent cache bounds (agents are heavy); see _enforce_agent_cache_cap/_session_housekeeping_watcher.
 _AGENT_CACHE_MAX_SIZE = 128
@@ -67,8 +66,7 @@ _TELEGRAM_CONNECT_TIMEOUT_SECS_DEFAULT = 180.0
 # offline update queue, #46621).
 _TELEGRAM_INITIAL_CONNECT_TIMEOUT_SECS_DEFAULT = 45.0
 _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT = 5.0
-# Size of the separate pool for best-effort session HOUSEKEEPING; why it is separate: _run_housekeeping_in_executor.
-_HOUSEKEEPING_MAX_WORKERS = 4
+
 
 # End reasons meaning the USER deliberately closed this thread. Shared by _classify_completion_target and
 # _resolve_async_delegation_session so they never disagree (else a "delivered" reason is acked, then lost).
@@ -1976,6 +1974,7 @@ from gateway.slash_commands import GatewaySlashCommandsMixin
 from gateway.run_voice import GatewayVoiceMixin
 from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from gateway.run_topics import GatewayTopicThreadsMixin
+from gateway.turn_setup_io import GATEWAY_POOLS, ExecutorShutdownError, run_pool_io
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_context_overflow import is_context_overflow_failure_result
 from gateway.run_shutdown import GatewayShutdownMixin, _resolve_gateway_exit_verdict
@@ -3739,9 +3738,7 @@ class GatewayRunner(GatewayForkContractsMixin,
 
     async def _run_in_executor_with_context(self, func, *args):
         """Run blocking work in the thread pool while preserving session contextvars."""
-        loop = asyncio.get_running_loop()
-        ctx = copy_context()
-        return await loop.run_in_executor(self._get_executor(), ctx.run, func, *args)
+        return await run_pool_io(self._get_executor(), func, *args)
 
     async def _run_housekeeping_in_executor(self, func, *args):
         """Run best-effort session housekeeping off the TURN pool.
@@ -3754,22 +3751,20 @@ class GatewayRunner(GatewayForkContractsMixin,
         housekeeping grow threads without limit. Housekeeping therefore gets its own bounded pool;
         exhausting that one delays only more housekeeping, which is best-effort by construction.
         """
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._get_housekeeping_executor(), copy_context().run, func, *args)
+        return await run_pool_io(self._get_housekeeping_executor(), func, *args)
 
-    def _get_or_create_pool(self, attr: str, make_pool: Callable[[], concurrent.futures.Executor]) -> concurrent.futures.Executor:
-        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences both."""
+    def _get_or_create_pool(self, attr: str) -> concurrent.futures.Executor:
+        """Return (creating under ``_executor_lock``) the pool at ``attr``; one lock + closing flag fences all pools."""
         lock = getattr(self, "_executor_lock", None)
         if lock is None:
             lock = threading.Lock()
             self._executor_lock = lock
         with lock:
             if getattr(self, "_executor_closing", False):
-                raise RuntimeError("Gateway is shutting down; executor unavailable")
+                raise ExecutorShutdownError("Gateway is shutting down; executor unavailable")
             executor = getattr(self, attr, None)
             if executor is None or getattr(executor, "_shutdown", False):
-                executor = make_pool()
+                executor = GATEWAY_POOLS[attr]()
                 setattr(self, attr, executor)
             return executor
 
@@ -3782,15 +3777,11 @@ class GatewayRunner(GatewayForkContractsMixin,
         thread runs to completion). ``max_concurrent_sessions`` is the only admission cap and is
         unset by default.
         """
-        return GatewayRunner._get_or_create_pool(
-            self, "_executor", lambda: _UnboundedThreadExecutor(thread_name_prefix="hermes-gateway"))
+        return GatewayRunner._get_or_create_pool(self, "_executor")
 
     def _get_housekeeping_executor(self) -> concurrent.futures.Executor:
         """Return the gateway-owned executor for best-effort session housekeeping."""
-        return GatewayRunner._get_or_create_pool(
-            self, "_housekeeping_executor",
-            lambda: concurrent.futures.ThreadPoolExecutor(
-                max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
+        return GatewayRunner._get_or_create_pool(self, "_housekeeping_executor")
 
     # (section, key) config values baked into the agent at construction: a change MUST invalidate the
     # cached agent or a mid-gateway edit is silently ignored. Add new baked-in settings here.

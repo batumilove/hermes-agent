@@ -312,9 +312,6 @@ def _parse_target_ref(ref: str) -> Optional[tuple[str, Optional[str]]]:
     return target.lower(), None
 
 
-# ---------------------------------------------------------------------------
-# buzz-cli invocation helpers
-# ---------------------------------------------------------------------------
 # ── buzz-cli invocation helpers ──────────────────────────────────────────────
 
 def _reply_to_mode(config, extra: dict) -> str:
@@ -994,12 +991,7 @@ class BuzzAdapter(BuzzAttachmentMixin, BuzzConversationMixin, BuzzCursorMixin, B
                 name = self._channel_names[chat_id] = str(data["name"])
         return {"name": name or chat_id, "type": state["chat_type"] if state else "group", "chat_id": chat_id}
 
-    # ── Inbound: WebSocket transport (NIP-42 authenticated) ──────────────
-    #
-    # Push transport contributed in PR #73636 by @ScaleLeanChris, adapted to
-    # dispatch through the same _handle_event() machinery as the poll loop so
-    # de-dupe, mention gating, DM latching, and the allow-list behave
-    # identically on both transports.
+    # ── Inbound: WebSocket transport (NIP-42) — same _handle_event() as the poll loop ──────
 
     # ── Inbound: WebSocket transport (NIP-42 authenticated) ────────────── Push transport contributed in PR
     # #73636 by @ScaleLeanChris, adapted to dispatch through the same _handle_event() machinery as the poll

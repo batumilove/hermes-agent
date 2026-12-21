@@ -835,8 +835,8 @@ patches:
 - id: ci-compare-response-bound
   kind: operations
   rationale: Read only the first GitHub compare page so large consolidations cannot
-    exhaust detection's job budget; run every lane at the API's 300-file cap so
-    truncated diffs never hide required checks.
+    exhaust the detection budget. Preserve rename and status fields for upstream's
+    classifier, which runs all standard lanes at the 300-file cap.
   paths:
   - .github/actions/detect-changes/action.yml
   - tests/ci/test_detect_changes_compare.py
@@ -3954,17 +3954,18 @@ patches:
     regression coverage without changing file logging ownership.
 - id: lsp-hermes-data-roots
   kind: core
-  rationale: A Git-backed Hermes home can become the fallback language server workspace
-    for scratch files. Skip the shared and active profile data directories by exact
-    resolved path while keeping diagnostics available to projects nested inside them.
+  rationale: Upstream checks shared roots in the current scope. A language server
+    can run after the owning profile override has ended. Remember the exact profile
+    and shared data roots when creating the service so nested projects still work.
+    A built-in exclusion does not imply an operator configured a matching glob.
   paths:
   - agent/lsp/eventlog.py
   - agent/lsp/manager.py
   - tests/agent/lsp/test_root_policy.py
   tests:
   - scripts/run_tests.sh tests/agent/lsp/test_root_policy.py
-  retirement: Remove when upstream guards both preflight and server startup against
-    using the shared or profile home as the workspace without excluding nested projects.
+  retirement: Remove when upstream excludes the original profile and shared data
+    roots even after switching back to a launch home in a different directory.
 - id: proxy-quota-eager-fallback
   kind: core
   rationale: Try the configured fallback before a long transport retry when a
@@ -4469,14 +4470,18 @@ patches:
   rationale: Isolate the socket preload failure to the requested handler, observe the admission
     notice before settlement, and exercise packaged gateway detection with a real process
     whose executable can run under a package-specific name on macOS and Linux.
+    Capture the new gateway environment at both the launchd and direct spawn boundaries.
   paths:
   - tests/gateway/test_local_producer_admission.py
+  - tests/gateway/test_session_client_env.py
   - tests/gateway/test_session_socket_preload.py
+  - tests/hermes_cli/test_gateway_runtime_ensure.py
   - tests/hermes_cli/test_windows_package_update_gateways.py
   tests:
   - scripts/run_tests.sh tests/gateway/test_local_producer_admission.py tests/gateway/test_session_socket_preload.py tests/hermes_cli/test_windows_package_update_gateways.py
+  - scripts/run_tests.sh tests/gateway/test_session_client_env.py tests/hermes_cli/test_gateway_runtime_ensure.py
   retirement: Remove when upstream covers the same lifecycle cases on both hosts without
-    racing notification delivery, unrelated imports or multicall executable dispatch.
+    racing notification delivery, unrelated imports, launchctl probes or multicall executable dispatch.
 - id: pm-generation-directory-permissions
   kind: operations
   rationale: Normalise group/other write bits on completed PM environment generations so a build
