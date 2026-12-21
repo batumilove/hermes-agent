@@ -814,7 +814,6 @@ patches:
   - pyproject.toml
   - uv.lock
   - package.json
-  - pm/AGENTS.md
   - pm/workspace.py
   - tests/pm/test_workspace.py
   - tests/test_packaging_metadata.py
@@ -1106,7 +1105,6 @@ patches:
   - apps/desktop/scripts/stage-native-deps.test.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
-  - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - nix/lib.nix
   - nix/checks.nix
@@ -2465,7 +2463,6 @@ patches:
   - gateway/delivery_failure.py
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
-  - hermes_cli/sqlite_util.py
   - gateway/run_adapters_recovery.py
   - persistence/authority/coordination.py
   - persistence/sqlite/authority/coordination.py
@@ -2950,7 +2947,6 @@ patches:
   - gateway/delivery_failure.py
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
-  - hermes_cli/sqlite_util.py
   - persistence/authority/coordination.py
   - persistence/sqlite/authority/coordination.py
   - persistence/sqlite/_holder.py
@@ -3088,7 +3084,6 @@ patches:
   - tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests_pooled.py
   - tests/scripts/test_run_tests_pooled.py
-  - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
   - tests/gateway/test_telegram_network_reconnect.py
   - tests/gateway/test_telegram_rich_messages.py
@@ -3224,7 +3219,6 @@ patches:
   - plugins/platforms/photon/sidecar/package-lock.json
   - tests/test_packaging_metadata.py
   - pnpm-workspace.yaml
-  - apps/docs/package-lock.json
   - apps/docs/package.json
   tests:
   - scripts/run_tests.sh tests/test_packaging_metadata.py tests/pm/test_project_relock.py
@@ -3658,8 +3652,6 @@ patches:
   - apps/desktop/src/app/contrib/simplified-navigation-surface.test.tsx
   - apps/desktop/src/app/contrib/wiring.tsx
   - apps/desktop/src/app/discovery/discovery.test.tsx
-  - apps/desktop/src/app/discovery/notification-tray.tsx
-  - apps/desktop/src/app/discovery/tray-items.tsx
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot-wake-recovery.test.tsx
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
   - apps/desktop/src/app/library/library-page.test.tsx
@@ -3707,7 +3699,6 @@ patches:
   - apps/desktop/src/store/desktop-metrics.test.ts
   - apps/desktop/src/store/desktop-metrics.ts
   - apps/desktop/src/store/ia-metrics.test.ts
-  - apps/desktop/src/store/notifications.ts
   - apps/desktop/src/store/presence-window.test.ts
   - apps/desktop/src/store/profile-switch-ownership.test.tsx
   - ui-tui/src/__tests__/composerConcurrentAttach.test.tsx
@@ -3803,10 +3794,8 @@ patches:
   paths:
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
-  - ui-tui/packages/hermes-ink/package.json
   - nix/pnpm-deps-hash
   - apps/docs/package.json
-  - apps/docs/package-lock.json
   - nix/node-gyp-overrides.json
   - nix/node-gyp-11-4-0-package-lock.json
   - nix/node-gyp-11-4-0.nix
@@ -4158,10 +4147,8 @@ patches:
   rationale: Backport PR 606 scheduler selection and cancellation for hosts gaining
     a second profile. Keep independent stop signals for the ticker and housekeeping.
   paths:
-  - apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md
   - cron/scheduler_provider.py
   - gateway/run_bootstrap.py
-  - gateway/run_profile_reconcile.py
   - tests/cron/test_external_scheduler_multi_profile.py
   - tests/gateway/test_single_profile_host_serves_new_profile.py
   - tests/gateway/test_bootstrap_identity_cleanup.py
@@ -4319,12 +4306,9 @@ patches:
   - gateway/run_goals.py
   - gateway/run_inbound_finalization.py
   - gateway/slash_commands_goals.py
-  - hermes_cli/cli_loops_mixin.py
   - hermes_cli/config_defaults.py
-  - hermes_cli/goal_command.py
   - hermes_cli/goals/judge_prompts.py
   - hermes_cli/goals/manager.py
-  - hermes_cli/kanban_parser.py
   - locales/af.yaml
   - locales/ar.yaml
   - locales/de.yaml
@@ -4342,19 +4326,12 @@ patches:
   - locales/uk.yaml
   - locales/zh-hant.yaml
   - locales/zh.yaml
-  - session_rules/automation.py
   - tests/gateway/test_goal_approval_boundary.py
   - tests/gateway/test_goal_reply_check.py
   - tests/gateway/test_goal_resume_admission.py
   - tests/gateway/test_goal_resume_restart.py
   - tests/gateway/test_session_authoring_commands.py
-  - tests/gateway/test_session_viewer_automation.py
-  - tests/hermes_cli/test_gateway_automation.py
-  - tests/hermes_cli/test_goal_dispatch.py
   - tests/hermes_cli/test_goals.py
-  - tools/kanban_tools_schemas.py
-  - tui_gateway/methods_tools.py
-  - tui_gateway/prompt_turn.py
   tests:
   - scripts/run_tests.sh tests/tui_gateway/test_session_control.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
   - scripts/run_tests.sh tests/gateway/test_goal_reply_check.py tests/gateway/test_goal_resume_admission.py tests/gateway/test_goal_approval_boundary.py tests/gateway/test_goal_resume_restart.py tests/hermes_cli/test_goals.py tests/hermes_cli/test_goal_dispatch.py
@@ -4393,7 +4370,6 @@ patches:
   - hermes_cli/goals/__init__.py
   - hermes_cli/goals/claims.py
   - hermes_cli/goals/prompts.py
-  - evals/postmortem/live_ab/goal_judge_wait.py
   - tests/hermes_cli/test_goal_rejected_claims.py
   - tests/tui_gateway/test_goal_command.py
   - apps/docs/content/en/user-guide/features/goals.md
