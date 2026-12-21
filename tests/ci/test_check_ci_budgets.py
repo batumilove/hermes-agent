@@ -32,6 +32,7 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Windows install + update E2E",
     "Windows E2E (real processes)",
     "Desktop core E2E (Linux, */*)",
+    "Desktop core E2E deflake (Linux)",
     "Desktop install/update E2E (Linux, *)",
 )
 # Retain the old x64 Windows ceiling for archived timings; this fork no longer runs that job.

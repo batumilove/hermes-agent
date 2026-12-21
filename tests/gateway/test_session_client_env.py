@@ -417,10 +417,12 @@ def test_auto_started_gateway_does_not_inherit_client_behaviour_env(tmp_path, mo
     home.mkdir()
     captured = {}
 
-    def popen(command, **kwargs):
+    def capture_spawn(command, **kwargs):
         captured.update(kwargs['env'])
         return SimpleNamespace(pid=1, wait=lambda: 0)
-    monkeypatch.setattr(gateway_runtime_start.subprocess, 'Popen', popen)
+    # On macOS the environment goes to the launchd job, before any launchctl probes.
+    monkeypatch.setattr(gateway_runtime_start, 'start_gateway_job', capture_spawn)
+    monkeypatch.setattr(gateway_runtime_start.subprocess, 'Popen', capture_spawn)
     for name in ('HERMES_EPHEMERAL_SYSTEM_PROMPT', 'HERMES_PREFILL_MESSAGES_FILE', 'HERMES_INFERENCE_PROVIDER',
                  'HERMES_ENABLE_PROJECT_PLUGINS', 'HERMES_TUI_CLIENT_ENV'):
         monkeypatch.setenv(name, 'from-the-first-client')
@@ -429,3 +431,16 @@ def test_auto_started_gateway_does_not_inherit_client_behaviour_env(tmp_path, mo
     leaked = sorted(name for name, value in captured.items() if value == 'from-the-first-client')
     assert leaked == []
     assert captured['PATH']  # the daemon still needs a PATH of its own
+
+
+def test_building_a_client_env_stays_off_the_tool_stack():
+    """A chat client builds ``client_env`` before ``session.create``: importing the tool stack for the
+    credential-name policy cost every launch ~0.3-0.8 s."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    probe = ("import sys, agent.session_client_env as e; e.collect_client_env({'PATH': '/bin', 'X_TOKEN': 'v'}); "
+             "print(sorted(m for m in sys.modules if m.startswith(('tools.', 'terminal_backends'))))")
+    out = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
+    assert out.stdout.strip() == "[]"

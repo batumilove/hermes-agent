@@ -731,18 +731,6 @@ from gateway.platforms.api_server_admission import (
 )
 
 
-
-
-
-
-
-
-
-
-
-
-
-
 def _require_auth(handler):
     """Run ``self._check_auth`` first and return its 401 instead of the handler."""
     @wraps(handler)
@@ -752,8 +740,6 @@ def _require_auth(handler):
             return auth_err
         return await handler(self, request, *args, **kwargs)
     return _wrapped
-
-
 
 
 class _IdempotencyCache:
