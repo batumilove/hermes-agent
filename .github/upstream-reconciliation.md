@@ -34,6 +34,33 @@ The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
 
+# Upstream reconciliation through 389370cbe100, 2026-12-21
+
+The daily job stopped on merge conflicts after #681 landed at
+`4250b5172ce3d1979dbc5e5b087c48da6bc1c51d`. This batch advances the upstream
+base from `02b8f3353462c1c459ea987b9c665aba91518ca3` to
+`389370cbe1003618a6dbf48fff8bb5cc24d8e119` (257 commits). Keep the immutable
+source branch named in the review reachable after the squash. The two linear
+commits separate the import from its version-2 receipt.
+
+The 17 conflict resolutions preserve the fork's delivery and worker ownership
+checks, session recovery, operator controls and desktop actions. Stop interrupts
+the worker and holds the queue before waiting for storage. Restart recovery
+must leave that generation stopped even if the caller is cancelled. The queue
+test waits for the tracked write before checking SQLite. Response accounting
+retains the context engine lock and uses the session and task captured when
+totals were committed. Only the aggregator's usage feeds context estimates.
+The ledger also records advisor usage. The plugin catalog is unchanged.
+
+In addition to the reconciliation checks above, exercise the affected boundaries
+with these suites, then run the daily workflow on main and verify the recorded
+base or the newly prepared draft. A push with no open batch skips preparation.
+
+```sh
+scripts/run_tests.sh tests/gateway/test_session_queue_hold.py tests/persistence_sqlite/authority/test_model_resumption.py
+scripts/run_tests.sh tests/agent/test_moa_usage_and_context.py tests/agent/test_context_engine_usage_teardown.py tests/agent/test_codex_usage_ledger_parity.py
+```
+
 # Upstream reconciliation candidate, 2026-12-21
 
 This candidate combines fork `main` at `04e2ca055dc5872f7c5227dfe6399babc2187353` with

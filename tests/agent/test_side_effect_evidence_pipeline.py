@@ -191,7 +191,7 @@ def test_predecoration_verdict_survives_flush_restart_and_resume(
                 {
                     "id": "persisted-evidence",
                     "type": "function",
-                    "function": {"name": "terminal", "arguments": "{}"},
+                    "function": {"name": tool_name, "arguments": "{}"},
                 }
             ],
         },
