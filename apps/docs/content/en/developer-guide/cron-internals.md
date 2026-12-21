@@ -102,6 +102,13 @@ Desktop routine inspector) maps each literal explicitly — a consumer must neve
 | `delivery_failed` | Agent run succeeded, but the output never reached its target | `last_delivery_error` (`last_error` is `null`) |
 | `blocked_config` | Pre-dispatch validation refused to burn a run | `last_error` |
 
+A run that never reached the model is re-run on a bounded ladder (5, 15, then 30 minutes)
+instead of waiting for its next occurrence: the gateway was unavailable before submission, a
+transient network or DNS failure, a provider rate limit answering the first call (`HTTP 429`),
+or a session store locked before any tool ran (`cron/unreachable_retry.py`). Each class requires
+zero completed model calls, so a re-run cannot double an effect. The Codex quota window is
+parked past its own retry-after instead (`cron/quota_hold.py`).
+
 ### Queued delivery lifecycle and write-back
 
 An agent run with a delivery target and an `execution_id` does not send inline: it

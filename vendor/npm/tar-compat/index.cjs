@@ -10,7 +10,8 @@ function extract(options, files) {
 
   // Native installers pipe downloads into a Node Writable. Finish only once extraction completes.
   const input = new PassThrough()
-  const extraction = tar.extract({ ...options, input }, files)
+  // Tar can return at the archive terminator before the producer finishes.
+  const extraction = tar.extract({ ...options, input: input.iterator({ destroyOnReturn: false }) }, files)
   const output = new Writable({
     write(chunk, encoding, callback) {
       input.write(chunk, encoding, callback)
@@ -24,7 +25,8 @@ function extract(options, files) {
       callback(error)
     }
   })
-  extraction.catch(error => output.destroy(error))
+  // Drain trailing padding so even a backpressured write can finish.
+  extraction.then(() => input.resume(), error => output.destroy(error))
   return output
 }
 

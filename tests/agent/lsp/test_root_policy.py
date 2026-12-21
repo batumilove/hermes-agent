@@ -5,6 +5,7 @@ edit-check entry point, never through the helpers.
 """
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from agent.lsp import eventlog
 from agent.lsp.manager import LSPService, _client_key
 from agent.lsp.servers import find_server_for_file
 from agent.lsp.workspace import clear_cache
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.agent.lsp.test_service import _install_mock_server, check_edit
 
 
@@ -50,19 +52,19 @@ def _service_from(lsp_cfg: dict) -> LSPService:
     return svc
 
 
-def test_data_root_skipped_but_nested_project_enabled(tmp_path, monkeypatch):
-    import asyncio
-
+@pytest.mark.parametrize("data_root", ["launch", "shared", "profile"])
+def test_profile_data_root_remains_excluded_after_leaving_scope(tmp_path, monkeypatch, data_root, caplog):
+    """The service can outlive the profile override that selected its data directories."""
     home = tmp_path / "data"
     profile = home / "profiles" / "example"
     profile.mkdir(parents=True)
-    (home / ".git").mkdir()
-    scratch = profile / "scratch.py"
+    root = profile if data_root == "profile" else home
+    (root / ".git").mkdir()
+    scratch = (profile if data_root == "launch" else root) / "scratch.py"
     scratch.touch()
     project = _git_repo(profile, "project")
-    monkeypatch.chdir(home)
-    monkeypatch.setenv("HERMES_HOME", str(profile))
-    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+    monkeypatch.chdir(home if data_root == "launch" else tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(profile if data_root == "launch" else tmp_path / "launcher"))
 
     token = set_hermes_home_override(profile)
     try:
@@ -70,10 +72,14 @@ def test_data_root_skipped_but_nested_project_enabled(tmp_path, monkeypatch):
     finally:
         reset_hermes_home_override(token)
     try:
-        assert not svc.enabled_for(str(scratch))
-        with patch.object(svc, "_spawn_client", side_effect=AssertionError("data root reached spawn")):
+        with caplog.at_level("INFO", logger=eventlog.event_log.name):
+            assert not svc.resolve_server(str(scratch)).runnable
+        if data_root != "launch":
+            assert "built-in" in caplog.text
+        with patch.object(svc, "_spawn_client", return_value=None) as spawn:
             assert asyncio.run(svc._get_or_spawn(str(scratch))) is None
-        assert svc.enabled_for(str(project / "x.py"))
+            spawn.assert_not_called()
+        assert svc.resolve_server(str(project / "x.py")).runnable
     finally:
         svc.shutdown()
 

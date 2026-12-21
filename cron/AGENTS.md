@@ -26,6 +26,12 @@ Hardening invariants — each guards a real failure; don't weaken without answer
 - Catch-up window = half the period, clamped to 120s–2h, or the job's `grace_minutes` when set
   (`0` = never catch up — a real value, never "unset": `0 == False`); 120s grace for missed
   one-shots.
+- **The re-run ladder covers the "never reached the model" classes, no more**
+  (`cron/unreachable_retry.py`): the gateway unavailable before submission, a transient
+  network/DNS failure, a provider rate limit answering the first call (HTTP 429), each with zero
+  completed model calls, plus a session store locked before any tool ran. Anything after a
+  completed model call is never re-run, because the run may already have had effects. The Codex
+  quota window stays with `quota_hold` and its own retry-after.
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
   *job pin → profile zone*, and every `next_run_at` write site must pass the pin (`cron/jobs.py`
   call sites, `quota_hold.plan_hold`, `unreachable_retry.will_retry`, `extra_fire.settle`); one missed site is a burst
