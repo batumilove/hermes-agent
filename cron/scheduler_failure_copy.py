@@ -24,15 +24,22 @@ _HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)
 _LEADING_EXC_TYPE = re.compile(r"^(?:[\w.]+\.)?([A-Z]\w*(?:Error|Timeout|Exception))\s*:")
 
 
+UNVERIFIED_COMPLETION = "unverified_completion"
+
+
 def classify_cron_failure_reason(text: str) -> str:
     """``FailoverReason`` value for a cron failure string (``"unknown"`` when unclassifiable).
 
     The scheduler only has ``str(exc)``, so the status code and exception type the classifier
     keys on are rebuilt from the text: a whole-token HTTP code after ``HTTP`` / ``Error code`` /
     ``status`` (a bare ``429`` inside a job id or hash never counts, #83188) and a leading
-    ``ReadTimeout:``-style type prefix."""
+    ``ReadTimeout:``-style type prefix. The completion verifier's verdict is a reason of its own:
+    its file names and tool errors are never read as a provider failure."""
+    from agent.completion_verifier import UNVERIFIED_SUMMARY_PREFIX
     from agent.error_classifier import classify_api_error
 
+    if UNVERIFIED_SUMMARY_PREFIX in text[:80]:
+        return UNVERIFIED_COMPLETION
     status = _HTTP_STATUS_IN_TEXT.search(text)
     type_name = _LEADING_EXC_TYPE.match(text)
     exc_cls = type(type_name.group(1), (Exception,), {}) if type_name else Exception
@@ -127,7 +134,9 @@ def _inherited_discontinued_login() -> tuple[str, str]:
 def provider_failure_notice(
     job_name: str, job_id: str, reason: str, *, backup_provider_phrase: str, provider: Any = None,
 ) -> Optional[str]:
-    """The notice for a provider-shaped ``reason``, or None when the reason is not one.
+    """The notice for a provider-shaped ``reason``, or None when the reason is not one
+    (an unclassified failure, or the completion verifier's :data:`UNVERIFIED_COMPLETION`, both
+    of which the scheduler reports in the generic notice).
     ``provider`` is the job's pinned slug (if any) so the auth action names its exact sign-in."""
     cause = _provider_failure_cause(reason)
     if cause is None:

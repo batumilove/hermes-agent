@@ -35,7 +35,7 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id')
+                 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'completion_verification')
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -45,14 +45,32 @@ _WHOLE_TEXT = ('final_response', 'pending_steer')
 BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous', 'message', 'unverified')
 STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
                      'free_plan_limit': ('org_id', 'billing_url')}
+# ``completion_verification`` (``agent/completion_verifier.py``) is the one structured field with a
+# list inside: the turn's verdict and its checks, each a small dict of scalars, is what the owner's
+# frame shows beside the reply and what cron and the gateway settle on.
+VERIFICATION_FIELDS = ('status', 'rounds', 'summary', 'checks')
+VERIFICATION_CHECK_FIELDS = ('kind', 'target', 'status', 'reason', 'state', 'detail')
 
 
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
 
 
+def _bounded(value):
+    return value[:4096] if isinstance(value, str) else value
+
+
 def _structured(key, value):
     return isinstance(value, dict) and not set(value) - set(STRUCTURED_FIELDS[key]) and all(map(_scalar, value.values()))
+
+
+def _verification(value):
+    checks = value.get('checks') if isinstance(value, dict) else None
+    return (isinstance(value, dict) and not set(value) - set(VERIFICATION_FIELDS)
+            and value.get('status') in ('verified', 'corrected', 'unverified') and type(value.get('rounds')) is int
+            and isinstance(checks, list) and all(
+                isinstance(check, dict) and not set(check) - set(VERIFICATION_CHECK_FIELDS) and all(map(_scalar, check.values()))
+                for check in checks))
 
 
 def result_frame(result):
@@ -63,6 +81,13 @@ def result_frame(result):
         if isinstance(block := result.get(key), dict):
             frame[key] = {k: v[:4096] if isinstance(v, str) else v for k, v in block.items()
                           if k in fields and (v is None or type(v) in (bool, int, float, str))}
+    if isinstance(verdict := result.get('completion_verification'), dict):
+        frame['completion_verification'] = {
+            **{k: _bounded(v) for k, v in verdict.items()
+               if k in VERIFICATION_FIELDS and k != 'checks' and (v is None or type(v) in (bool, int, float, str))},
+            'checks': [{k: _bounded(v) for k, v in check.items()
+                        if k in VERIFICATION_CHECK_FIELDS and (v is None or type(v) in (bool, int, float, str))}
+                       for check in verdict.get('checks', []) if isinstance(check, dict)]}
     return frame
 
 
@@ -73,7 +98,8 @@ def accept_result(result):
             or not isinstance(result.get('pending_steer', ''), (str, type(None)))
             or any(result.get(key) is not None and not _structured(key, result[key]) for key in STRUCTURED_FIELDS)
             or any(not _scalar(value) for key, value in result.items()
-                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS)):
+                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS and key != 'completion_verification')
+            or ('completion_verification' in result and not _verification(result['completion_verification']))):
         raise ValueError('invalid_worker_result')
     if result.get('silence_turn_id') is not None and (not isinstance(result['silence_turn_id'], str) or not result['silence_turn_id']):
         raise ValueError('invalid_worker_result')

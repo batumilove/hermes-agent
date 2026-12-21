@@ -428,6 +428,11 @@ def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
         from tools.context import hosted_tool_refusal
         if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
             return json.dumps({"error": refusal}, ensure_ascii=False)
+        guardrails = getattr(agent, "_tool_guardrails", None)
+        if guardrails is not None and (refusal := guardrails.call_refusal(name, args)) is not None:
+            # Inline tools skip the dispatch seam, so an installed call policy is applied here too.
+            from tools.results import GUARDRAIL_REFUSAL_KEY
+            return json.dumps({"error": refusal, GUARDRAIL_REFUSAL_KEY: True}, ensure_ascii=False)
         return call_with_arg_checks(
             registry.get_entry(name), coerce_tool_args(name, args), lambda checked: executor(agent, checked, ctx))
     return _exec

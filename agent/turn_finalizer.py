@@ -24,10 +24,12 @@ from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
 from agent.served_model import result_model_fields
 
-# Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
-# returned/live history to avoid role-alternation breaks; the assistant response is
-# real content and is not flagged. (#65919)
-_VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic")
+# Verification-continuation nudges (verify-on-stop / pre_verify / the completion verifier's
+# formatting repair) must be stripped from returned/live history to avoid role-alternation breaks;
+# the assistant response is real content and is not flagged. (#65919)
+_VERIFICATION_CONTINUATION_FLAGS = (
+    "_verification_stop_synthetic", "_pre_verify_synthetic", "_completion_verify_synthetic",
+)
 
 _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
 
@@ -84,6 +86,12 @@ def _record_kanban_budget_exhausted(
         logger.warning(
             "Failed to record budget-exhausted failure for task %s", kanban_task, exc_info=True
         )
+
+
+def _verification_field(verification: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The result's verdict slot, present only when the completion verifier settled one
+    (agent/completion_verifier.py): an objective the evidence contradicts is not a completed turn."""
+    return {"completion_verification": verification} if verification is not None else {}
 
 
 def _drop_verification_continuation_scaffolding(messages) -> None:
@@ -871,6 +879,15 @@ def finalize_turn(
         from agent.prompt_suggestion import score_previous_offer
         score_previous_offer(agent, messages)
 
+    # The completion verdict settles with the turn: an objective the evidence contradicts is not
+    # a completed turn, whatever the reply says (agent/completion_verifier.py). A verifier fault
+    # never costs the turn its answer.
+    from agent.completion_verifier import settle_turn_safely
+    final_response, completed, _verification = settle_turn_safely(
+        agent, final_response=final_response, completed=completed, task_id=effective_task_id,
+        applies=not failed and not interrupted,
+    )
+
     # Context engine observation hook: the turn finished with the finalized transcript.
     # Fail-open. ``_last_turn_usage`` is the last response's canonical usage dict, or
     # ``None`` on turns that never reached a provider response — by contract.
@@ -929,6 +946,7 @@ def finalize_turn(
             (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
         ).get("service_tier"),
         "session_id": agent.session_id,
+        **_verification_field(_verification),
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()

@@ -4358,6 +4358,26 @@ patches:
   tests:
   - scripts/run_tests.sh tests/agent/test_recovery_watchdog.py tests/gateway/test_session_authority.py tests/cron/test_cron_direct_api_call_watchdog.py tests/agent/test_turn_liveness_watchdog.py
   retirement: Remove when upstream binds provider recovery deadlines and settlement reporting to authorized turns.
+- id: completion-verifier
+  kind: core
+  rationale: Settle a turn as not completed when read-back contradicts what it claims to have written,
+    and repair formatting only, never repeating a write, command or send to prove a claim.
+  paths:
+  - agent/completion_verifier.py
+  - agent/conversation_compression_scaffolding.py
+  - agent/inline_tool_executors.py
+  - agent/managed_worker.py
+  - agent/turn_stop_gates.py
+  - cron/scheduler_turn_verdict.py
+  - session_rules/turns.py
+  - tests/agent/test_completion_verifier.py
+  - tests/gateway/fixtures/completion_verifier_probe.py
+  - tests/gateway/test_completion_verifier.py
+  - tests/gateway/test_managed_worker_result_usage.py
+  tests:
+  - scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/gateway/test_completion_verifier.py
+  retirement: Remove when upstream checks claimed file writes and JSON replies against tool evidence before
+    a turn settles and reports an unverified objective instead of a completed turn.
 
 - id: telegram-real-sdk-error-text-casing
   kind: compatibility

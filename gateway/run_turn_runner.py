@@ -1754,6 +1754,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             **{key: result[key] for key in ("current_turn_user_idx", "current_turn_message_uid", "current_turn_message_uids") if key in result},
             **usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
+            # The completion verdict (agent/completion_verifier.py) settles with the turn: cron and
+            # the message.complete frame read it from the stored result.
+            **({"completion_verification": result["completion_verification"]}
+               if isinstance(result.get("completion_verification"), dict) else {}),
         }
         previewed = result.get("response_previewed", False)
         viewer_meta = {}
