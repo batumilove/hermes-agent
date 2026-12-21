@@ -169,6 +169,12 @@ Likely a delivery target issue (see Delivery Failures above), no output, or a re
 **Job hangs or times out**
 The scheduler uses an inactivity-based timeout (default 600s, configurable via `HERMES_CRON_TIMEOUT` env var, `0` for unlimited). The agent can run as long as it's actively calling tools — the timer only fires after sustained inactivity. Long-running jobs should use scripts to handle data collection and deliver only the result.
 
+**`Completion not verified: ...`**
+The job's prompt asked for a file, or the reply claimed one, and read-back found it was never written, was removed later in the turn, or is not the JSON it claims to be. The model produced a reply, but the turn is recorded as not completed and the job fails on that one line. Fix the job's prompt or its skills so the file is actually written, or stop asking for it; the scheduler is not at fault. Only the job's own prompt is read, never the text of a loaded skill. The gateway log line `Completion verification turn=` lists the checks. See `docs/unattended-resumption.md`.
+
+**`HTTP 429: Rate limit reached`**
+The provider refused the run's first model call. The job re-runs by itself after 5, 15 and 30 minutes, then waits for its next scheduled time; nothing needs to be re-fired by hand. A 429 after a model call completed is not retried, because the run may already have had effects.
+
 ### Check 3: Lock contention
 
 The scheduler uses file-based locking to prevent overlapping ticks. If two gateway instances are running (or a CLI session conflicts with a gateway), jobs may be delayed or skipped.

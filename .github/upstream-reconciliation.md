@@ -752,11 +752,14 @@ The VM uses its explicit deploy branch below.
 
 ### Deploying accepted runtime fixes to the Hermes VM
 
-`hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
-The curated branch carries accepted `main` runtime changes and VM-specific fixes.
-It takes individual runtime backports and separately reviewed bulk ports. Keep the deploy
-history linear and retain the immutable source for each bulk import. Standalone docs, CI
-and ownership-only changes stay on the development branches.
+`hermes-vm` runs its gateway from a checkout that tracks `main` (since 2026-12-21; before
+that it moved between `main` and `deploy/hermes-vm-20261106`). The curated branch remains the
+line for a deliberate detour: it carries accepted `main` runtime changes and VM-specific fixes,
+takes individual runtime backports and separately reviewed bulk ports, and keeps its history
+linear with the immutable source for each bulk import. A bare `hermes update` updates whatever
+the checkout tracks and switches a parked checkout to `main`, so name `--branch` only when that
+switch is not wanted. Standalone docs, CI and ownership-only changes stay on the development
+branches.
 
 1. Compare current runtime files on `origin/main` and `origin/deploy/hermes-vm-20261106`.
    Check deployment provenance, retained VM changes and subsequent fixes before
@@ -769,20 +772,31 @@ and ownership-only changes stay on the development branches.
    Keep the immutable source branch reachable and run the affected tests and `python scripts/check`.
    For the Olympus bulk port and the deploy-only release pin, see [#562](https://github.com/batumilove/hermes-agent/pull/562)
    and [#563](https://github.com/batumilove/hermes-agent/pull/563).
-3. Update the VM. From the runtime checkout run
-   `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
-   refused on this checkout. Record the four local Kanban files before the update, including
-   the two untracked modules. The updater drains in-flight turns, auto-stashes and restores
-   local edits, and restarts the gateway and any affected dashboard.
+3. Update the VM. From the runtime checkout run `hermes update --yes`, which stays on `main`,
+   or `hermes update --yes --branch deploy/hermes-vm-20261106` for a deliberate detour; a bare
+   update from a parked branch switches to `main`, so never rely on it to stay put. Record the
+   four local Kanban files before the update, including the two untracked modules. The updater
+   drains in-flight turns, auto-stashes and restores local edits, and restarts the gateway and
+   any affected dashboard. An update stopped midway leaves an orphaned lifecycle lease
+   (`hermes lifecycle-lease inspect` prints `orphaned`); reconcile it with its exact hash,
+   owner token and purpose before the next update, and restart the gateway yourself at once,
+   because the stopped updater no longer will.
 4. Verify the checkout and the running gateway report the deploy SHA. Confirm a `success`
    update receipt under `~/.hermes/logs/update_receipts/`, an absent lifecycle lease, a cleared
    `.restart_pending.json`, and dashboard health. Compare the restored Kanban contents against
    the expected files from the rehearsal. Review the journal for unexpected restarts even when
-   the replacement process is active.
+   the replacement process is active: systemd's `Restart=always` can bring the gateway back
+   during a long dependency step, and an adapter whose install then races the half-written
+   runtime is parked (`WhatsApp bridge npm install failed`). Once the update has exited, a
+   `hermes gateway restart` with no flags, run when in-flight work reaches zero, brings it
+   back without interrupting a turn.
 5. Check the release and plugin environment. `hermes --version` should report the intended
    release as well as the deploy commit. For an imported release, the resolver needs the
    pinned annotated tag, its release commit, and the immutable import proof available locally.
    Verify dependency preparation in the selected PM environment. For tool drift, inspect the
    gateway service's `HERMES_RUNTIME_DIR` and its checkout's `pm/lock.json` before running a
    named `hermes pm install` in the owning store. The dashboard checkout uses a different pin
-   in the shared tool store.
+   in the shared tool store. The completion verifier (`docs/unattended-resumption.md`) is
+   opted in on the VM by the drop-in
+   `~/.config/systemd/user/hermes-gateway.service.d/96-completion-verifier.conf`
+   (`HERMES_COMPLETION_VERIFIER=1`); delete it and restart to switch the verifier off.
