@@ -161,7 +161,8 @@ starts no `workflow_run` workflow when it completes. This is why:
   `trusted-automation` for this repository only, with contents read and
   pull requests write. Only the PR creation command uses it. The generator
   stays read-only, and the repository-wide Actions setting for creating and
-  approving PRs can stay disabled. Restrict the environment to `main`
+  approving PRs can stay disabled. Enable squash merging and auto-merge
+  for the repository. Restrict the environment to `main`
   before storing credentials. If publication fails, check for an open
   `bot/js-autofix` PR before dispatching the workflow again on `main`.
 

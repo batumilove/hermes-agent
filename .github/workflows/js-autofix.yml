@@ -256,11 +256,21 @@ jobs:
               creator=$GH_TOKEN
             fi
             if [[ "$stale" == true ]]; then
-              gh pr close "$PR_NUM"
-            else
-              head=$(github_request git ls-remote origin "refs/heads/$BOT_BRANCH" | cut -f1)
+              # Another cleanup may have closed the PR or removed its branch.
+              current=$(github_request gh pr view "$PR_NUM" --json state,headRefOid --jq '[.state, .headRefOid] | @tsv')
+              read -r state current_head <<< "$current"
+              [[ "$current_head" == "$head" && ( "$state" == OPEN || "$state" == CLOSED ) ]] || {
+                echo "::error::Formatter PR changed during publication. Stopping."
+                exit 1
+              }
+              if [[ "$state" == OPEN ]]; then gh pr close "$PR_NUM"; fi
             fi
-            github_request git push --force-with-lease="refs/heads/$BOT_BRANCH:$head" origin HEAD:"refs/heads/$BOT_BRANCH"
+            remote=$(github_request git ls-remote origin "refs/heads/$BOT_BRANCH" | cut -f1)
+            [[ -z "$head" || -z "$remote" || "$remote" == "$head" ]] || {
+              echo "::error::Formatter branch changed during publication. Stopping."
+              exit 1
+            }
+            github_request git push --force-with-lease="refs/heads/$BOT_BRANCH:$remote" origin HEAD:"refs/heads/$BOT_BRANCH"
             head=$(git rev-parse HEAD)
             auto=false
             # gh pr create prints the PR URL. Extract the number from it
@@ -301,6 +311,7 @@ jobs:
 
             # Query structured results. The human-readable gh pr checks command
             # exits nonzero on failure, which can hide the failure under pipefail.
+            # Leave cancelled runs for runner retry and approvals for maintainers.
             summary=$(github_request gh pr view "$PR_NUM" --json state,headRefOid,mergeable,statusCheckRollup \
               --jq '[.state, .headRefOid, .mergeable, any(.statusCheckRollup[]?; .conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .state == "FAILURE" or .state == "ERROR")] | @tsv')
             read -r state head mergeable failed <<< "$summary"

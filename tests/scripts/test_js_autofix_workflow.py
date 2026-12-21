@@ -52,7 +52,7 @@ def repo(tmp_path):
     _git(work, "config", "user.name", "Test")
     _git(work, "config", "user.email", "test@example.com")
     for name in ("shared.ts", "fork file.ts", "package.json"):
-        (work / name).write_text("original\n")
+        (work / name).write_text(f"original {name}\n")
     _git(work, "add", ".")
     _git(work, "commit", "-qm", "upstream")
     (work / ".github").mkdir()
@@ -85,6 +85,7 @@ def test_upstream_only_formatting_is_a_noop_on_the_fork(tmp_path, repo):
 
 def test_shallow_checkout_fetches_only_the_recorded_pin(tmp_path, repo):
     shallow = tmp_path / "shallow"
+    _git(repo, "config", "uploadpack.allowFilter", "true")
     _git(repo, "clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
     pin = (shallow / ".github/upstream-base").read_text().strip()
     assert _git(shallow, "rev-list", "--all") == _git(shallow, "rev-parse", "HEAD")
@@ -94,6 +95,8 @@ def test_shallow_checkout_fetches_only_the_recorded_pin(tmp_path, repo):
     result = _run(tmp_path, shallow, _step("generate-patch", "Produce patch"))
     assert result.returncode == 0, result.stderr
     assert _git(shallow, "rev-parse", "FETCH_HEAD") == pin
+    old_blob = _git(repo, "rev-parse", f"{pin}:fork file.ts")
+    assert f"?{old_blob}" in _git(shallow, "rev-list", "--objects", "--missing=print", pin).splitlines()
     _git(shallow, "restore", ".")
     (shallow / "js-fix.patch").rename(tmp_path / "js-fix.patch")
     _git(shallow, "config", "user.name", "Test")
@@ -175,7 +178,7 @@ case "$1 $2" in
     test "$6" = --match-head-commit; test "$7" = "$(git rev-parse origin/$BOT_BRANCH)"
     test "${DENY_MERGE:-}" != yes ;;
   "pr view")
-    test "$3" = "$PR_NUM"
+    test "$3" = "$OPEN_PR"
     if [[ "$5" == state,headRefOid ]]; then
       jq -r "$7" <<< "$RECHECK"
     else
@@ -233,15 +236,31 @@ def test_identical_rerun_keeps_existing_commit_and_ci(tmp_path, repo, github, en
     assert _outputs(tmp_path) == {"number": "42", "head": old}
 
 
-def test_stale_pr_gets_a_new_opened_event_for_fresh_ci(tmp_path, repo, github):
+@pytest.mark.parametrize("state", ["OPEN", "CLOSED"])
+def test_stale_pr_gets_a_new_opened_event_for_fresh_ci(tmp_path, repo, github, state):
     _git(repo, "push", "-q", "origin", "HEAD^:refs/heads/bot/js-autofix")
     result = _run(
         tmp_path, repo, _step("apply-patch", PUBLISH),
         GH_TOKEN="normal", OPEN_PR="42", FORK_PR_TOKEN="publisher", AUTO="true",
+        RECHECK=json.dumps({"state": state, "headRefOid": _git(repo, "rev-parse", "HEAD^")}),
     )
     assert result.returncode == 0, result.stderr
-    assert github.read_text().splitlines() == ["pr list", "pr close", "pr create", "pr merge"]
+    close = ["pr close"] if state == "OPEN" else []
+    assert github.read_text().splitlines() == ["pr list", "pr view", *close, "pr create", "pr merge"]
     assert _outputs(tmp_path) == {"number": "123", "head": _git(repo, "rev-parse", "HEAD")}
+
+
+def test_changed_pr_is_never_closed_or_overwritten(tmp_path, repo, github):
+    _git(repo, "push", "-q", "origin", "HEAD^:refs/heads/bot/js-autofix")
+    original = _git(repo, "ls-remote", "origin")
+    result = _run(
+        tmp_path, repo, _step("apply-patch", PUBLISH),
+        GH_TOKEN="normal", OPEN_PR="42", FORK_PR_TOKEN="publisher",
+        RECHECK=json.dumps({"state": "OPEN", "headRefOid": "a" * 40}),
+    )
+    assert result.returncode != 0
+    assert github.read_text().splitlines() == ["pr list", "pr view"]
+    assert _git(repo, "ls-remote", "origin") == original
 
 
 def test_merge_error_remains_visible(tmp_path, repo, github):
