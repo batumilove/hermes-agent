@@ -759,10 +759,11 @@ patches:
   paths:
   - gateway/run_bootstrap.py
   - tests/gateway/test_bootstrap_scheduler_status.py
+  - tests/gateway/test_control_socket_portal_drain.py
   - tests/gateway/test_housekeeping_scheduler_status.py
   - gateway/status_components.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_bootstrap_scheduler_status.py tests/gateway/test_housekeeping_scheduler_status.py tests/gateway/test_external_drain_control.py
+  - scripts/run_tests.sh tests/gateway/test_bootstrap_scheduler_status.py tests/gateway/test_control_socket_portal_drain.py tests/gateway/test_housekeeping_scheduler_status.py tests/gateway/test_external_drain_control.py
   retirement: Remove when upstream startup and live control status share the same ticker handle.
 - id: mattermost-exact-fleet-mention-routing
   kind: compatibility
@@ -2628,6 +2629,7 @@ patches:
   - tests/gateway/test_multiplex_adapter_registry.py
   - tests/gateway/test_platform_reconnect.py
   - tests/gateway/test_recovery_supersession.py
+  - tests/gateway/test_restart_boot_claim_cancellation.py
   - tests/gateway/test_restart_resume_pending.py
   - tests/gateway/test_scale_to_zero_watcher.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -2651,7 +2653,7 @@ patches:
   - tests/gateway/test_profile_scope_offloop.py
   tests:
   - scripts/run_tests.sh tests/agent/test_async_utils.py tests/gateway/test_external_drain_control.py
-    tests/gateway/test_restart_resume_pending.py tests/gateway/test_platform_reconnect.py tests/gateway/test_startup_restart_race.py
+    tests/gateway/test_restart_boot_claim_cancellation.py tests/gateway/test_restart_resume_pending.py tests/gateway/test_platform_reconnect.py tests/gateway/test_startup_restart_race.py
     tests/gateway/test_multiplex_adapter_registry.py tests/gateway/test_api_server.py tests/gateway/test_adapter_connect_classification.py
     tests/gateway/test_multiplex_primary_token_scope.py tests/gateway/test_clarify_thread_followup_not_swallowed.py
     tests/gateway/test_scale_to_zero_watcher.py tests/gateway/test_async_session_db.py tests/gateway/test_session_db_recovery.py
@@ -3087,6 +3089,14 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
+- id: queue-hold-cancellation-test
+  kind: compatibility
+  rationale: Verify the durable queue hold once its tracked write finishes, even if the caller cancels and the turn settles first.
+  paths:
+  - tests/gateway/test_session_queue_hold.py
+  tests:
+  - scripts/run_tests.sh tests/gateway/test_session_queue_hold.py
+  retirement: Remove once the upstream cancellation test waits for the tracked hold before checking storage.
 - id: shared-daemon-fork-contract-port
   kind: compatibility
   rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup ownership handoff contracts in the shared daemon owners.
