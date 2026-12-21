@@ -435,7 +435,7 @@ class TestBudgetAndPersistence:
         with _judge(returns=("needs_user", "sign in first", False, None, False)):
             mgr.evaluate_after_turn("I need you to sign in.")
         with _judge(returns=("done", "signed in", False, None, False)):
-            mgr.evaluate_after_turn("I checked: the sign-in succeeds now.", count_reply_misses=False)
+            mgr.evaluate_after_turn("I checked: the sign-in succeeds now.", user_message="I signed in.", count_reply_misses=False)
         assert mgr.state.status == "active" and mgr.state.round == 0
         assert mgr.state.turns_used == 1   # the needs-user turn; the reply's blocker check spends none
         assert "round" not in mgr.status_line()

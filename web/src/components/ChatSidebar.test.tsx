@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react'
+import { act, Profiler, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,7 +12,12 @@ import { ChatSidebar } from './ChatSidebar'
 
 const apiMocks = vi.hoisted(() => ({
   buildWsUrl: vi.fn(async () => 'ws://localhost/api/events?channel=chat-1'),
+  getConfig: vi.fn(async (_profile?: string) => ({ agent: { reasoning_effort: 'low' } })),
+  getModelOptions: vi.fn(async (_profile?: string) => ({
+    providers: [{ slug: 'example', capabilities: { 'test/model': { persistent_reasoning: true } } }]
+  })),
   getModelInfo: vi.fn(async () => ({
+    provider: 'example',
     capabilities: { supports_reasoning: false },
     model: 'test/model'
   }))
@@ -50,7 +55,7 @@ vi.mock('react-router', () => ({
 
 vi.mock('@/lib/api', () => ({
   HERMES_BASE_PATH: '',
-  api: { getModelInfo: apiMocks.getModelInfo },
+  api: { getConfig: apiMocks.getConfig, getModelInfo: apiMocks.getModelInfo, getModelOptions: apiMocks.getModelOptions },
   buildWsUrl: apiMocks.buildWsUrl
 }))
 vi.mock('@/lib/dashboard-auth-reload', () => ({
@@ -77,8 +82,13 @@ vi.mock('@/components/ModelPickerDialog', () => ({
 vi.mock('@/components/ModelReloadConfirm', () => ({
   ModelReloadConfirm: () => null
 }))
-vi.mock('@/components/ReasoningPicker', () => ({
-  ReasoningPicker: () => null
+vi.mock('@nous-research/ui/ui/components/select', () => ({
+  Select: ({ children, value }: { children: ReactNode; value: string }) => (
+    <select value={value} onChange={() => {}}>{children}</select>
+  ),
+  SelectOption: ({ children, value }: { children: ReactNode; value: string }) => (
+    <option value={value}>{children}</option>
+  )
 }))
 vi.mock('@nous-research/ui/ui/components/button', () => ({
   Button: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => (
@@ -166,9 +176,13 @@ beforeEach(() => {
   FakeWebSocket.instances = []
   gatewayMocks.lastSocketClose = null
   vi.clearAllMocks()
+  apiMocks.getConfig.mockReset()
+  apiMocks.getModelInfo.mockReset()
+  apiMocks.getModelOptions.mockReset()
   apiMocks.buildWsUrl.mockReset()
   apiMocks.buildWsUrl.mockResolvedValue('ws://localhost/api/events?channel=chat-1')
   reloadMocks.maybeReloadForLoopbackWsAuthFailure.mockReturnValue(true)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('WebSocket', FakeWebSocket)
 })
 
@@ -176,6 +190,58 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   container?.remove()
   vi.unstubAllGlobals()
+})
+
+describe('ChatSidebar model capabilities', () => {
+  beforeEach(() => {
+    apiMocks.getModelInfo.mockResolvedValue({
+      capabilities: { supports_reasoning: true },
+      model: 'test/model',
+      provider: 'example'
+    })
+  })
+
+  it('keeps Persistent scoped to the profile that confirmed it', async () => {
+    apiMocks.getModelOptions.mockImplementation(async profile => ({
+      providers: [{ slug: 'example', capabilities: { 'test/model': { persistent_reasoning: profile === 'first' } } }]
+    }))
+    const offers: boolean[] = []
+    const sidebar = (profile: string) => (
+      <Profiler id="sidebar" onRender={() => offers.push(!!container.querySelector('option[value="persistent"]'))}>
+        <ChatSidebar channel="chat-1" profile={profile} />
+      </Profiler>
+    )
+    await render(sidebar('first'))
+    expect(offers.at(-1)).toBe(true)
+
+    offers.length = 0
+    await act(async () => root.render(sidebar('second')))
+    expect(offers.length).toBeGreaterThan(0)
+    expect(offers).not.toContain(true)
+  })
+
+  it('ignores late settings and capabilities from the previous profile', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    apiMocks.getConfig.mockImplementation(async profile => {
+      if (profile !== 'first') return { agent: { reasoning_effort: 'low' } }
+      await pending
+      return { agent: { reasoning_effort: 'high' } }
+    })
+    apiMocks.getModelOptions.mockImplementation(async profile => {
+      if (profile !== 'first') return { providers: [] }
+      await pending
+      return { providers: [{ slug: 'example', capabilities: { 'test/model': { persistent_reasoning: true } } }] }
+    })
+    await render(<ChatSidebar channel="chat-1" profile="first" />)
+    expect(apiMocks.getConfig).toHaveBeenCalledWith('first')
+    expect(apiMocks.getModelOptions).toHaveBeenCalledWith('first')
+    await act(async () => root.render(<ChatSidebar channel="chat-1" profile="second" />))
+    expect(container.querySelector('select')?.value).toBe('low')
+    await act(async () => finish())
+    expect(container.querySelector('select')?.value).toBe('low')
+    expect(container.querySelector('option[value="persistent"]')).toBeNull()
+  })
 })
 
 describe('ChatSidebar event socket', () => {
@@ -215,6 +281,7 @@ describe('ChatSidebar event socket', () => {
   it('shows the PTY runtime model after a fallback swap (#54509)', async () => {
     apiMocks.getModelInfo.mockResolvedValue({
       capabilities: { supports_reasoning: false },
+      provider: 'example',
       model: 'configured-primary'
     })
 
@@ -244,6 +311,7 @@ describe('ChatSidebar event socket', () => {
   it('keeps showing the configured model until the PTY reports a runtime one', async () => {
     apiMocks.getModelInfo.mockResolvedValue({
       capabilities: { supports_reasoning: false },
+      provider: 'example',
       model: 'configured-primary'
     })
 

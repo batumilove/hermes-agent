@@ -17,7 +17,7 @@ from persistence.authority.checkpoints import (
 from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, admit, claim, failing_write, settle
 from tests.persistence_sqlite.authority._checkpoint_support import (
-    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, child_step, claimed_with_follower, dispatch,
+    CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, child_step, claimed_with_follower, complete_child, dispatch,
     effect_step, expiring_write, read_step, register_plan, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
@@ -179,6 +179,19 @@ def test_register_reads_the_clock_inside_each_transaction(seeded, monkeypatch):
 # ── record ────────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize("foreign", [True, False])
+def test_record_refuses_a_foreign_or_oversized_child_result(seeded, foreign):
+    _, store, claimed = seeded(_one_claim_with_plan([child_step("d-1")]))
+    dispatch(store, "d-1", session="other-session" if foreign else SESSION, state="completed",
+             result=CHILD_RESULT if foreign else {"answer": "x" * CHECKPOINT_VALUE_MAX_BYTES})
+    with pytest.raises(AuthorityRefusal) as exc:
+        store.checkpoints.record(epoch=EPOCH, admission_id=claimed["admission_id"], generation=claimed["generation"],
+                                 step=0, now=NOW)
+    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
+    if foreign:
+        assert exc.value.detail == "delegation d-1 is not bound to the plan's session"
+
+
 def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded, backend, scope_a):
     _path, store, claimed = seeded(_one_claim_with_plan([read_step("inventory", b"items"), child_step("d-1")]))
     admission_id, generation = claimed["admission_id"], claimed["generation"]
@@ -212,20 +225,11 @@ def test_record_writes_verified_checkpoints_in_order_under_the_live_claim(seeded
         record(0, b"another")
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "value")
     # A child records only what the delegation ledger completed from the plan's own session.
-    dispatch(store, "d-1", session="other-session", state="completed", result=CHILD_RESULT)
-    with pytest.raises(AuthorityRefusal) as exc:
-        record(1)
-    assert (exc.value.reason, exc.value.field, exc.value.detail) == (
-        "admission_conflict", "ledger", "delegation d-1 is not bound to the plan's session")
-    dispatch(store, "d-1", state="completed", result={"answer": "x" * CHECKPOINT_VALUE_MAX_BYTES})
+    dispatch(store, "d-1")
     with pytest.raises(AuthorityRefusal) as exc:
         record(1)
     assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
-    dispatch(store, "d-1")  # replaced by a fresh dispatch: running again
-    with pytest.raises(AuthorityRefusal) as exc:
-        record(1)
-    assert (exc.value.reason, exc.value.field) == ("admission_conflict", "ledger")
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    complete_child(store, "d-1", result=CHILD_RESULT)
     recorded = record(1)
     assert (recorded.state, recorded.digest) == ("recorded", hashlib.sha256(CHILD_BYTES).hexdigest())
     # A read takes a value and a child takes none.
@@ -354,7 +358,7 @@ def test_extend_appends_to_the_live_plan_and_the_resume_crosses_the_new_steps(se
         assert _extend(store, claimed, [child_step("d-2"), read_step("inventory")]) == grown
     assert counts == {"write": 0} | PRECHECK
     # Both children complete and the owner is lost: the restart recovers each step by its own evidence.
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    complete_child(store, "d-1", result=CHILD_RESULT)
     dispatch(store, "d-2", state="completed", result={"answer": "second", "task_index": 1})
     epoch = restart(store, backend, scope_a)
     assert store.admissions.recover(epoch=epoch) == 1

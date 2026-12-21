@@ -23,7 +23,7 @@ from persistence.core.errors import StaleFenceKind
 from tests.persistence_sqlite.authority._admission_support import EPOCH, InjectedFailure, failing_write
 from tests.persistence_sqlite.authority._checkpoint_support import (
     CHECKPOINT_TABLES, CHILD_RESULT, EXPIRES, LEDGER_TABLES, NOW, SESSION, artifacts_of, child_step, claimed_with_follower,
-    dispatch, effect_step, expiring_write, first_write_barrier, plan_of, read_step, register_plan, resume, restart, rows)
+    complete_child, dispatch, effect_step, expiring_write, first_write_barrier, plan_of, read_step, register_plan, resume, restart, rows)
 from tests.persistence_sqlite.authority._support import AUTHORITY_TABLES, counted_transactions, dump
 
 EVERY_TABLE = AUTHORITY_TABLES + CHECKPOINT_TABLES + LEDGER_TABLES
@@ -173,7 +173,7 @@ def test_lost_child_response_records_the_ledger_result_without_a_second_dispatch
     # Running or never dispatched: nothing is certain, so nothing is recorded and nothing is repeated.
     assert resume(store, claimed) == ResumeOutcome("hold", 0, "uncertain")
     assert _steps(path) == []
-    dispatch(store, "d-1", state="completed", result=CHILD_RESULT)
+    complete_child(store, "d-1", result=CHILD_RESULT)
     # The live owner recovers the verified completion itself; the ledger's result text is the artifact.
     recorded = store.checkpoints.record(epoch=EPOCH, admission_id=admission_id, generation=generation, step=0, now=NOW)
     assert (recorded.state, recorded.digest) == ("recorded", hashlib.sha256(CHILD_BYTES).hexdigest())
@@ -185,7 +185,13 @@ def test_lost_child_response_records_the_ledger_result_without_a_second_dispatch
     assert store.admissions.get(admission_id=admission_id).status == "started"
 
 
-def test_a_child_dispatched_from_another_session_is_not_this_plans_result(seeded, backend, scope_a):
+@pytest.mark.parametrize("foreign", [
+    {"session": "other-session", "key": "unrelated"},
+    {"session": "", "parent": None},
+    {"session": "other-session", "key": "agent:main:telegram:dm:4242:s1"},
+    None,
+])
+def test_only_a_child_dispatched_for_this_session_can_resume_the_plan(seeded, backend, scope_a, foreign):
     def seed(db, epoch):
         claimed = claimed_with_follower(db, epoch, follower=False)
         register_plan(db, claimed, [child_step("d-origin"), child_step("d-parent"), child_step("d-both")])
@@ -197,12 +203,12 @@ def test_a_child_dispatched_from_another_session_is_not_this_plans_result(seeded
     # A completed delegation with a planned id but another session's: not this plan's child, so uncertain. A routing
     # key ending in the plan's session id is a chat route, not a binding, and a dispatch with no session id at all
     # is ambiguous.
-    for foreign in ({"session": "other-session"}, {"session": "", "parent": None},
-                    {"session": "other-session", "key": "agent:main:telegram:dm:4242:s1"}):
+    if foreign is not None:
         dispatch(store, "d-origin", state="completed", result=CHILD_RESULT, **foreign)
         before = dump(path, EVERY_TABLE)
         assert resume(store, claimed, epoch=epoch) == ResumeOutcome("hold", 0, "uncertain"), foreign
         assert dump(path, EVERY_TABLE) == before
+        return
     # The plan's own session recovers its child by the session to wake, by the waiting parent alone, or by both.
     dispatch(store, "d-origin", state="completed", result=CHILD_RESULT, session=SESSION)
     dispatch(store, "d-parent", state="completed", result=CHILD_RESULT, session="", parent=SESSION)

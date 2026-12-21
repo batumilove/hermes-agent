@@ -34,6 +34,51 @@ The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
 
+# Upstream reconciliation candidate, 2026-12-21
+
+This candidate combines fork `main` at `04e2ca055dc5872f7c5227dfe6399babc2187353` with
+official upstream `02b8f3353462c1c459ea987b9c665aba91518ca3`, advancing the recorded base
+from `0769d6c829d9d38e21cc2e1c7c16a8ee185181ec`. The immutable source records the official
+parent; the linear review import carries the same tree and a version-2 receipt in a separate
+commit. Keep the source ref reachable after the review lands.
+
+The fork's `main` delta since the previous base is reconciled with the upstream changes,
+including the controller's non-generated batch ownership check (#675), the contributor
+email map (#676), Telegram gateway test documentation (#677), completion verification
+before a turn settles (#678), and the contributor email guidance (#684).
+The verifier retains #686, which excludes skill reference material and injected
+cron context when identifying the files the user requested. A cron run that the
+verifier marks as unverified now includes the verdict and warning in the completion
+event (#688). The managed worker test from #690 checks the same verdict
+in the saved receipt and completion event, with a successful turn as the control.
+Retained fork contracts include the bounded off-loop startup resume (its async
+scheduler is now awaited by the authorization mixin and recovery tests),
+bounded ACP shutdown, never-inline delegation capacity refusal, and goal/blocker verification
+semantics. Upstream now pins `browser-harness==0.1.16` with compatible Pillow metadata, so
+the fork's vendored `0.1.13+hermes.1` wheel and `pm/vendor/` are retired. The pnpm
+dependency hash is refreshed for the upstream lockfile. The WhatsApp bridge uses the
+matching upstream manifest and lockfile. For source checkouts the verified release
+is v1.0.8, an annotated upstream tag on the history leading to this batch. Make
+its tag object, release commit and immutable source available before the offline
+version check so plugin compatibility uses the correct release.
+
+The candidate also carries the PM generation permission fix from #680. A refused
+manual cron run settles its unstarted execution and restores only the matching claim.
+A delegation whose withdrawal is uncertain retains its original owner. Telegram
+approval retries carry the original audience. A goal awaiting a reply requires a new
+human message. Delivery recovery and read-only operator queries use the persistence
+admin interface, so the live-store import guard needs no exception. The dashboard
+ties the Persistent option to the current model lookup. Switching profiles hides
+the previous grant immediately, even if the old catalog request finishes late.
+
+The plugin identity test caches parsed versions by manifest text for each plugin.
+Every case still scans its own installation. The case count and timeout are unchanged.
+
+Local validation covered the reconciliation suites, goal and delegation tests, gateway
+recovery and session authority tests, completion verifier tests, persistence holder and
+profile-state tests, `scripts/boundary_lint.py --check`, and
+`scripts/check_fork_delta.py --official-tip 02b8f3353462c1c459ea987b9c665aba91518ca3`.
+
 # Upstream reconciliation candidate, 2026-12-13
 
 This candidate combines fork `main` at `463bbd8f2156` (including #569) with

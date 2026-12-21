@@ -115,8 +115,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 
 ## Rules that apply everywhere
 
-- **Use the included updater.** See `apps/docs/content/en/getting-started/updating.md`
-  § Mandatory update path. Ordinary updates need no custom controller.
+- Use the [included updater](apps/docs/content/en/getting-started/updating.md).
 - **No defensive clutter:** no wrappers or `try/except: pass` around code that cannot fail, no flags
   nobody sets, no dead code wired in without E2E proof. Comments keep the WHY, cut the WHAT.
 - **Never infer process identity from argv substrings;** use
@@ -129,6 +128,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
   explicitly; `os.environ`, module globals and import-time values hold the launch profile's, so an
   unbound read is a silent default-profile leak. Binding points and seams: `gateway/AGENTS.md`
   § Profile scope (HX002/HX004/HX005/HX012, PS-P05/P06).
+- **state.db only via `persistence_assembly`** (`persistence/AGENTS.md`).
 - **Machine facts and executable lookup go through `hermes_platform`.**
 - **Dependencies carry upper bounds** (`>=floor,<next_major`; git URLs and Actions pinned to a SHA);
   after editing `pyproject.toml` run `hermes pm lock` and commit `uv.lock`; never mutate a Hermes

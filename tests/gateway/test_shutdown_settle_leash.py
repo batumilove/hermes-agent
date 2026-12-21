@@ -55,6 +55,7 @@ async def test_acp_shutdown_uses_workers_and_skips_scan_when_out_of_time(budget)
     receipt = SimpleNamespace(policy={"source": "acp"}, entry={"session_id": "target"})
     bindings = SimpleNamespace(
         local_session_ids=lambda *, open_source: record(open_source, ["local"]),
+        acp_session_ids=lambda: record("origins", ["local"]),
         receipt=lambda sid: record("read", receipt),
         end_idle=lambda **kw: record(kw["target_id"], 1),
     )
@@ -63,7 +64,7 @@ async def test_acp_shutdown_uses_workers_and_skips_scan_when_out_of_time(budget)
         runner=runner, sessions={}, epoch=1, persistence=SimpleNamespace(bindings=bindings),
     )
     await settle_gateway_runtime(runner, budget=budget)
-    expected = [("acp", False), ("read", False), ("target", False)] if budget is None else []
+    expected = [("acp", False), ("origins", False), ("read", False), ("target", False)] if budget is None else []
     assert calls == [*expected, ("revoke", True)]
 
 
@@ -74,6 +75,7 @@ async def test_acp_sweep_leaves_viewed_and_non_acp_receipts_alone():
     ended = []
     bindings = SimpleNamespace(
         local_session_ids=lambda *, open_source: ["viewed", "other", "idle"],
+        acp_session_ids=lambda: ["viewed", "other"],
         receipt=lambda sid: SimpleNamespace(
             policy={"source": "cli" if sid == "other" else "acp"}, entry={"session_id": sid + "-target"},
         ),

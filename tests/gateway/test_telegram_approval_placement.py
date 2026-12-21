@@ -71,9 +71,10 @@ async def test_receipt_and_anchored_retry(adapter, caplog, stale):
     if stale:
         adapter._bot.send_message.side_effect = [BadRequest("Message thread not found"), message()]
     with caplog.at_level(logging.INFO):
-        result = await send(adapter, allow_permanent=False, allow_session=False)
+        result = await send(adapter, allow_permanent=False, allow_session=False, audience="Only the requester")
     calls = [c.kwargs for c in adapter._bot.send_message.await_args_list]
     assert [c.get("message_thread_id") for c in calls] == ([TOPIC, None] if stale else [TOPIC])
+    assert all("Only the requester" in c["text"] for c in calls)
     assert all(c["reply_to_message_id"] == ANCHOR and not c.get("direct_messages_topic_id") for c in calls)
     assert all(c.get("allow_sending_without_reply") is False for c in calls)
     assert [b.callback_data.split(":")[1] for row in calls[-1]["reply_markup"].inline_keyboard
@@ -266,7 +267,9 @@ async def test_long_preview_detail_cannot_escape_to_root_or_enable_unseen_choice
 @pytest.mark.asyncio
 async def test_forum_approval_keeps_existing_control_routing(adapter):
     adapter._bot.send_message.side_effect = [BadRequest("Message thread not found"), message(chat_id=-991)]
-    result = await adapter.send_exec_approval("-991", "inert", "group", metadata={"thread_id": str(TOPIC)})
+    result = await adapter.send_exec_approval(
+        "-991", "inert", "group", metadata={"thread_id": str(TOPIC)}, audience="Only administrators")
+    assert all("Only administrators" in c.kwargs["text"] for c in adapter._bot.send_message.await_args_list)
     assert result.success
     assert [c.kwargs.get("message_thread_id") for c in adapter._bot.send_message.await_args_list] == [TOPIC, None]
 

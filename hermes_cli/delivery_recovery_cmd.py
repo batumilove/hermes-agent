@@ -9,8 +9,9 @@ import argparse
 import json
 from pathlib import Path
 import re
-import sqlite3
 import sys
+
+from persistence import PersistenceError
 
 
 def cmd_delivery_recovery(args: argparse.Namespace) -> int:
@@ -38,7 +39,7 @@ def cmd_delivery_recovery(args: argparse.Namespace) -> int:
                 dry_run=not args.apply)
         result['profile_home'] = str(home)
         result['obligation_id'] = args.obligation_id
-    except (OSError, ValueError, sqlite3.Error):
+    except (OSError, ValueError, PersistenceError):
         # Do not disclose private DB errors, trigger text, or payloads.
         print('Recovery refused; confirm profile, inspect the exact obligation, '
               'and review its fingerprint, owner and state.', file=sys.stderr)

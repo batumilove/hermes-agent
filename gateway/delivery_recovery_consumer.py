@@ -3,13 +3,13 @@
 import asyncio
 from functools import partial
 from pathlib import Path
-import sqlite3
 
 from agent.runtime_scope import bind_state, scope_for_profile
 from gateway import delivery_recovery as recovery
 from gateway.config import Platform
+from persistence import PersistenceError
 
-_DB_ERRORS = (ValueError, sqlite3.Error, OSError, RuntimeError)
+_DB_ERRORS = (ValueError, PersistenceError, OSError, RuntimeError)
 
 
 def _admitted(runner):
@@ -26,22 +26,14 @@ async def _db_call(runner, operation, *args, **kwargs):
 
 
 def _read_requests(db_path, after):
-    with recovery._connection(db_path) as (_, conn):
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_recovery_requests'").fetchone():
-            return [], ''
-        has_executions = conn.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_recovery_executions'").fetchone()
-        unspent = ('''AND NOT EXISTS (SELECT 1 FROM delivery_recovery_executions e
-            WHERE e.request_id=r.request_id)''' if has_executions else '')
-        rows = [dict(row) for row in conn.execute('''SELECT r.request_id, r.obligation_id
-            FROM delivery_recovery_requests r
-            JOIN delivery_obligations o ON o.obligation_id=r.obligation_id
-            WHERE r.request_id > ? ''' + unspent + ''' ORDER BY r.request_id LIMIT 32''', (after,))]
+    with recovery._connection(db_path) as (_, tx):
+        rows = tx.pending_requests(after)
     return rows, rows[-1]['request_id'] if len(rows) == 32 else ''
 
 
 def _read_receipt(db_path, obligation_id):
-    with recovery._connection(db_path) as (path, conn):
-        receipt, _, _ = recovery._snapshot(path, conn, obligation_id)
+    with recovery._connection(db_path) as (path, tx):
+        receipt, _, _ = recovery._snapshot(path, tx, obligation_id)
         return receipt
 
 

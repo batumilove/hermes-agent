@@ -273,7 +273,7 @@ async def test_shutdown_slow_receipt_scan_cannot_block_ticket_revocation(monkeyp
     def slow_ids(*, open_source):
         released.wait(1)
         return []
-    bindings = SimpleNamespace(local_session_ids=slow_ids)
+    bindings = SimpleNamespace(local_session_ids=slow_ids, acp_session_ids=list)
     monkeypatch.setattr(acp, 'authority_persistence', lambda a: SimpleNamespace(bindings=bindings))
     authority = SimpleNamespace(sessions={}, _bot_receipt_tasks=set())
     runner = SimpleNamespace(session_authority=authority,
