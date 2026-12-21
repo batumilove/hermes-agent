@@ -9,7 +9,8 @@ function extract(options) {
   if (options.file) return tar.extract(options)
   // pacote listens for end; node-gyp waits for a completed Writable.
   const input = new PassThrough()
-  const done = tar.extract({ ...options, input })
+  // Tar can return at the archive terminator before the producer finishes.
+  const done = tar.extract({ ...options, input: input.iterator({ destroyOnReturn: false }) })
   const sink = new Writable({
     write(chunk, encoding, callback) {
       input.write(chunk, encoding, callback)
@@ -17,7 +18,7 @@ function extract(options) {
     final(callback) {
       input.end()
       done.then(() => {
-        sink.emit('end')
+        if (!sink.destroyed) sink.emit('end')
         callback()
       }, callback)
     },
@@ -26,7 +27,8 @@ function extract(options) {
       callback(error)
     },
   })
-  done.catch(error => sink.destroy(error))
+  // Drain trailing padding so even a backpressured write can finish.
+  done.then(() => input.resume(), error => sink.destroy(error))
   return sink
 }
 
