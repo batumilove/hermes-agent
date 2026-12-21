@@ -4370,13 +4370,16 @@ patches:
   - agent/managed_worker.py
   - agent/turn_stop_gates.py
   - cron/scheduler_turn_verdict.py
+  - gateway/session_cron.py
   - session_rules/turns.py
   - tests/agent/test_completion_verifier.py
   - tests/gateway/fixtures/completion_verifier_probe.py
+  - tests/cron/test_cron_run_verdict.py
   - tests/gateway/test_completion_verifier.py
   - tests/gateway/test_managed_worker_result_usage.py
+  - tests/gateway/test_session_cron.py
   tests:
-  - scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/gateway/test_completion_verifier.py
+  - scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/gateway/test_completion_verifier.py tests/cron/test_cron_run_verdict.py tests/gateway/test_session_cron.py
   retirement: Remove when upstream checks claimed file writes and JSON replies against tool evidence before
     a turn settles and reports an unverified objective instead of a completed turn.
 
