@@ -714,6 +714,54 @@ def test_a_claim_that_stood_when_the_round_opened_outlives_a_reworded_answer(wor
         ("claim", "notes.md", "claim_without_evidence")]
 
 
+# --- what the person asked for, as opposed to what the run wrapped around it -----------------
+
+_MARKER = "The user has provided the following instruction alongside the skill invocation: "
+_CRON_HINT = "[IMPORTANT: You are running as a scheduled cron job. DELIVERY: Your final response will be delivered.]\n\n"
+_RUN_TIME = "[CURRENT RUN TIME: Monday, 2026-12-21 09:30 MSK (+04:00)]\n\n"
+
+
+def test_a_skill_scaffold_is_reference_material_not_a_request(workspace):
+    """A loaded skill documents how to build a tool; the person asked for an audit report."""
+    scaffold = ("[IMPORTANT: The user has invoked the hermes-agent skill.]\n"
+                "## Adding a tool\nCreate `tools/your_tool.py` and register it in `toolsets.py`. "
+                "Add its CLI to `cli.py`. Reply in JSON.\n\n" + _MARKER)
+    agent = _agent()
+    request = scaffold + _CRON_HINT + _RUN_TIME + "Audit the installed plugins and report what you find."
+    assert _judge(agent, "Every enabled plugin is healthy.", request) is None
+    _reply, completed, block = _settle(agent, "Every enabled plugin is healthy.")
+    assert (completed, block) == (True, None)  # nothing to check: no verdict block at all
+
+
+def test_a_cron_fire_reads_only_the_jobs_own_prompt(workspace):
+    """The hint, the run-time line, a previous run's output, the notepad and a run-context section
+    are not the request; the job's own words still are."""
+    target = workspace / "reports" / "week.md"
+    request = (_CRON_HINT + _RUN_TIME
+               + "## Your previous run's output\nThe previous answer is context.\n\n```\nWrite `~/research/grpo.md`\n```\n\n"
+               "## Job notepad (persistent across runs)\nUpdate it via the CLI.\n\n- last: ok\n\n"
+               "Write the weekly summary to `reports/week.md`.\n\n## Run Context\nCreate `extra.md` and save `notes.md`.")
+    assert cv.requested_deliverables(cv._user_authored(request)) == ["reports/week.md"]
+    missing = _agent()
+    assert _judge(missing, "Done.", request) is None  # no file tool wrote it, so there is no round to open
+    _reply, completed, block = _settle(missing, "Done.")
+    assert completed is False and [(c["kind"], c["target"], c["reason"]) for c in block["checks"]] == [
+        ("deliverable", "reports/week.md", "not_written")]
+    target.parent.mkdir(parents=True)
+    target.write_text("# Week\n")
+    agent = _agent(_turn_file_mutation_paths={str(target)})
+    assert _judge(agent, "Weekly summary written.", request) is None
+    _reply, completed, block = _settle(agent, "Weekly summary written.")
+    assert (completed, block["status"]) == (True, "verified")
+    assert [check["target"] for check in block["checks"]] == ["reports/week.md"]
+
+
+def test_fenced_examples_in_a_request_are_not_deliverables(workspace):
+    """A request that shows a file's content in a fence is judged by its prose, not by the fence."""
+    request = "Summarise the config below.\n\n```yaml\n# create notes.md\n```\n"
+    assert cv.requested_deliverables(cv._user_authored(request)) == []
+
+
 # --- settlement outside the loop: cron and the gateway frame -------------------------------
 
 def _unverified():
