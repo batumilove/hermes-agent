@@ -1194,6 +1194,7 @@ patches:
   - .github/workflows/docker.yml
   - .github/workflows/nix.yml
   - tests/ci/test_gha_expr.py
+  - tests/ci/test_cache_write_scopes.py
   - .github/workflows/rust-tests.yml
   - .github/workflows/tests-os.yml
   - .github/workflows/tests.yml
@@ -1761,6 +1762,8 @@ patches:
   - tests/agent/subagents/test_subagent_steer.py
   - tests/agent/subagents/test_delegate_cost_footer.py
   - tests/agent/subagents/test_delegate_fallback_matrix.py
+  - tests/agent/subagents/test_delegate_admission_failure.py
+  - tests/agent/subagents/test_delegate_build_children_cleanup.py
   - agent/subagents/continuation.py
   - agent/subagents/registry.py
   - tests/tools/test_delegate_continue.py
@@ -2212,6 +2215,7 @@ patches:
   - agent/tool_executor_display.py
   - agent/side_effect_evidence.py
   - agent/tool_executor.py
+  - agent/tool_batch_publication.py
   - agent/turn_finalizer.py
   - gateway/session.py
   - hermes_state.py
@@ -2566,6 +2570,7 @@ patches:
   - tests/gateway/test_external_drain_control.py
   - gateway/run_startup.py
   - gateway/run_startup_recovery.py
+  - gateway/authz_mixin.py
   - hermes_cli/web_server.py
   - tests/gateway/test_webapp_address_wait.py
   tests:
@@ -2791,6 +2796,7 @@ patches:
   - tests/agent/test_credential_pool_nous_refresh_stampede.py
   - tests/hermes_cli/test_proxy.py
   - agent/credential_pool_leases.py
+  - agent/credential_pool/pool.py
   - agent/client_lifecycle.py
   - tests/agent/test_auxiliary_credentials_refresh.py
   - tests/agent/test_credential_pool_lease_refresh_reselect.py
@@ -2811,6 +2817,7 @@ patches:
     another model tool.
   paths:
   - hermes_cli/state_db_cmd.py
+  - scripts/ci/state_db_access_allowlist.tsv
   - tests/hermes_cli/test_state_db_cmd.py
   - tests/tools/test_live_state_db_guard.py
   - tests/tools/test_terminal_tool.py
@@ -4391,3 +4398,32 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_stale_callback.py
   retirement: Remove when upstream Telegram error-text assertions tolerate PTB's capitalized
     descriptions with the real SDK installed.
+
+- id: linux-platform-attr-ty-suppressions
+  kind: compatibility
+  rationale: Suppress the pinned type checker's missing-attribute diagnostics for Linux-only
+    socket and OS attributes (SO_PEERCRED, O_PATH) in upstream-owned modules, with the
+    repository's existing Linux-only reason comments; comment-only exclusions that keep the
+    fork's ty lane green on non-Linux hosts without changing runtime behavior.
+  paths:
+  - agent/managed_worker_detach/channel.py
+  - gateway/session_detached_workers.py
+  - terminal_backends/docker_ownership.py
+  tests:
+  - python -m py_compile agent/managed_worker_detach/channel.py gateway/session_detached_workers.py terminal_backends/docker_ownership.py
+  retirement: Remove when upstream models or excludes these Linux-only platform attributes for
+    the pinned checker, or when the fork stops type-checking these modules.
+
+- id: persistence-shim-import-redirects
+  kind: compatibility
+  rationale: Upstream-added persistence/sqlite shim modules import symbols the fork's storage
+    relocation moved into the canonical persistence.conversation modules; redirect those imports
+    (codec._scrub_surrogates, messages.CONTENT_JSON_PREFIX) so the package import closure stays
+    green without behavior change.
+  paths:
+  - persistence/sqlite/conversation/_store/display_writes.py
+  - persistence/sqlite/housekeeping/profile_identity.py
+  tests:
+  - scripts/run_tests.sh tests/persistence_sqlite/housekeeping/test_rekey_profile_state.py tests/persistence_sqlite/housekeeping/test_purge_profile_state.py
+  retirement: Remove when upstream defines or re-exports these symbols inside the sqlite shim
+    modules, or when the fork's canonical relocation is lifted.
