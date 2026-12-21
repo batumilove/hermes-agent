@@ -1093,7 +1093,7 @@ class SessionAuthority:
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'reply_to', 'turn_author', 'api_text', 'goal_resume', 'model_override',
-                'clarify_batch', 'client'}
+                'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments
@@ -1371,7 +1371,7 @@ class SessionAuthority:
             row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=requested))
         return self._receipt(row)
 
-    async def interrupt(self, actor, ref, generation):
+    async def interrupt(self, actor, ref, generation, *, on_stopped=None):
         self.authorize(actor, ref, 'session:control')
         handle = self._handle(ref)
         if handle.execution_generation != generation:
@@ -1380,33 +1380,34 @@ class SessionAuthority:
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
-            # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
-            # agent is called: an adoption racing the call consumes them. The agent is called outside it.
+            # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 if adopted_generation != generation:
-                    # Its execution returned and only the settlement is left: nothing to stop, and the route's
-                    # agent may already be the NEXT turn's (own-agent runs install it before their claim).
+                    # After execution returns, the route's agent may already belong to the next turn.
                     returned = (live.event_stream.execution.get('execution_generation') == generation
                                 and self.executing.get(ref.session_id) != generation)
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
-                        # Accepted for this exact claim before its turn adopted an agent: whatever agent
-                        # the turn adopts for this generation must not run the work as if no Stop arrived.
+                        # An agent adopted later for this exact generation must consume the pending Stop.
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
-            from gateway.session_managed_worker import wait_for_hold_stop
-            await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
-        # Stop hard-cancels this turn (aborts compression too). Background delegations are not the
-        # turn: they keep running and report back; `/stop` and session close/reset end them.
+        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
-        from gateway.session_resumption import prevent_resumption
-        await prevent_resumption(self, ref, generation)
+        try:
+            if on_stopped is not None:
+                on_stopped()  # Arm synchronously before either persistence operation can yield.
+            if handle.execution_state == 'running':
+                from gateway.session_managed_worker import wait_for_hold_stop
+                await wait_for_hold_stop(self, ref.session_id, generation)
+        finally:
+            from gateway.session_resumption import prevent_resumption
+            await prevent_resumption(self, ref, generation)
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):

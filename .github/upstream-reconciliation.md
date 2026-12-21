@@ -34,6 +34,49 @@ The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
 
+# Upstream reconciliation through 389370cbe100, 2026-12-21
+
+The daily job stopped on merge conflicts after #681 landed at
+`4250b5172ce3d1979dbc5e5b087c48da6bc1c51d`. This batch advances the upstream
+base from `02b8f3353462c1c459ea987b9c665aba91518ca3` to
+`389370cbe1003618a6dbf48fff8bb5cc24d8e119` (257 commits). Keep the immutable
+source branch named in the review reachable after the squash. Each import
+revision has a separate version-2 receipt.
+
+The 17 conflict resolutions preserve the fork's delivery and worker ownership
+checks, session recovery, operator controls and desktop actions. Stop interrupts
+the worker and holds the queue before waiting for storage. Restart recovery
+must leave that generation stopped even if the caller is cancelled. The queue
+test waits for the tracked write before checking SQLite. Response accounting
+retains the context engine lock and uses the session and task captured when
+totals were committed. Only the aggregator's usage feeds context estimates.
+The ledger also records advisor usage. The plugin catalog is unchanged.
+
+The live control socket now passes optional portal parameters to the status
+builder. Its regression test blocks the underlying status read and verifies
+that the gateway loop can release the reader before the request completes.
+
+The fork pins electron-builder 27.0.0-alpha.17 with dotenv-expand 13. An empty
+`WIN_CSC_LINK` can take a certificate from `electron-builder.env`. The packaging
+tests compare the resolver to the installed builder and require signing tools
+before validation or launch in that case. The signing code is unchanged.
+
+MCP utility calls acquire the RPC lock before registering for teardown.
+Keeping the tracking scope inside the lock preserves that order and lets the
+next upstream batch add per-call HTTP diagnostics before lock acquisition.
+
+In addition to the reconciliation checks above, exercise the affected boundaries
+with these suites, then run the daily workflow on main and verify the recorded
+base or the newly prepared draft. A push with no open batch skips preparation.
+
+```sh
+scripts/run_tests.sh tests/gateway/test_session_queue_hold.py tests/persistence_sqlite/authority/test_model_resumption.py
+scripts/run_tests.sh tests/gateway/test_control_socket_status_io.py tests/gateway/test_control_socket_portal_drain.py
+scripts/run_tests.sh tests/tools/test_mcp_dispatch_recovery.py
+scripts/run_tests.sh tests/agent/test_moa_usage_and_context.py tests/agent/test_context_engine_usage_teardown.py tests/agent/test_codex_usage_ledger_parity.py
+pnpm --dir apps/desktop exec vitest run --project electron scripts/prepare-packaging-tools.test.mjs scripts/run-electron-builder.test.mjs
+```
+
 # Upstream reconciliation candidate, 2026-12-21
 
 This candidate combines fork `main` at `04e2ca055dc5872f7c5227dfe6399babc2187353` with

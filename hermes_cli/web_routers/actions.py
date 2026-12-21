@@ -223,7 +223,7 @@ async def gateway_drain(request: Request):
     """
     from gateway.drain_control import (
         DrainControlBusyError, DrainControlUnavailableError,
-        clear_drain_request, drain_requested, write_drain_request,
+        cancel_drain, request_drain,
     )
 
     try:
@@ -237,18 +237,18 @@ async def gateway_drain(request: Request):
 
     if action == "cancel":
         try:
-            existed = clear_drain_request()
+            result = cancel_drain()
         except DrainControlBusyError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except DrainControlUnavailableError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, existed)
-        return {"ok": True, "action": "cancel", "was_draining": existed}
+        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, result["was_draining"])
+        return result
     if action != "drain":
         raise HTTPException(status_code=400, detail=f"Unknown drain action {action!r}; expected 'drain' or 'cancel'")
 
     try:
-        payload = write_drain_request(
+        result = request_drain(
             principal=str(principal), suppress_notification=bool(body.get("suppress_notification", False)),
         )
     except DrainControlBusyError as exc:
@@ -256,14 +256,9 @@ async def gateway_drain(request: Request):
     except DrainControlUnavailableError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     _log.info(
-        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, payload["suppress_notification"],
+        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, result["suppress_notification"],
     )
-    return {
-        "ok": True, "action": "drain", "requested_at": payload["requested_at"],
-        # Echo so a caller polling /api/status knows the marker is now set;
-        # the gateway watcher flips gateway_state -> draining within ~1s.
-        "draining": drain_requested(), "suppress_notification": payload["suppress_notification"],
-    }
+    return result
 
 
 def _update_refused(error: str, message: str, update_command: str) -> dict[str, Any]:

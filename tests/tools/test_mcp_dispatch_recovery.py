@@ -126,6 +126,7 @@ class TestUtilityDispatchRecovery:
         server = _make_mock_server("srv", session=MagicMock())
 
         async def tracked_rpc(*_args, **_kwargs):
+            assert server._rpc_lock.locked()
             assert asyncio.current_task() in server._inflight_tasks
             return result
 
@@ -138,6 +139,7 @@ class TestUtilityDispatchRecovery:
             with self._patch_mcp_loop():
                 response = json.loads(handler(arguments))
             assert "error" not in response
+            assert not server._rpc_lock.locked()
             assert server._inflight_tasks == set()
         finally:
             store.servers.pop("srv", None)
