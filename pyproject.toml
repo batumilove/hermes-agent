@@ -427,7 +427,10 @@ documents-pdf = [
   "pdfplumber==0.11.11",
   "pypdfium2==5.15.2",
 ]
-trace-upload = ["huggingface-hub==1.33.0"]
+# Transformers 5.25.0 requires huggingface-hub >=2.4.0. Keep the optional
+# tracing extra on the compatible major so the security-fixed transformer can
+# resolve without a split-lock conflict.
+trace-upload = ["huggingface-hub>=2.4.0,<3"]
 # Cloud memory providers are opt-in PM extras. They stay outside [all]
 # so a quarantined release cannot break fresh installs.
 # Image resize recovery for the vision tools. Pillow is now a CORE dependency

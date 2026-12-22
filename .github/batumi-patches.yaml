@@ -1140,6 +1140,7 @@ patches:
   - tests/pm/test_undici_publication_floor.py
   - pm/npm_security_overlay.py
   - tests/pm/test_npm_security_overlay.py
+  - patches/plist@5.0.1.patch
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
   - apps/desktop/electron/updater/relaunch-waiter-resource.test.ts
