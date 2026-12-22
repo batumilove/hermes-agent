@@ -23,7 +23,7 @@ from agent import (
 )
 from agent.secret_sources.registry import get_source
 from hermes_cli import plugins
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugin_command_dispatch import invoke_plugin_command
 from hermes_cli.plugin_rpc import plugin_rpc_handler
 from hermes_cli.plugin_validate import validate_plugin_dir

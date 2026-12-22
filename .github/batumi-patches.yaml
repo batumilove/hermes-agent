@@ -167,11 +167,15 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
+  - tests/hermes_cli/test_sdk_extensions.py
+  - tests/hermes_cli/test_sdk_jonny_sdk_contracts.py
+  - tests/hermes_cli/test_sdk_oauth.py
   - tests/hermes_cli/test_state_db_cmd.py
   - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
   - python scripts/run_batumi_contracts.py --locked-components
   retirement: Remove when upstream supports equivalent plugin registration under
     existing CLI commands without overriding built-ins or bypassing plugin isolation.
@@ -1088,6 +1092,12 @@ patches:
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
     retaining installed-consumer compatibility coverage.
+    Resolve GHSA-wp8c-jm64-5g84 in both HTML parser graphs and GHSA-rwwr-mcmf-whxp
+    in direct and transitive plist consumers. Electron tools still import a default
+    export and expect Buffer values after parsing binary data. Keep this adapter
+    until the three consumers support the named exports and typed arrays.
+    GHSA-p9cj-vqc4-6qf6 requires Transformers 5.25 or later. Trace upload shares
+    its Hub dependency with the opt-in KittenTTS stack.
     Retain the complete reviewed local npm override trees and archives in Nix fetch/install sources,
     recompute the fixed-output pnpm hash, and exercise their integrity and installed consumers
     through frozen offline installation. Follow pinned electron-builder 27 fileOptions and
@@ -1105,7 +1115,9 @@ patches:
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
+  - tests-js/electron-plist.test.mjs
   - tests-js/package.json
+  - tests-js/security-lock-floors.test.ts
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - nix/lib.nix
@@ -1153,6 +1165,8 @@ patches:
   - nix/tests/pnpm-local-inputs.mjs
   tests:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts desktop-mac-entitlements.test.ts
+  - scripts/run_tests.sh tests/agent/test_trace_upload.py tests/tools/test_tts_kittentts.py tests/test_packaging_metadata.py
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high

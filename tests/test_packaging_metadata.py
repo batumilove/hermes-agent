@@ -2,6 +2,7 @@
 import tomllib
 from pathlib import Path
 
+import pytest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
@@ -143,15 +144,22 @@ def test_build_and_lock_helpers_exclude_reviewed_advisories():
     assert len(pins) == 1 and pins[0].operator == "=="
     assert Version(pins[0].version) >= floors["setuptools"]
 
-def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
-    """Include the follow-up fix for GHSA-5cjw-f85j-cv6r."""
-    floor = Version("6.6.1")
+
+@pytest.mark.parametrize(
+    ("name", "affected", "fixed", "next_major"),
+    [
+        ("tornado", "6.6", "6.6.1", "7"),  # GHSA-5cjw-f85j-cv6r
+        ("transformers", "5.24.1", "5.25.0", "6"),  # GHSA-p9cj-vqc4-6qf6
+    ],
+)
+def test_constraints_and_lock_exclude_reviewed_advisories(name, affected, fixed, next_major):
+    floor = Version(fixed)
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     requirements = [Requirement(spec) for spec in manifest["tool"]["uv"]["constraint-dependencies"]]
-    requirement = next(req for req in requirements if req.name == "tornado")
+    requirement = next(req for req in requirements if req.name == name)
     assert floor in requirement.specifier
-    assert Version("6.6") not in requirement.specifier
-    assert Version("7") not in requirement.specifier
+    assert Version(affected) not in requirement.specifier
+    assert Version(next_major) not in requirement.specifier
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    versions = [Version(row["version"]) for row in lock["package"] if row["name"] == "tornado"]
+    versions = [Version(row["version"]) for row in lock["package"] if row["name"] == name]
     assert versions and all(version >= floor and version in requirement.specifier for version in versions)

@@ -16,7 +16,7 @@ from typing_extensions import TypeAliasType
 
 import providers
 from hermes_cli import auth, config, plugins
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugins_context import PluginContext
 from hermes_sdk import CliArgument, Plugin, ToolParams
 from hermes_sdk.services import LlmService

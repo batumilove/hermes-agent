@@ -40,6 +40,12 @@ receipt come from the working tree. A checkout of an earlier batch can
 produce a projected-tree mismatch even when the new receipt is correct.
 Use the same checkout for a simulated squash only if its tree is identical.
 
+When CI requires a repair on a hand-built review, keep the old source ref.
+Commit the revised projection on top of the published review and write a new
+receipt against a fresh immutable source. Push the new source and the
+fast-forward review update atomically. Check both the new head and a simulated
+squash. A receipt from an earlier commit cannot authenticate a changed squash.
+
 After landing, verify the new pin and source on `main`. When there is no open
 review or active preparation, one manual dispatch of `upstream-sync.yml` can
 exercise the same preparation as the schedule. Verify either the up-to-date
@@ -61,6 +67,17 @@ managed file policy. It can return the configured root itself and stops
 before checking its parent. Desktop chat tabs reload released history on
 reopen and retain the reconnect flag for a retired live turn.
 
+The fork registers plugin commands in `hermes_cli.plugin_cli_registration`.
+Use that module for SDK tests. HTTP admission tracks both a pending count and
+request identities. On Linux, systemd capability retries run the OOM score
+probe and retain the RAM ceiling when the swap property is unsupported.
+
+For dependency updates, check both the workspace and the separate Photon
+lock. Electron's current tooling needs a default plist export and Node
+buffers for binary properties. Test a second write through the builder to
+catch silent conversion of binary data to a dictionary. Rebuild
+`nix/pnpm-deps-hash` when the pnpm store changes.
+
 Exercise the combined behavior with the focused regressions below.
 
 ```sh
@@ -68,6 +85,12 @@ scripts/run_tests.sh -j 3 tests/hermes_cli/test_goal_loop_rotation_race.py tests
 scripts/run_tests.sh -j 3 tests/gateway/test_abandoned_turn_*.py tests/gateway/test_post_response_delivery.py tests/gateway/test_fallback_chain_reload.py tests/gateway/test_lifecycle_observer_transitions.py tests/agent/test_turn_usage_receipt_route.py
 scripts/run_tests.sh -j 3 tests/ci/test_repo_guard_checks.py tests/scripts/test_supply_chain_import_scan.py tests/scripts/test_catalog_upstream_import.py tests/ci/test_prompt_surface.py
 scripts/run_tests.sh -j 3 tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_fs.py tests/hermes_cli/test_web_server_media_proxy_redirects.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
+scripts/run_tests.sh -j 3 tests/gateway/test_session_client_env.py tests/gateway/test_api_server_active_work_drain.py tests/gateway/test_worker_scope_memory.py tests/gateway/test_systemd_scope_memory.py
+pnpm install --frozen-lockfile --ignore-scripts
+npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
+pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts css-what-compat.test.mjs
+nix build .#pnpm-deps --no-link
 ```
 
 ## Restart controller migration

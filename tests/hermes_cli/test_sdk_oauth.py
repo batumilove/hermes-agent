@@ -18,7 +18,7 @@ import pytest
 from hermes_cli import auth_oauth_pkce_plugin as pkce
 from hermes_cli import plugins
 from hermes_cli.auth import _is_expiring
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugin_oauth import forget_plugin_grants, handle_auth_action, oauth_admission_problems
 from hermes_cli.plugin_validate import validate_plugin_dir
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override

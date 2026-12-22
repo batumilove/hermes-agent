@@ -540,24 +540,31 @@ async def test_idle_submit_dispatch_before_cold_adoption(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_idle_http_reservation_before_request_body():
-    from gateway.platforms.api_server import _admit_api_agent_request
+    from gateway.config import PlatformConfig
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.platforms.api_server_admission import _admit_api_agent_request
     from gateway.session_controls import _stopping
 
     runner = SimpleNamespace(_running=True)
-    adapter = SimpleNamespace(gateway_runner=runner, _pending_agent_requests=0,
-                              _check_auth=lambda _: 'denied', _draining_response=lambda: None)
-    request = SimpleNamespace(path='/v1/responses')
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    adapter.gateway_runner = runner
+    adapter._check_auth = lambda _: 'denied'
+    request = SimpleNamespace(path='/v1/responses', headers={})
 
     @_admit_api_agent_request
     async def handler(self, request):
         assert _stopping(runner)
         assert self._pending_agent_requests == 1
+        assert len(self._pending_agent_request_ids) == 1
+        return 'admitted'
 
     assert await handler(adapter, request) == 'denied'
     assert not _stopping(runner)
+    assert not adapter._pending_agent_request_ids
     adapter._check_auth = lambda _: None
-    await handler(adapter, request)
+    assert await handler(adapter, request) == 'admitted'
     assert adapter._pending_agent_requests == 0
+    assert not adapter._pending_agent_request_ids
 
 
 @pytest.mark.asyncio
