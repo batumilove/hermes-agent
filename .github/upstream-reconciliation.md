@@ -372,7 +372,10 @@ under a record in `.github/batumi-patches.yaml` (`id`, `kind`, `rationale`,
 file. The hosted shadow `policy` job runs `python3 scripts/check_fork_delta.py`
 against the accepted upstream base and fails on an "Unexplained paths" line.
 `scripts/check` does not run that validator; run the command locally before
-pushing a new path.
+pushing a new path. The shadow workflow's `shadow / shadow` check is the
+aggregate over `shadow / policy` and `shadow / image`; its `Require all shadow
+lanes` step reports only those two results, so read an `Unexplained paths:`
+failure from the `shadow / policy` log.
 
 Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
