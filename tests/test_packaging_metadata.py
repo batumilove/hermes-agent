@@ -143,6 +143,19 @@ def test_build_and_lock_helpers_exclude_reviewed_advisories():
     assert len(pins) == 1 and pins[0].operator == "=="
     assert Version(pins[0].version) >= floors["setuptools"]
 
+
+def test_pillow_lock_is_pinned_to_the_reviewed_advisory_fix():
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    pillow = [row for row in lock["package"] if row["name"] == "pillow"]
+    assert len(pillow) == 1
+    assert pillow[0]["version"] == "13.1.0.dev0"
+    assert pillow[0]["source"]["git"] == (
+        "https://github.com/python-pillow/Pillow.git?rev="
+        "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08#"
+        "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08"
+    )
+
+
 def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
     """Include the follow-up fix for GHSA-5cjw-f85j-cv6r."""
     floor = Version("6.6.1")

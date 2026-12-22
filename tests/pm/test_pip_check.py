@@ -110,8 +110,28 @@ def test_source_override_round_trips_as_a_pep508_requirement(tmp_path):
         encoding="utf-8",
     )
     assert override_requirements(lock) == [
-        "Pillow @ git+https://github.com/python-pillow/Pillow.git?rev=abc123"
+        "Pillow @ git+https://github.com/python-pillow/Pillow.git@abc123"
     ]
+
+
+def test_source_override_for_wheelhouse_uses_the_locked_version(tmp_path):
+    lock = tmp_path / "uv.lock"
+    lock.write_text(
+        '[manifest]\n'
+        'overrides = [{ name = "Pillow", git = "https://github.com/python-pillow/Pillow.git?rev=abc123" }]\n'
+        '\n'
+        '[[package]]\n'
+        'name = "pillow"\n'
+        'version = "13.1.0.dev0"\n',
+        encoding="utf-8",
+    )
+    assert override_requirements(lock, wheelhouse=True) == ["Pillow==13.1.0.dev0"]
+
+
+def test_path_override_is_resolved_relative_to_the_lock(tmp_path):
+    lock = tmp_path / "uv.lock"
+    lock.write_text('[manifest]\noverrides = [{ name = "local", path = "vendor/local" }]\n', encoding="utf-8")
+    assert override_requirements(lock) == [f"local @ {(tmp_path / 'vendor/local').resolve().as_uri()}"]
 
 
 def test_stdlib_fallback_reads_the_real_lock_like_tomllib(monkeypatch):

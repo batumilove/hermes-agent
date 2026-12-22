@@ -822,6 +822,7 @@ patches:
   - tests/test_packaging_metadata.py
   tests:
   - scripts/run_tests.sh tests/pm/test_workspace.py tests/tools/test_browser_use_harness.py
+  - scripts/run_tests.sh tests/pm/test_pip_check.py tests/test_packaging_metadata.py
   retirement: Remove the remaining pins when upstream carries the same dependency floors.
 - id: post-turn-owning-context-engine
   kind: core
