@@ -20,6 +20,56 @@ against the proposed lock with read access to both repositories. This fetches th
 exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
 suites without enabling plugins or installing a controller.
 
+## Daily sync and conflict recovery
+
+The daily job runs at 03:17 UTC. GitHub can start it several hours late. Check
+the event, head SHA and preparation step in the Actions run before diagnosing a
+missed schedule. A push to `main` refreshes an existing review. With no open
+batch it exits successfully before fetching upstream.
+
+If preparation reports conflicts, identify the current `main`, the accepted
+`.github/upstream-base` and the official commit to import. Reconcile the whole
+range in an isolated checkout. Preserve the prior accepted source, create a new
+immutable source for the resolved tree and publish a linear import followed by
+its version-2 receipt. Keep the receipt out of the source tree. Check that the
+catalog matches upstream and that the proposed squash reproduces the review tree.
+
+Run `scripts/check_fork_delta.py` from a checkout of the candidate. Its
+`--head` option selects the history to check, but the manifest, base and
+receipt come from the working tree. A checkout of an earlier batch can
+produce a projected-tree mismatch even when the new receipt is correct.
+Use the same checkout for a simulated squash only if its tree is identical.
+
+After landing, verify the new pin and source on `main`. When there is no open
+review or active preparation, one manual dispatch of `upstream-sync.yml` can
+exercise the same preparation as the schedule. Verify either the up-to-date
+result against the official tip or the new draft, its source and its receipt.
+Leave the draft for the next review.
+
+### Import through `58e8ecf94ba0`
+
+This batch reconciles 728 commits after `6d7a800b0cf3`. The gateway settles
+delivery receipts on the owning event loop, including abandoned turns. A goal
+edited during compression retains the turn count while the stale verdict is
+discarded. SDK wrappers may change the displayed result, but only a dispatched
+tool supplies execution evidence. The shared fallback helper resets observers
+after a return to primary. The import retains the dependency gate and both
+packaging checks. The desktop performance job is advisory. The SDK reference
+excludes inherited gateway internals so local adapter changes stay out of the
+public plugin documentation. Dashboard Git root discovery lives with the
+managed file policy. It can return the configured root itself and stops
+before checking its parent. Desktop chat tabs reload released history on
+reopen and retain the reconnect flag for a retired live turn.
+
+Exercise the combined behavior with the focused regressions below.
+
+```sh
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_goal_loop_rotation_race.py tests/hermes_cli/test_sdk_wrappers.py tests/agent/test_side_effect_evidence_pipeline.py
+scripts/run_tests.sh -j 3 tests/gateway/test_abandoned_turn_*.py tests/gateway/test_post_response_delivery.py tests/gateway/test_fallback_chain_reload.py tests/gateway/test_lifecycle_observer_transitions.py tests/agent/test_turn_usage_receipt_route.py
+scripts/run_tests.sh -j 3 tests/ci/test_repo_guard_checks.py tests/scripts/test_supply_chain_import_scan.py tests/scripts/test_catalog_upstream_import.py tests/ci/test_prompt_surface.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_fs.py tests/hermes_cli/test_web_server_media_proxy_redirects.py
+```
+
 ## Restart controller migration
 
 Use the included `hermes update` for ordinary deployments. For separately authorized
