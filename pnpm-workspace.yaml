@@ -61,6 +61,10 @@ overrides:
   'app-builder-lib>semver@~7.7.3': 7.8.6
   'electron-updater>semver@~7.7.3': 7.8.6
   lodash: 4.18.1
+  # GHSA-rwwr-mcmf-whxp (CVE-2026-124078): fixed binary plist recursion.
+  plist: file:vendor/npm/plist-compat
+  # GHSA-wp8c-jm64-5g84 (CVE-2026-133245): fixed low-surrogate crash.
+  parse5: 8.1.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.1.2
   dompurify: 3.5.1

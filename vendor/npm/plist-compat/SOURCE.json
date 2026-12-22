@@ -1,0 +1,15 @@
+{
+  "upstream": {
+    "package": "plist",
+    "version": "5.0.1",
+    "repository": "https://github.com/TooTallNate/plist.js",
+    "tarball": "https://registry.npmjs.org/plist/-/plist-5.0.1.tgz",
+    "integrity": "sha512-glEmKqNrWpLJAf7VSUxAUTCQ1eh3R4lm6uOYyiSx/eLSlzh+X/Zw59cJCB5IXVTb7AAr3QKNHo1RF+ZK58MdtA"
+  },
+  "advisory": "GHSA-rwwr-mcmf-whxp",
+  "fork": {
+    "name": "plist",
+    "version": "5.0.1"
+  },
+  "patch": "Restore the default export consumed by electron-builder's osx-sign dependency while retaining plist 5.0.1's fixed binary parser."
+}

@@ -1,0 +1,14 @@
+--- a/dist/index.js
++++ b/dist/index.js
+@@
+ export { buildBinary } from './build-binary.js';
++// Hermes compatibility: electron tooling imports plist's historical default export.
++import * as plist from './index.js';
++export default plist;
+--- a/dist/index.browser.js
++++ b/dist/index.browser.js
+@@
+ export { buildBinary } from './build-binary.js';
++// Hermes compatibility: electron tooling imports plist's historical default export.
++import * as plist from './index.browser.js';
++export default plist;
