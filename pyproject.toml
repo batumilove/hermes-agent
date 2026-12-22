@@ -193,7 +193,10 @@ dependencies = [
   # libs required for the codecs we use, so it's safe to ship in the base
   # install rather than gating it behind an extra + a mid-session lazy install
   # (which deadlocked the CLI under prompt_toolkit — see #40490).
-  "Pillow==13.0.0; python_version >= '3.14'",
+  # Pillow 13.0.0 is affected by GHSA-rr9w-vmjp-9cg9. The upstream fix is
+  # merged but unreleased, so pin the verified fix commit until a release
+  # containing it is published. Replace this source pin with that release.
+  "Pillow @ git+https://github.com/python-pillow/Pillow.git@f1d7ae17507a9131ee5f7599dd045a6ef4d40e08 ; python_version >= '3.14'",
   # HEIF/HEIC/AVIF decode for the vision tools. iPhone photos and screenshots
   # are HEIC (frequently mislabeled .jpg by upload pipelines); Pillow has no
   # built-in HEIF codec, so without this the vision resolver rejects them as
@@ -427,7 +430,10 @@ documents-pdf = [
   "pdfplumber==0.11.11",
   "pypdfium2==5.15.2",
 ]
-trace-upload = ["huggingface-hub==1.33.0"]
+# Transformers 5.25.0 requires huggingface-hub >=2.4.0. Keep the optional
+# tracing extra on the compatible major so the security-fixed transformer can
+# resolve without a split-lock conflict.
+trace-upload = ["huggingface-hub>=2.4.0,<3"]
 # Cloud memory providers are opt-in PM extras. They stay outside [all]
 # so a quarantined release cannot break fresh installs.
 # Image resize recovery for the vision tools. Pillow is now a CORE dependency
@@ -708,10 +714,9 @@ override-dependencies = [
   # replace that requirement too, not only the vendor's upper bound.
   # Remove this line when alibabacloud-tea-openapi lifts the cap.
   "cryptography==50.0.2",
-  # browser-harness now agrees with the direct Pillow pin. Keep the override
-  # for plugin workspaces that inherit [tool.uv] but still require pillow<13.
-  # Match the direct pin: uv overrides replace that requirement too.
-  "Pillow==13.0.0",
+  # Browser-harness still declares Pillow 12.3.0. Force the verified source
+  # revision until its metadata catches up with the security fix.
+  "Pillow @ git+https://github.com/python-pillow/Pillow.git@f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
   # misaki[en] (pulled by [kittentts]) lists spacy-curated-transformers.
   # The newest release that fits spacy 3.8 (2.x needs thinc 9), 0.3.1, caps
   # Python below 3.14, so PM's `uv pip check` rejects the venv. Nothing

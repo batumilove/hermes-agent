@@ -30,6 +30,7 @@ from agent.lsp.servers import (
 from agent.lsp.workspace import (
     clear_cache, is_shared_root, is_trusted_workspace, operator_workspace_roots, resolve_workspace_for_file,
 )
+from hermes_constants import get_default_hermes_root, get_hermes_home
 
 logger = logging.getLogger("agent.lsp.manager")
 
@@ -180,13 +181,10 @@ class LSPService:
         # ``None`` = misconfigured → fail closed (every root excluded) until the user fixes the key: a
         # bare string here means "exclude that workspace", and excluding nothing would re-pay the stall it
         # was meant to avoid.
-        from hermes_constants import get_default_hermes_root, get_hermes_home
-
-        # A Git-backed data directory can otherwise become a language server's entire workspace.
-        # Bind the owning profile now, before the service runs on its background loop.
+        self._exclude_roots: Optional[list[str]] = _parse_exclude_roots(exclude_roots)
+        # The background loop can outlive the profile override that selected these roots.
         home = get_hermes_home()
         self._data_roots = {os.path.normcase(os.path.realpath(p)) for p in (home, get_default_hermes_root(home=home))}
-        self._exclude_roots: Optional[list[str]] = _parse_exclude_roots(exclude_roots)
         self._trusted_workspaces: list[str] = parse_trusted_workspaces(trusted_workspaces)
         self._untrusted_skipped: set = set()  # (server_id, root) pairs denied by workspace trust
         self._operator_roots = frozenset(operator_workspace_roots())  # see _note_operator_roots
@@ -332,7 +330,8 @@ class LSPService:
             if self._is_broken((srv.server_id, root)):
                 skipped = skipped or (srv, root, "broken")
                 continue
-            if self._skip_root(srv.server_id, root, file_path):
+            if self._root_excluded(root):
+                eventlog.log_root_excluded(srv.server_id, root, file_path, invalid=self._exclude_roots is None)
                 return ResolveResult(srv, root, "excluded")
             why_not = self._cannot_spawn(srv, root)
             if why_not:
@@ -389,7 +388,8 @@ class LSPService:
             return True
         if self._is_broken(key):
             return False
-        if self._skip_root(srv.server_id, key[1], file_path):
+        if self._root_excluded(key[1]):
+            eventlog.log_root_excluded(srv.server_id, key[1], file_path, invalid=self._exclude_roots is None)
             return False
         return not self._cannot_spawn(srv, key[1])
 
@@ -427,25 +427,14 @@ class LSPService:
         eventlog.log_untrusted_skipped(srv.server_id, root, file_path)
         return True
 
-    def _skip_root(self, server_id: str, root: str, file_path: str) -> bool:
-        if self._root_excluded(root):
-            eventlog.log_root_excluded(server_id, root, file_path, invalid=self._exclude_roots is None)
-            return True
-        if os.path.normcase(os.path.realpath(root)) in self._data_roots:
-            eventlog.log_data_root(server_id, root, file_path)
-            return True
-        return False
-
     def _root_excluded(self, root: str) -> bool:
         """Recheck the server-specific root, which may differ from the Git workspace."""
         if self._exclude_roots is None or is_shared_root(root):
             return True
+        if os.path.normcase(os.path.realpath(root)) in self._data_roots:
+            return True
         return any(fnmatch.fnmatchcase(root, pat) or fnmatch.fnmatchcase(root, pat.rstrip(os.sep) + os.sep + "*")
                    for pat in self._exclude_roots)
-
-    def enabled_for(self, file_path: str) -> bool:
-        """True iff LSP should run for this file; compatibility wrapper over :meth:`resolve_server`."""
-        return self.resolve_server(file_path).runnable
 
     def _is_broken(self, key: _Key) -> bool:
         """Broken-set membership; an entry whose retry deadline passed is dropped so the pair gets one more try."""
@@ -584,7 +573,8 @@ class LSPService:
         if root is None:
             eventlog.log_disabled(srv.server_id, file_path, "exclude marker hit (server gated off)")
             return None
-        if self._skip_root(srv.server_id, root, file_path):  # here, not only in resolve_server: a fallback resolves its own root
+        if self._root_excluded(root):  # here, not only in resolve_server: a fallback resolves its own root
+            eventlog.log_root_excluded(srv.server_id, root, file_path, invalid=self._exclude_roots is None)
             return None
         if self._untrusted_denied(srv, root, file_path, self._trusted(root)):
             return None

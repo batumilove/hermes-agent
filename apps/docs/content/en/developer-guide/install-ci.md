@@ -88,6 +88,16 @@ gh run view RUN_ID --repo batumilove/hermes-agent --log-failed
 gh run view RUN_ID --repo batumilove/hermes-agent --job JOB_ID --log
 ```
 
+The `shadow / shadow` check is also an aggregate: its `Require all shadow lanes`
+step only asserts that `shadow / policy` and `shadow / image` both succeeded
+(`POLICY` and `IMAGE`). When it fails, open the failing lane — usually
+`shadow / policy` — and read its log. `shadow / policy` runs
+`python3 scripts/check_fork_delta.py`; an `Unexplained paths:` list names fork
+paths with no owner record in `.github/batumi-patches.yaml`. Add those paths to
+the owning entry (or a new record with `id`, `kind`, `rationale`, `paths`,
+`tests` and `retirement`) and push; re-running only `shadow / shadow` cannot fix
+it.
+
 For JS lanes, inspect test output and artifacts. An inventory receipt with
 `ok: false` identifies a lane but may omit the assertion; do not infer a root
 cause from it. If an inspected failure appears transient, retry the failing job

@@ -197,6 +197,38 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     assert not ur.will_retry(dict(runs[1], repeat={"times": 1, "completed": 1}))
 
 
+def test_provider_rate_limit_counts_as_never_reached_the_model():
+    """A provider answering the run's first call with HTTP 429 never reached the model (nothing
+    was consumed, nothing ran), so it rides the same spend-neutral ladder instead of waiting a
+    full period; a run that had already made a model call does not. The Codex quota window is
+    an ``AuthError`` with its own retry-after and stays with ``cron/quota_hold.py``."""
+    limited = RuntimeError("HTTP 429: Rate limit reached for requests")
+    assert ur.is_model_unreachable_failure(limited) is True
+    assert ur.is_model_unreachable_failure(limited, None) is True
+    wrapped = RuntimeError("Job 'x' failed")
+    wrapped.__cause__ = limited
+    assert ur.is_model_unreachable_failure(wrapped) is True
+
+    class _Carrying(Exception):
+        status_code = 429
+
+    assert ur.is_model_unreachable_failure(_Carrying("limited")) is True
+    assert ur.is_model_unreachable_failure(RuntimeError("HTTP 500: server error")) is False
+    assert ur.is_model_unreachable_failure(RuntimeError("HTTP 4290: odd")) is False
+
+    class _Spent:
+        session_api_calls = 1
+
+    assert ur.is_model_unreachable_failure(limited, _Spent()) is False
+    from hermes_cli.auth import AuthError
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+    assert ur.is_model_unreachable_failure(
+        AuthError("HTTP 429: Rate limit reached", code=MODEL_RATE_LIMITED_CODE)) is False
+    flagged = {}
+    assert ur.flag_transient_retry_failure(flagged, limited, None, None) == ur.MODEL_UNREACHABLE_CAUSE
+    assert flagged == {"_model_unreachable": True}
+
+
 def test_gateway_unavailable_counts_as_never_reached_the_model():
     """A gateway refusal before dial (``GatewayUnavailableError``: draining while an update
     holds the install, still starting, inaccessible) never reached the model, so it rides the

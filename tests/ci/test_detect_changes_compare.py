@@ -8,6 +8,8 @@ import subprocess
 import pytest
 import yaml
 
+from scripts.ci.classify_changes import classify
+
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("file_count", [299, 300])
@@ -37,6 +39,9 @@ def test_compare_cap_cannot_hide_required_ci_lanes(tmp_path, file_count):
     lanes = dict(line.split("=", 1) for line in output.read_text().splitlines())
     assert lanes["site"] == "true"
     if file_count == 300:
-        assert set(lanes.values()) == {"true"}, result.stdout
+        # The PR-only stress selection and lookup status are metadata, outside the lane map.
+        assert all(lanes[name] == "true" for name in classify([])), result.stdout
+        assert lanes["pr_files_unavailable"] == "false"
+        assert lanes["desktop_core_deflake_specs"] == ""
     else:
         assert lanes["frontend"] == "false"

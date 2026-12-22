@@ -35,6 +35,38 @@ The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
 
+# Upstream reconciliation through 6d7a800b0cf3, 2026-12-21
+
+This batch brings in 170 commits after `db230aed6d41`. Eight files needed
+conflict resolution. Check the following behavior on the next import.
+
+- Gateway shutdown fences every pool in upstream's `GATEWAY_POOLS` under
+  the same lock and drains them against one deadline before closing session
+  databases. Turn setup can identify unmodified store calls for its own
+  pool. Other store calls keep the fork's detached worker behavior.
+- Adding a criterion checks the goal round and clears the rejection count
+  in the same save. A stale editor cannot overwrite a replacement goal
+  with the same title. Judge evidence uses upstream's truncation helper.
+- The read-only launch checks cover `update --check-state-compat`,
+  `gateway status` and cron inspection. Stop hooks still leave pending
+  completion to a later launch.
+- Change detection reads the first compare page and passes rename and
+  status fields to the upstream classifier. At 300 files it runs all
+  standard lanes. The desktop repeat job uses the same hosted runner
+  and checkout as the core job.
+
+Use the PM test environment without installing the project's launcher.
+An installed launcher can add its directory to the beginning of a child
+process's PATH. On macOS, capture the gateway environment at the launchd
+job boundary before system service probes run.
+
+```sh
+scripts/run_tests.sh tests/gateway/test_executor_pool_isolation.py tests/gateway/test_session_store_lock_off_io_wave2c.py tests/gateway/test_gateway_command_dispatch_minimal.py
+scripts/run_tests.sh tests/gateway/test_session_client_env.py tests/hermes_cli/test_gateway_runtime_ensure.py tests/hermes_cli/test_update_state_compat.py
+scripts/run_tests.sh tests/gateway/test_session_control_subgoal_guard.py tests/hermes_cli/test_goal_rejected_claims.py
+scripts/run_tests.sh tests/ci/test_detect_changes_compare.py tests/ci/test_update_ci_routing.py tests/ci/test_desktop_core_deflake.py
+```
+
 # Upstream reconciliation through db230aed6d41, 2026-12-21
 
 After #691 landed, the next 39 commits introduced an overlap in
@@ -44,6 +76,17 @@ Only `other` restores build info. It saves a new entry on successful non-PR
 runs. The coverage receipts, full CI static guards and full CI Ruff check
 remain in place. Local `scripts/check` now defaults to the affected files.
 Use `--full` for reconciliation and keep the verified upstream comparison.
+
+The pinned terminal backend bundle still uses the fork's
+`ctx.register_environment_backend` interface. New providers use upstream's
+`ctx.register_terminal_environment_provider`. Before retiring the old registry,
+verify the replacement component pin with the old interface absent. Rehearse
+the upgrade and rollback in an isolated profile. Back up local provider edits
+separately. A native upgrade can preserve data while replacing an edited
+provider. Reapplying the pinned component bundle can replace both the provider
+and its data, even with activation disabled. A source update does not require
+a bundle reinstall. Compare the installed files, plugin metadata and local
+edits with the intended component pin before any separate migration.
 
 Exercise the cache policy and lane coverage with these commands.
 
@@ -891,43 +934,90 @@ including the official catalog. Later changes use the target branch comparison
 after verifying the accepted import in its history. Keep follow-up changes in
 separate PRs. No branch alignment or promotion exception is needed.
 
-For an existing source install on the retired `batumi/live` branch, preserve
-local changes and run `hermes update --branch main` once from a clean checkout.
-The VM uses its explicit deploy branch below.
+For a source installation still using the retired `batumi/live` feed, verify
+the service binding and review the change of branch first. Preserve local
+changes before using the installed updater with `--branch main`.
 
 ### Deploying accepted runtime fixes to the Hermes VM
 
-`hermes-vm` runs its gateway from a checkout that tracks `deploy/hermes-vm-20261106`.
-The curated branch carries accepted `main` runtime changes and VM-specific fixes.
-It takes individual runtime backports and separately reviewed bulk ports. Keep the deploy
-history linear and retain the immutable source for each bulk import. Standalone docs, CI
-and ownership-only changes stay on the development branches.
+The shared gateway uses `main` from `batumilove/hermes-agent`. The former
+`deploy/hermes-vm-20261106` feed and its [bulk port](https://github.com/batumilove/hermes-agent/pull/562)
+and [release pin](https://github.com/batumilove/hermes-agent/pull/563) are historical.
+Review runtime fixes on `main`. The dashboard has its own installation and can
+run a different revision.
 
-1. Compare current runtime files on `origin/main` and `origin/deploy/hermes-vm-20261106`.
-   Check deployment provenance, retained VM changes and subsequent fixes before
-   backporting. Historical added lines can disappear during a later refactor.
-2. Prepare a deploy PR in an isolated checkout. Use `git cherry-pick -x` for an individual
-   fix and preserve its source contents where they apply. For a bulk import, start from the
-   accepted `main` tree and reconcile the VM-only changes against the current deploy tip. Keep
-   an ownership record for each retained difference, rehearse restoring the VM's local edits,
-   and verify the review and simulated squash trees against the version-2 provenance receipt.
-   Keep the immutable source branch reachable and run the affected tests and `python scripts/check`.
-   For the Olympus bulk port and the deploy-only release pin, see [#562](https://github.com/batumilove/hermes-agent/pull/562)
-   and [#563](https://github.com/batumilove/hermes-agent/pull/563).
-3. Update the VM. From the runtime checkout run
-   `hermes update --yes --branch deploy/hermes-vm-20261106`; a bare `hermes update` is
-   refused on this checkout. Record the four local Kanban files before the update, including
-   the two untracked modules. The updater drains in-flight turns, auto-stashes and restores
-   local edits, and restarts the gateway and any affected dashboard.
-4. Verify the checkout and the running gateway report the deploy SHA. Confirm a `success`
-   update receipt under `~/.hermes/logs/update_receipts/`, an absent lifecycle lease, a cleared
-   `.restart_pending.json`, and dashboard health. Compare the restored Kanban contents against
-   the expected files from the rehearsal. Review the journal for unexpected restarts even when
-   the replacement process is active.
-5. Check the release and plugin environment. `hermes --version` should report the intended
-   release as well as the deploy commit. For an imported release, the resolver needs the
-   pinned annotated tag, its release commit, and the immutable import proof available locally.
-   Verify dependency preparation in the selected PM environment. For tool drift, inspect the
-   gateway service's `HERMES_RUNTIME_DIR` and its checkout's `pm/lock.json` before running a
-   named `hermes pm install` in the owning store. The dashboard checkout uses a different pin
-   in the shared tool store.
+1. Identify the gateway's source root, service-bound launcher, install ID,
+   profile root and package manager environment. Check the running SHA against
+   the checkout and latest receipt. Inspect local changes, including untracked
+   files. Preserve any changes and resolve them within the approved scope.
+2. Verify the full target SHA against the fork's current `refs/heads/main`,
+   review the entire range and confirm its checks. Branch tracking can be
+   unset. With `git ls-remote`, match the full ref name in the second field
+   because Git also returns suffix matches. Repeat the comparison immediately
+   before starting. If the tip has moved, verify the new candidate first.
+3. For a squashed upstream import, retain the reviewed immutable source ref.
+   Partial clones may lack its objects even after fetching `main`. Verify the
+   receipt, projected tree, upstream base, annotated release tag and release
+   commit locally. Fetch missing Git objects from the reviewed sources without
+   switching the live checkout. See [Reconciliation checks](#reconciliation-checks).
+4. Wait for competing backups and maintenance to finish. Save the current
+   settings, service files, dependency locks and local customizations. Check
+   recovery coverage across profiles, including databases too large for quick
+   snapshots. Follow the [SQLite recovery procedure](https://github.com/batumilove/hermes-ops/tree/main/scripts/recovery)
+   for generated databases that rotate during rehearsal. If admission is
+   delayed, confirm the inventory and store identities still match before
+   updating. Keep the private recovery umask scoped to that work. Use the
+   service's normal umask for dependency preparation. Capture a
+   [private gateway baseline](https://github.com/batumilove/hermes-ops/tree/main/scripts/gateway-diagnostics#check-a-genuine-source-update).
+5. From outside the gateway, check foreground, scheduled, API and detached
+   work across all served profiles. Once idle and authorized, use the installed
+   `hermes update --branch main --yes` from the gateway checkout. If admission
+   is refused or the connection drops, check the receipt, pending recovery
+   and current process before considering another attempt. Allow the client
+   enough time for the full drain and dependency preparation. Leave locks
+   and local changes intact.
+6. Verify a fresh successful receipt, old and new SHAs, dependency sync and
+   graceful restart. Match the first replacement to the receipt, supervisor
+   and approved SHA. Verify process start times and drain records. If another
+   restart followed, verify each handoff separately through the current
+   process. Keep the original receipt and any incomplete cleanup visible.
+   Confirm the release, scheduler, session store, profiles, current-process
+   adapter set, dashboard health and absence of pending restart or update
+   work. Compare preserved customizations, inspect
+   delayed jobs and verify delivery on an existing conversation without exposing
+   its content. Match the delivery record's owner PID and start time to the
+   process that handled the turn. See [Verifying a shared gateway update](../apps/docs/content/en/getting-started/updating.md#verifying-a-shared-gateway-update).
+
+If a restart client times out, inspect the affected profile using
+`hermes lifecycle-lease inspect`. Check the owner process and transaction,
+the service state and the lock. If the owner has exited and the transaction
+has ended, preserve the orphaned metadata privately. Use
+`hermes lifecycle-lease reconcile` only for that exact unlocked record with
+its metadata SHA-256, owner token and purpose. Verify absence afterwards.
+Never remove a lock or retry the restart just to clear a record.
+
+When the npm stream adapter changes without a new npm version, check the
+gateway's own runtime store with `hermes pm doctor`. An existing pin can
+still select the old adapter. If verification shows stale npm bytes, confirm
+which installations share the entry and wait for conflicting users to finish.
+Use `hermes pm install npm` in the owning installation, verify the adapter and
+locked artifacts again, and check the affected bridge. Avoid changing the
+dashboard's independently pinned tools.
+
+For an intentional detour to `deploy/hermes-vm-20261106`, review the deploy
+diff and ownership separately. Preserve local Kanban edits, including untracked
+files, and name the approved branch explicitly. The updater can switch a
+[clean parked branch to main](../apps/docs/content/en/getting-started/updating.md#checkout-parked-on-a-feature-branch).
+Do not infer the target from the checkout name alone.
+
+If systemd starts a replacement during dependency preparation, check its
+start time and journal. A bridge can miss its install while the runtime is
+changing. After the update exits, check the service's `HERMES_RUNTIME_DIR`,
+its own `pm/lock.json` and the failed bridge. A separate restart within the
+approved scope uses `hermes gateway restart` after all profiles are idle.
+Verify the replacement and recovery of the affected adapter.
+
+Preserve the gateway's `96-completion-verifier.conf` service drop-in during
+updates. It enables [completion verification](../docs/unattended-resumption.md#completion-verification-at-turn-end)
+with `HERMES_COMPLETION_VERIFIER=1`. Check the effective setting in the
+new process. Changing this policy requires a separate configuration decision.
