@@ -1411,6 +1411,7 @@ patches:
   - docs/fork-patch-audit-2026-11-05.md
   - docs/fork-delta-completion-2026-11-06.md
   - .github/workflows/repo-guards.yml
+  - .github/actions/setup-pm/action.yml
   - scripts/ci/catalog_changed_entries.py
   - apps/docs/content/en/developer-guide/prompt-assembly.md
   tests:

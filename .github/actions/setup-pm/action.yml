@@ -271,6 +271,22 @@ runs:
       with:
         save-cache: ${{ inputs.save-python-cache }}
 
+    - name: Install Linux Pillow build dependencies
+      if: >-
+        runner.os == 'Linux' &&
+        inputs.toolchain != 'node' &&
+        (inputs.extras != '' || inputs.test-environment == 'true')
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The fork pins Pillow to an unreleased security fix, so uv must build
+        # it from source instead of restoring a platform wheel. Keep the
+        # mandatory codec headers in this shared action so every Linux PM
+        # consumer has the same reproducible build prerequisites.
+        sudo apt-get update -qq -o Acquire::Retries=5
+        sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
+          libjpeg-dev zlib1g-dev
+
     - name: Install the requested Python dependencies through PM
       id: dependencies
       if: (inputs.extras != '' || inputs.test-environment == 'true') && steps.dependencies-warm.outcome != 'success'
