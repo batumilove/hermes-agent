@@ -5,7 +5,7 @@
 // Electron), and headless hosts have no toolchain for its lifecycle scripts.
 // The workspace mirrors exactly the inputs the Webapp receipt covers and keeps
 // its node_modules between builds, so pnpm reinstalls only when the lock changes.
-import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { isMain, repoRoot } from '../../../scripts/build/frontend-common.mjs'
@@ -17,11 +17,6 @@ import { buildWebapp } from '../../../scripts/build/webapp.mjs'
  *  frozen install needs no other workspace's manifest, so none is copied. */
 export function mirrorWebappInputs(source, workspace) {
   const wanted = new Map(sourceEntries(source, 'webapp').map(({ name, kind }) => [name, kind]))
-  // pnpm applies this reviewed root-level patch while installing the Desktop
-  // workspace. It is outside the Webapp receipt's normal source list, so copy
-  // it explicitly into the private install workspace.
-  const plistPatch = 'patches/plist@5.0.1.patch'
-  if (existsSync(join(source, plistPatch))) wanted.set(plistPatch, 'file')
   // Children before parents. Generated trees (node_modules) are never listed, so never removed.
   for (const { name, kind } of sourceEntries(workspace, 'webapp').reverse()) {
     if (wanted.get(name) !== kind) rmSync(join(workspace, name), { recursive: true, force: true })

@@ -56,25 +56,31 @@ Deeper notes: `references/revisions-and-comments.md` (Word review markup),
     PY="$(hermes pm environment documents --extra documents --extra documents-pdf)"
   else
     PY="$HOME/.cache/hermes-docs-venv/bin/python"
-    "$PY" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" 2>/dev/null || (
+    docs_imports="import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2"
+    docs_check="$docs_imports; raise SystemExit(tuple(map(int, pypdf.__version__.split('.'))) < (7, 2, 0))"
+    "$PY" -c "$docs_check" 2>/dev/null || (
       # Safe to run from several agents at once: each caller builds a private venv,
       # a symlink publishes the first finished one atomically, the others delete theirs;
-      # a published build is replaced and deleted only while it still fails to import.
+      # keep an older working environment intact for callers already using it.
       mkdir -p "$HOME/.cache" && cd "$HOME/.cache" && stage="$(mktemp -d hermes-docs-venv.XXXXXX)" || exit 1
       old="$(readlink hermes-docs-venv)"  # the published build, if any (another agent may have just published it)
       python3 -m venv "$stage" &&
-        "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.3 pypdf==6.21.4 pdfplumber==0.11.11 pypdfium2==5.15.2 &&
-        "$stage/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" &&
+        "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.3 pypdf==7.4.2 pdfplumber==0.11.11 pypdfium2==5.15.2 &&
+        "$stage/bin/python" -c "$docs_check" &&
         if [ -z "$old" ]; then python3 -c 'import os, sys; os.symlink(*sys.argv[1:])' "$stage" hermes-docs-venv
-        elif [ "$(readlink hermes-docs-venv)" = "$old" ] && ! "$old/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" 2>/dev/null; then
+        elif [ "$(readlink hermes-docs-venv)" = "$old" ] && ! "$old/bin/python" -c "$docs_check" 2>/dev/null; then
           ln -s "$stage" "$stage.lnk" && python3 -c 'import os, sys; os.replace(*sys.argv[1:])' "$stage.lnk" hermes-docs-venv &&
-            case "$old" in hermes-docs-venv.??????) rm -rf "$old" ;; esac
+            case "$old" in hermes-docs-venv.??????) "$old/bin/python" -c "$docs_imports" 2>/dev/null || rm -rf "$old" ;; esac
         fi 2>/dev/null
       [ "$(readlink hermes-docs-venv)" = "$stage" ] || rm -rf "$stage" "$stage.lnk"
     )
+    if ! "$PY" -c "$docs_check"; then
+      echo "Document setup failed. Check the installation log and retry with pypdf 7.2.0 or later." >&2
+      PY=
+    fi
   fi
   export PY
-  "$PY" scripts/docx_create.py --help
+  [ -n "$PY" ] && "$PY" scripts/docx_create.py --help
   ```
 
   Run every helper with `"$PY"`. In PowerShell (Hermes runs on that host, so
@@ -82,6 +88,9 @@ Deeper notes: `references/revisions-and-comments.md` (Word review markup),
   `$env:PY = hermes pm environment documents --extra documents --extra documents-pdf`.
   Never `pip install` into the interpreter that runs Hermes or into the
   `hermes pm environment` one; Hermes owns both.
+- PDF report verification requires pypdf 7.2.0 or later. If the system
+  reader is older, switch to the pinned documents environment above.
+  Word, Excel and PowerPoint operations can run without pypdf.
 - Optional: LibreOffice (`soffice`) for PDF export, Excel recalculation, and
   slide rendering, plus poppler (`pdftoppm` or `pdftocairo`) for slide PNGs.
   The helpers that need them report what is missing and exit 0.

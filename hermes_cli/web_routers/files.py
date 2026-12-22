@@ -47,7 +47,7 @@ from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYT
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _confine_managed_path, _file_url_path,
-    _fs_path, _hosted_fs_read_guard, _is_unmapped_container_path, _managed_file_entry,
+    _fs_find_git_root, _fs_path, _hosted_fs_read_guard, _is_unmapped_container_path, _managed_file_entry,
     _managed_files_policy, _managed_fs_input, _managed_response_meta, _resolve_managed_path,
     _session_workspace,
 )
@@ -373,21 +373,6 @@ def _fs_read_bytes(target: Path, limit: Optional[int] = None) -> bytes:
         raise HTTPException(status_code=400, detail=str(exc) or "File read failed")
 
 
-def _fs_find_git_root(start: Path, boundary: Path | None = None) -> str | None:
-    directory = start
-    for _ in range(50):
-        try:
-            if (directory / ".git").exists():
-                return str(directory)
-        except OSError:
-            return None
-        parent = directory.parent
-        if parent == directory or directory == boundary:
-            return None
-        directory = parent
-    return None
-
-
 def _fs_default_cwd(profile: Optional[str] = None) -> str:
     """The host folder a new session or browser terminal of *profile* starts in: its
     ``terminal.cwd`` when that names a folder, else the home folder."""
@@ -626,6 +611,8 @@ _MEDIA_PROXY_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 def _media_proxy_host_allowed(host: str) -> bool:
     host = host.lower().rstrip(".")
+    if "%" in host:  # an IPv6 zone ID ("::1%.fal.media") is free text, not a domain suffix
+        return False
     return any(
         host == allowed.lstrip("*.") or (allowed.startswith("*.") and host.endswith(allowed[1:]))
         for allowed in _MEDIA_PROXY_ALLOWED_HOSTS
