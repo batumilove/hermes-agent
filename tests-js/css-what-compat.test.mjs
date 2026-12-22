@@ -1,14 +1,14 @@
 /** Exercise the installed selector consumers of the pinned css-what release. */
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { createRequire, findPackageJSON } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { load } from 'js-yaml'
 import { expect, test } from 'vitest'
 
 const root = new URL('../', import.meta.url)
 const sidecar = new URL('plugins/platforms/photon/sidecar/', root)
 const sidecarRequire = createRequire(new URL('package.json', sidecar))
-// The root JS lane excludes this independent graph; install it to exercise the real consumers:
+// The non-UI CI lane installs this standalone graph. To exercise it locally:
 // npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
 const sidecarInstalled = existsSync(new URL('node_modules/cheerio/package.json', sidecar))
 
@@ -43,6 +43,23 @@ test('active dependency graphs resolve only the patched css-what', () => {
   }
 })
 
+test.skipIf(!sidecarInstalled)('all Photon selector consumers load the patched domutils adapter', () => {
+  const adapter = realpathSync(new URL('domutils-compat/index.mjs', sidecar))
+  for (const consumer of ['cheerio', 'cheerio-select', 'css-select', 'htmlparser2']) {
+    const fromConsumer = createRequire(sidecarRequire.resolve(consumer))
+    expect(realpathSync(fromConsumer.resolve('domutils')), consumer).toBe(adapter)
+  }
+  // The engine's exports map hides package.json from require().
+  const manifest = findPackageJSON('domutils-engine', pathToFileURL(adapter))
+  expect(JSON.parse(readFileSync(manifest, 'utf8'))).toMatchObject({ name: 'domutils', version: '4.1.2' })
+  const { parseDocument, parseFeed } = sidecarRequire('htmlparser2')
+  const { isTag } = sidecarRequire('domutils')
+  const [element] = parseDocument('<p>text</p>').children
+  expect(isTag(element)).toBe(true)
+  expect(isTag(element.children[0])).toBe(false)
+  expect(parseFeed('<rss><channel><title>Offline feed</title></channel></rss>').title).toBe('Offline feed')
+})
+
 test.skipIf(!sidecarInstalled)('the photon sidecar keeps attribute, structural and pseudo selectors', () => {
   const cheerioPath = realpathSync(sidecarRequire.resolve('cheerio'))
   expect(cheerioPath.startsWith(fileURLToPath(new URL('node_modules/', sidecar)))).toBe(true)
@@ -66,4 +83,11 @@ test.skipIf(!sidecarInstalled)('the photon sidecar reads page metadata with the 
   expect($('meta[property="og:title"]').attr('content')).toBe('Title')
   expect($('a[rel="nofollow"]').text()).toBe('link')
   expect($('p b').text()).toBe('world')
+})
+
+test.skipIf(!sidecarInstalled)('Photon extracts Open Graph metadata from offline HTML', async () => {
+  const scrape = sidecarRequire('open-graph-scraper')
+  const html = '<html><head><meta property="og:title" content="Offline title"></head></html>'
+  const { result } = await scrape({ html })
+  expect(result.ogTitle).toBe('Offline title')
 })

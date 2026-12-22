@@ -13,6 +13,7 @@
     "node": ">=24"
   },
   "dependencies": {
+    "domutils": "file:domutils-compat",
     "spectrum-ts": "12.16.0"
   },
   "overrides": {
@@ -26,6 +27,7 @@
     "@opentelemetry/core": "2.12.1",
     "@grpc/grpc-js": "1.14.5",
     "zod@^4": "4.6.6",
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "domutils@^3": "$domutils"
   }
 }

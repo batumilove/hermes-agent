@@ -125,6 +125,14 @@ jobs:
           command: npm ci --ignore-scripts --no-fund --no-audit
           working-directory: apps/docs
 
+      - name: Install Photon dependencies for the selector tests
+        # The standalone sidecar is outside the pnpm workspace and its cache.
+        if: matrix.lane == 'other'
+        uses: ./.github/actions/retry
+        with:
+          command: npm ci --ignore-scripts --no-fund --no-audit
+          working-directory: plugins/platforms/photon/sidecar
+
       - name: Prepare locked Electron runtime before parallel checks
         uses: ./.github/actions/retry
         with:

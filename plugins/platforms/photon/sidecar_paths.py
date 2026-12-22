@@ -29,6 +29,8 @@ _MIRROR_FILES = (
     "index.mjs",
     "package.json",
     "package-lock.json",
+    "domutils-compat/package.json",
+    "domutils-compat/index.mjs",
     "patch-spectrum-mixed-attachments.mjs",
     "send-format.mjs",
     "stream-staleness.mjs",
@@ -114,6 +116,8 @@ def resolve_sidecar_dir(source_dir: Optional[Path] = None) -> Path:
         for name in _MIRROR_FILES:
             src, dst = source / name, mirror / name
             if src.exists() and (not dst.exists() or not filecmp.cmp(str(src), str(dst), shallow=False)):
+                if dst.parent != mirror:
+                    mkdir_under_hermes_home(dst.parent)
                 shutil.copy2(str(src), str(dst))
         return mirror
     except OSError as exc:

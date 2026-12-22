@@ -17,11 +17,19 @@ The sidecar:
 
 ```bash
 cd plugins/platforms/photon/sidecar
-npm install
+npm ci --ignore-scripts
+node patch-spectrum-mixed-attachments.mjs
 ```
 
-The Hermes plugin's `hermes photon setup` command runs `npm install`
-here automatically.
+The Hermes plugin's `hermes photon setup` command installs the dependencies
+automatically. It tries `npm ci` first and falls back to `npm install`.
+
+Keep `domutils-compat/` alongside the lockfile when copying the sidecar.
+It exposes the patched domutils 4 engine and restores the `isTag` export
+that the current selectors expect. Remove the adapter and its npm override
+once all four consumers support domutils 4 directly. From the repository
+root, run `pnpm --dir tests-js exec vitest run css-what-compat.test.mjs`
+after a clean sidecar install to verify their resolution and behavior.
 
 ## Run standalone
 

@@ -41,6 +41,22 @@ def test_nanoid_v3_resolutions_are_outside_ghsa_2v37_7h3g_55p8() -> None:
     assert vulnerable == {}
 
 
+def test_photon_resolves_patched_domutils_including_npm_aliases() -> None:
+    lock = json.loads((ROOT / "plugins/platforms/photon/sidecar/package-lock.json").read_text())
+    adapter = lock["packages"]["node_modules/domutils"]
+    assert adapter.get("link") and adapter["resolved"] == "domutils-compat"
+    resolved = {}
+    for location, entry in lock["packages"].items():
+        if entry.get("link"):
+            continue
+        name = entry.get("name", location.rsplit("node_modules/", 1)[-1])
+        if name == "domutils":
+            resolved[location] = entry["version"]
+    assert resolved, "missing domutils engine in the Photon lock"
+    for location, version in resolved.items():
+        assert _is_at_least_stable(version, (4, 1, 0)), location
+
+
 def test_nix_node_gyp_lock_omits_unused_development_dependencies() -> None:
     lock = json.loads((ROOT / "nix/node-gyp-11-4-0-package-lock.json").read_text())
     root_package = lock["packages"][""]
