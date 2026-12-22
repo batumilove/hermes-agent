@@ -62,7 +62,7 @@ overrides:
   'electron-updater>semver@~7.7.3': 7.8.6
   lodash: 4.18.1
   # GHSA-rwwr-mcmf-whxp (CVE-2026-124078): fixed binary plist recursion.
-  plist: file:vendor/npm/plist-compat
+  plist: 5.0.1
   # GHSA-wp8c-jm64-5g84 (CVE-2026-133245): fixed low-surrogate crash.
   parse5: 8.1.1
   protobufjs: '^8.7.1'
@@ -111,3 +111,5 @@ allowBuilds:
   # apps/desktop/scripts/dev-get-windows.mjs). Keyed by name: the denial holds for every version.
   get-windows: false
   lefthook@2.2.4: true
+patchedDependencies:
+  plist@5.0.1: patches/plist@5.0.1.patch

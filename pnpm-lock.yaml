@@ -11,7 +11,7 @@ overrides:
   app-builder-lib>semver@~7.7.3: 7.8.6
   electron-updater>semver@~7.7.3: 7.8.6
   lodash: 4.18.1
-  plist: file:vendor/npm/plist-compat
+  plist: 5.0.1
   parse5: 8.1.1
   protobufjs: ^8.7.1
   brace-expansion: 5.1.2
@@ -44,6 +44,9 @@ overrides:
   '@vitest/mocker': 4.1.12
   semver@^5: 5.7.3
   semver: 7.8.6
+
+patchedDependencies:
+  plist@5.0.1: 6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596
 
 importers:
 
@@ -506,8 +509,8 @@ importers:
         specifier: 29.1.1
         version: 29.1.1(@noble/hashes@2.4.0)
       plist:
-        specifier: file:../../vendor/npm/plist-compat
-        version: file:vendor/npm/plist-compat
+        specifier: 5.0.1
+        version: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
       rcedit:
         specifier: 5.0.2
         version: 5.0.2
@@ -591,8 +594,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0
       plist:
-        specifier: file:../vendor/npm/plist-compat
-        version: file:vendor/npm/plist-compat
+        specifier: 5.0.1
+        version: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -5711,8 +5714,8 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  plist@file:vendor/npm/plist-compat:
-    resolution: {directory: vendor/npm/plist-compat, type: directory}
+  plist@5.0.1:
+    resolution: {integrity: sha512-glEmKqNrWpLJAf7VSUxAUTCQ1eh3R4lm6uOYyiSx/eLSlzh+X/Zw59cJCB5IXVTb7AAr3QKNHo1RF+ZK58MdtA==}
     engines: {node: '>=18'}
 
   pngjs@5.0.0:
@@ -7527,7 +7530,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       isbinaryfile: 5.0.7
-      plist: file:vendor/npm/plist-compat
+      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
       semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
@@ -7547,7 +7550,7 @@ snapshots:
     dependencies:
       '@electron/asar': 4.3.4
       debug: 4.4.3(supports-color@11.0.0)
-      plist: file:vendor/npm/plist-compat
+      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
     transitivePeerDependencies:
       - supports-color
 
@@ -9881,7 +9884,7 @@ snapshots:
       lazy-val: 1.0.5
       minimatch: 11.0.10
       pkijs: 3.4.3
-      plist: file:vendor/npm/plist-compat
+      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
       proper-lockfile: 4.1.2
       resedit: 3.1.1
       semver: 7.8.6
@@ -12173,7 +12176,7 @@ snapshots:
     dependencies:
       playwright-core: 1.65.0
 
-  plist@file:vendor/npm/plist-compat:
+  plist@5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596):
     dependencies:
       '@xmldom/xmldom': 0.9.12
       xmlbuilder: 15.1.1
