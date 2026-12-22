@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
 from hermes_cli.plugins_turn_boundary import admit_callback, fail_current, reserve_current_activity
 from hermes_cli.plugins_hook_activity import await_hook_result
+from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -46,6 +47,8 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "on_tool_start", "post_tool_call", "transform_terminal_output", "transform_tool_result", "transform_llm_output",
     "pre_llm_call", "post_llm_call", "pre_api_request", "post_api_request", "api_request_error",
     "pre_auxiliary_call", "post_auxiliary_call", "pre_verify", "pre_background_review", "on_session_start", "on_session_end", "on_session_open",
+    # Fires inside the agent loop between a tool batch and the next model request.
+    "on_steer_drained",
     # Fail-open consumer on every inbound gateway message: a hung plugin must not stall the profile.
     "post_gateway_admission",
     # Observer on every local session's commands, fired by the gateway (gateway/session_commands.py).
@@ -63,7 +66,7 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
 # Policy hooks: timeout / still-running must fail closed (block the tool).
 _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
-_HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
+_HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop", "llm_http_response"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
 _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
@@ -232,6 +235,12 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
     return None
 
 
+def _fails_closed(hook_name: str, callback: Callable) -> bool:
+    return hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS and not (
+        isinstance(callback, SdkCallback) and callback.hook.phase == "observe"
+    )
+
+
 def _hook_uses_callback_timeout(hook_name: str, timeout: float) -> bool:
     """Whether *hook_name* should run under the non-blocking timeout path."""
     if timeout <= 0 or hook_name in _HOOK_CALLER_THREAD_HOOKS:
@@ -293,16 +302,19 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
 
     @staticmethod
-    def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any]) -> dict[str, Any]:
-        """The slice of *payload* a callback accepts: everything for ``**kwargs`` (or
-        un-introspectable) callbacks, only declared names for narrow legacy signatures."""
+    def _hook_callback_kwargs(callback: Callable, payload: dict[str, Any], *,
+                              on_uninspectable_all: bool = True) -> dict[str, Any]:
+        """The slice of *payload* a callback accepts: everything for ``**kwargs`` callbacks, only declared
+        names for narrow legacy signatures. One that cannot be introspected gets everything, or nothing
+        with ``on_uninspectable_all=False``."""
         try:
             parameters = inspect.signature(callback).parameters
         except (TypeError, ValueError):
-            return dict(payload)  # no introspectable signature
+            return dict(payload) if on_uninspectable_all else {}  # no introspectable signature
         if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
             return dict(payload)
         keyword_kinds = {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
@@ -348,7 +360,7 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
+        return self._run_hook_callbacks(Delivery(hook_name, self._hooks.get(hook_name, []), kwargs))
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
@@ -376,16 +388,15 @@ class PluginDispatchMixin:
             )
         return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
 
-    def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],
-                            failed: Optional[list] = None) -> list[Any]:
-        """:meth:`invoke_hook`'s loop over ``callbacks``; each one that raised or timed out is
-        appended to ``failed`` when given."""
+    def _run_hook_callbacks(self, delivery: Delivery, failed: Optional[list] = None) -> list[Any]:
+        """Collect results in registration order and report raised or timed out callbacks."""
         from hermes_cli.plugins import _resolve_hook_callback_timeout
-        results: list[Any] = []
+        hook_name = delivery.name
+        results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
-        fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
-        for cb in callbacks:
+        for cb, kwargs in delivery.calls():
+            fail_closed = _fails_closed(hook_name, cb)
             try:
                 if use_timeout:
                     ret = self._run_hook_callback_bounded(hook_name, cb, kwargs, timeout)
@@ -406,8 +417,7 @@ class PluginDispatchMixin:
                         if fail_closed:
                             results.append({"action": "block", "message": self._pre_tool_call_timeout_block_message(hook_name, cb)})
                         continue
-                if ret is not None:
-                    results.append(ret)
+                delivery.accept(cb, ret)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
                 self._report_hook_failure(hook_name, cb, kwargs, exc)
                 if failed is not None:
@@ -681,6 +691,8 @@ class PluginDispatchMixin:
         the user first, so this profile's replies are not streamed (:meth:`holds_stream`)."""
         from hermes_cli.plugins import VALID_HOOKS
 
+        if hook_name == "llm_http_response" and inspect.iscoroutinefunction(callback):
+            raise TypeError("llm_http_response callbacks must be synchronous and nonblocking")
         handle = context._track_callback("hook", hook_name, callback, self._hooks, VALID_HOOKS)
         plugin_id = getattr(context, "plugin_id", None)
         manifest_name = getattr(getattr(context, "manifest", None), "name", None)
@@ -714,16 +726,19 @@ class PluginDispatchMixin:
             return tuple(self._hooks.get(STREAM_HOLDING_HOOK, []))
 
     def run_held_transforms(self, callbacks: tuple[Callable, ...], **kwargs: Any) -> tuple[Optional[str], bool]:
-        """Run a held turn's snapshotted transforms: ``(rewrite, failed)``. ``rewrite`` is the first
-        non-empty string; ``failed`` is True when none came back and a callback raised or timed out,
-        so the caller must not deliver the original."""
+        """An SDK holder composes rewrites. Native-only holders keep the first nonempty
+        answer. A failed holding SDK edit withholds the reply even if another hook succeeded."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return None, False
         kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         failed: list = []
-        for ret in self._run_hook_callbacks(STREAM_HOLDING_HOOK, callbacks, kwargs, failed):
+        delivery = Delivery(STREAM_HOLDING_HOOK, callbacks, kwargs, held=True)
+        results = self._run_hook_callbacks(delivery, failed)
+        if any(isinstance(cb, SdkCallback) and getattr(cb, "hold_stream", False) for cb in failed):
+            return None, True
+        for ret in results:
             if isinstance(ret, str) and ret:
                 return ret, False
         return None, bool(failed)
@@ -742,11 +757,12 @@ class PluginDispatchMixin:
         from hermes_cli.plugins import _resolve_hook_callback_timeout
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        results: list[Any] = []
+        delivery = Delivery(hook_name, self._hooks.get(hook_name, []), kwargs)
+        results = delivery.results
         timeout = _resolve_hook_callback_timeout()
         use_timeout = _hook_uses_callback_timeout(hook_name, timeout)
-        fail_closed = hook_name in _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS
-        for cb in self._hooks.get(hook_name, []):
+        for cb, kwargs in delivery.calls():
+            fail_closed = _fails_closed(hook_name, cb)
             callback_name = _hook_callback_name(cb)
             activity = admit_callback(self, kwargs)
             if activity is False:
@@ -757,8 +773,7 @@ class PluginDispatchMixin:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
                     ret = await await_hook_result(ret, timeout if use_timeout else None)
-                if ret is not None:
-                    results.append(ret)
+                delivery.accept(cb, ret)
             except TimeoutError:
                 logger.warning(
                     "Hook '%s' callback %s (plugin '%s') timed out after %.0fs",
@@ -877,7 +892,7 @@ class PluginDispatchMixin:
         of ``original_<key>`` so an in-place edit cannot leak.
         """
         from agent.safe_worker_policy import safe_worker_enabled
-        from hermes_cli.middleware import _safe_copy
+        from hermes_cli.middleware import RequestBlocked, _safe_copy
 
         if safe_worker_enabled():
             return []
@@ -894,6 +909,8 @@ class PluginDispatchMixin:
                     results.append(ret)
                     if _payload_key and isinstance(ret, dict) and isinstance(ret.get(_payload_key), dict):
                         kwargs[_payload_key] = ret[_payload_key]
+            except RequestBlocked:
+                raise
             except (Exception, SystemExit) as exc:
                 # Runs once per tool call like a hook, so a mis-declared callback floods identically.
                 self._report_hook_failure(kind, cb, kwargs, exc, surface="Middleware")

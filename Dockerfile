@@ -308,8 +308,8 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/plist-compat/ vendor/npm/plist-compat/
 COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
-COPY patches/plist@5.0.1.patch patches/
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
 COPY ui-tui/packages/hermes-ink/ ui-tui/packages/hermes-ink/
@@ -339,8 +339,8 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/plist-compat/ vendor/npm/plist-compat/
 COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
-COPY patches/plist@5.0.1.patch patches/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/desktop/scripts/build-webapp.mjs apps/desktop/scripts/
 COPY apps/shared/package.json apps/shared/
@@ -365,6 +365,7 @@ RUN mkdir -p /opt/hermes/node_modules/.bin && \
 # the manifests because package.json's postinstall runs it, which also
 # means the spectrum-ts patch is applied at build time. Layer-cached:
 # only re-runs when the sidecar manifests/patch change.
+COPY plugins/platforms/photon/sidecar/domutils-compat/ plugins/platforms/photon/sidecar/domutils-compat/
 COPY plugins/platforms/photon/sidecar/package.json \
      plugins/platforms/photon/sidecar/.npmrc \
      plugins/platforms/photon/sidecar/package-lock.json \

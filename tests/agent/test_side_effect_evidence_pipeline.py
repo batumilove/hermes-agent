@@ -61,6 +61,25 @@ def test_executor_preserves_predecoration_success_marker(executor_mode):
     assert '"success": true' not in messages[0]["content"]
 
 
+def test_quiet_cli_reports_concurrent_results_without_losing_evidence(tmp_path):
+    agent = _make_agent(tmp_path)
+    agent.platform = "cli"
+    agent.tool_progress_callback = None
+    agent._flush_messages_to_session_db = MagicMock(return_value=True)
+    printed, messages = [], []
+    agent._print_fn = printed.append
+    calls = [_mock_tool_call(arguments='{"query":"first"}', call_id="one"),
+             _mock_tool_call(arguments='{"query":"second"}', call_id="two")]
+    with patch.object(agent, "_invoke_tool", return_value='{"success": true}'), \
+            patch.object(agent, "_should_start_quiet_spinner", return_value=False):
+        agent._execute_tool_calls_concurrent(SimpleNamespace(content="", tool_calls=calls), messages, "task")
+
+    assert [row["tool_call_id"] for row in messages] == ["one", "two"]
+    assert all(row["_side_effect_evidence_succeeded"] for row in messages)
+    assert len(printed) == 2
+    assert "first" in printed[0] and "second" in printed[1]
+
+
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
 def test_executor_reported_error_cannot_freeze_positive_content_as_success(executor_mode):
     """Executor error classification overrides a success-shaped payload."""

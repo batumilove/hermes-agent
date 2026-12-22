@@ -99,6 +99,54 @@ def test_block_exports_py_for_the_next_terminal_call(tmp_path, document, venv):
     assert "PY=" in exported and "/side-env/bin/python" in exported, exported
 
 
+def _document_python(interpreter, version):
+    # Exercise the actual Python probes, with only the document imports supplied locally.
+    libraries = interpreter.parent / "lib"
+    libraries.mkdir()
+    for module in ("docx", "openpyxl", "pptx", "reportlab", "pdfplumber", "pypdfium2"):
+        (libraries / f"{module}.py").touch()
+    (libraries / "pypdf.py").write_text(f"__version__ = {version!r}\n", encoding="utf-8")
+    _script(interpreter, f'PYTHONPATH={shlex.quote(str(libraries))} exec {shlex.quote(sys.executable)} -S "$@"\n')
+
+
+@pytest.mark.parametrize("document,venv", [entry for entry in BLOCKS if entry[1] == "hermes-docs-venv"])
+@pytest.mark.parametrize("version,replace", [("6.21.4", True), ("7.2.0", False)])
+def test_document_cache_requires_a_fixed_pdf_reader(tmp_path, document, venv, version, replace):
+    home, env = _sandbox(tmp_path)
+    cache = home / ".cache"
+    old = f"{venv}.OLDPDF"
+    _venv(cache / old, healthy=True)
+    _document_python(cache / old / "bin/python", version)
+    (cache / venv).symlink_to(old)
+    _run(_setup_block(document, venv), env, home)
+    assert (os.readlink(cache / venv) != old) is replace
+    # An otherwise working generation can still be serving another caller.
+    assert (cache / old / "bin/python").is_file()
+
+
+@pytest.mark.parametrize("document,venv", [entry for entry in BLOCKS if entry[1] == "hermes-docs-venv"])
+def test_failed_document_upgrade_never_selects_the_affected_reader(tmp_path, document, venv):
+    home, env = _sandbox(tmp_path)
+    cache = home / ".cache"
+    old = f"{venv}.OLDPDF"
+    _venv(cache / old, healthy=True)
+    _document_python(cache / old / "bin/python", "7.1.1")
+    (cache / venv).symlink_to(old)
+    _script(tmp_path / "stubs/python3", "exit 1\n")
+    result = _run("exec 2>&1\n" + _setup_block(document, venv) + 'echo "<$PY>"\n', env, home)
+    assert "pypdf 7.2.0" in result
+    assert result.splitlines()[-1] == "<>"
+    assert os.readlink(cache / venv) == old
+    assert sorted(p.name for p in cache.iterdir()) == [venv, old]
+
+
+def test_pdf_skill_falls_back_from_an_affected_system_reader(tmp_path):
+    home, env = _sandbox(tmp_path, hermes="/side-env/bin/python")
+    _document_python(tmp_path / "stubs/python", "7.1.1")
+    script = _setup_block("skills/productivity/pdf/SKILL.md", "hermes-docs-venv")
+    assert _run(script + 'echo "$PY"\n', env, home).strip() == "/side-env/bin/python"
+
+
 @pytest.mark.parametrize("document,venv", BLOCKS)
 def test_late_builder_keeps_the_env_another_caller_just_published(tmp_path, document, venv):
     # Another caller publishes a working build between this caller's failed import check and

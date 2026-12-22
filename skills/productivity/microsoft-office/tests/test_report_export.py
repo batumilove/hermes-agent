@@ -290,6 +290,30 @@ def test_reopen_detects_missing_caveat_and_missing_repeated_citation(tmp_path):
     assert code == 0 and result['outputs']['pdf']['supporting_quotes'] == 1
 
 
+@pytest.mark.parametrize("version", ["6.21.4", "7.1.1", "7.2.0rc1"])
+def test_outdated_pdf_reader_never_opens_the_report_or_blocks_word(tmp_path, monkeypatch, version):
+    import pypdf
+    import report_export
+
+    monkeypatch.setattr(pypdf, "__version__", version)
+    monkeypatch.setattr(shutil, "which", lambda name: "/bin/soffice" if name == "soffice" else None)
+    unavailable, _ = report_export.preflight_codes(("md", "docx", "pdf"))
+    assert unavailable == {"pdf": "documents_env_missing"}
+    assert report_export.read_pdf_links(tmp_path / "unopened.pdf") is None
+
+
+def test_fixed_pdf_reader_can_verify_links_without_an_office_install(tmp_path, monkeypatch):
+    import pypdf
+    import report_export
+
+    monkeypatch.setattr(pypdf, "__version__", "7.2.0")
+    output = tmp_path / "report.pdf"
+    writer = pypdf.PdfWriter()
+    writer.add_blank_page(width=100, height=100)
+    writer.write(output)
+    assert report_export.read_pdf_links(output) == (set(), 0, 0)
+
+
 def test_broken_optional_import_still_publishes_only_selected_available_formats(tmp_path, monkeypatch):
     # A present but unusable package must not turn a Markdown fallback into a crash.
     (tmp_path / 'docx.py').write_text('raise ImportError("missing dependency")')

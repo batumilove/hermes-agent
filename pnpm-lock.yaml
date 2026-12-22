@@ -11,8 +11,6 @@ overrides:
   app-builder-lib>semver@~7.7.3: 7.8.6
   electron-updater>semver@~7.7.3: 7.8.6
   lodash: 4.18.1
-  plist: 5.0.1
-  parse5: 8.1.1
   protobufjs: ^8.7.1
   brace-expansion: 5.1.2
   dompurify: 3.5.1
@@ -25,6 +23,10 @@ overrides:
   undici@^7: 7.30.3
   postcss: 8.5.34
   postcss-selector-parser: 7.2.1
+  parse5: 8.1.1
+  '@electron/osx-sign>plist': file:vendor/npm/plist-compat
+  '@electron/universal>plist': file:vendor/npm/plist-compat
+  app-builder-lib>plist: file:vendor/npm/plist-compat
   tar@^7: file:vendor/npm/tar-compat
   tar@^8: 8.0.2
   glob@^10: 14.0.8
@@ -44,9 +46,6 @@ overrides:
   '@vitest/mocker': 4.1.12
   semver@^5: 5.7.3
   semver: 7.8.6
-
-patchedDependencies:
-  plist@5.0.1: 6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596
 
 importers:
 
@@ -510,7 +509,7 @@ importers:
         version: 29.1.1(@noble/hashes@2.4.0)
       plist:
         specifier: 5.0.1
-        version: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
+        version: 5.0.1
       rcedit:
         specifier: 5.0.2
         version: 5.0.2
@@ -566,9 +565,6 @@ importers:
       '@types/node':
         specifier: 22.20.7
         version: 22.20.7
-      '@types/plist':
-        specifier: 3.0.5
-        version: 3.0.5
       chokidar:
         specifier: 3.6.0
         version: 3.6.0
@@ -595,7 +591,7 @@ importers:
         version: 1.1.0
       plist:
         specifier: 5.0.1
-        version: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
+        version: 5.0.1
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -1552,6 +1548,9 @@ packages:
   '@hermes-security/minimatch-compat@file:vendor/npm/minimatch-compat':
     resolution: {directory: vendor/npm/minimatch-compat, type: directory}
     engines: {node: 18 || 20 || >=22}
+
+  '@hermes-security/plist-compat@file:vendor/npm/plist-compat':
+    resolution: {directory: vendor/npm/plist-compat, type: directory}
 
   '@hermes-security/tar-compat@file:vendor/npm/tar-compat':
     resolution: {directory: vendor/npm/tar-compat, type: directory}
@@ -3498,9 +3497,6 @@ packages:
 
   '@types/node@24.19.4':
     resolution: {integrity: sha512-s04odlR3ksJrLu7QLi+pddkWLD0RmSbcP9KuWn2/ozQKAp/YgwBC/6x9kJj8yAzZnGPfxePm7zm7nysVPCRagw==}
-
-  '@types/plist@3.0.5':
-    resolution: {integrity: sha512-E6OCaRmAe4WDmWNsL/9RMqdkkzDCY1etutkflWk4c+AcjDU07Pcz1fQwTX0TQz+Pxqn9i4L1TU3UFpjnrcDgxA==}
 
   '@types/proxy-from-env@1.0.4':
     resolution: {integrity: sha512-TPR9/bCZAr3V1eHN4G3LD3OLicdJjqX1QRXWuNcCYgE66f/K8jO2ZRtHxI2D9MbnuUP6+qiKSS8eUHp6TFHGCw==}
@@ -7530,7 +7526,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       isbinaryfile: 5.0.7
-      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
+      plist: '@hermes-security/plist-compat@file:vendor/npm/plist-compat'
       semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
@@ -7550,7 +7546,7 @@ snapshots:
     dependencies:
       '@electron/asar': 4.3.4
       debug: 4.4.3(supports-color@11.0.0)
-      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
+      plist: '@hermes-security/plist-compat@file:vendor/npm/plist-compat'
     transitivePeerDependencies:
       - supports-color
 
@@ -7708,6 +7704,10 @@ snapshots:
   '@hermes-security/minimatch-compat@file:vendor/npm/minimatch-compat':
     dependencies:
       minimatch-modern: minimatch@11.0.10
+
+  '@hermes-security/plist-compat@file:vendor/npm/plist-compat':
+    dependencies:
+      plist: 5.0.1
 
   '@hermes-security/tar-compat@file:vendor/npm/tar-compat':
     dependencies:
@@ -9520,11 +9520,6 @@ snapshots:
     dependencies:
       undici-types: 7.24.6
 
-  '@types/plist@3.0.5':
-    dependencies:
-      '@types/node': 22.20.7
-      xmlbuilder: 15.1.1
-
   '@types/proxy-from-env@1.0.4':
     dependencies:
       '@types/node': 22.20.7
@@ -9884,7 +9879,7 @@ snapshots:
       lazy-val: 1.0.5
       minimatch: 11.0.10
       pkijs: 3.4.3
-      plist: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
+      plist: '@hermes-security/plist-compat@file:vendor/npm/plist-compat'
       proper-lockfile: 4.1.2
       resedit: 3.1.1
       semver: 7.8.6
@@ -12176,7 +12171,7 @@ snapshots:
     dependencies:
       playwright-core: 1.65.0
 
-  plist@5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596):
+  plist@5.0.1:
     dependencies:
       '@xmldom/xmldom': 0.9.12
       xmlbuilder: 15.1.1

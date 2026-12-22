@@ -19,6 +19,7 @@ from plugins.platforms.photon import sidecar_paths
 def _seed_source(source: Path, *, with_node_modules: bool = False) -> None:
     source.mkdir(parents=True, exist_ok=True)
     for name in sidecar_paths._MIRROR_FILES:
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).write_text(f"// {name}\n", encoding="utf-8")
     if with_node_modules:
         (source / "node_modules").mkdir()
@@ -62,6 +63,36 @@ def test_readonly_source_with_baked_fresh_deps_runs_in_place(
     assert sidecar_paths.resolve_sidecar_dir(source) == source
 
 
+def test_older_image_lock_invalidates_the_mirror_only_when_content_changes(tmp_path, monkeypatch):
+    """The image can predate the current profile's last npm install."""
+    monkeypatch.delenv("PHOTON_SIDECAR_DIR", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    source = tmp_path / "src"
+    _seed_source(source)
+    _freeze_writability(monkeypatch, writable=False)
+    mirror = sidecar_paths.resolve_sidecar_dir(source)
+    lock = mirror / "package-lock.json"
+    marker = mirror / "node_modules/.package-lock.json"
+    marker.parent.mkdir()
+    marker.write_text("{}", encoding="utf-8")
+    os.utime(lock, (1000, 1000))
+    os.utime(marker, (2000, 2000))
+    assert not sidecar_paths._lock_newer_than_install(mirror)
+
+    shipped = source / "package-lock.json"
+    shipped.write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    os.utime(shipped, (1500, 1500))
+    assert sidecar_paths.resolve_sidecar_dir(source) == mirror
+    assert sidecar_paths._lock_newer_than_install(mirror)
+
+    # A completed install stays current across restarts, including a metadata-only image rebuild.
+    os.utime(lock, (3000, 3000))
+    os.utime(marker, (4000, 4000))
+    os.utime(shipped, (5000, 5000))
+    assert sidecar_paths.resolve_sidecar_dir(source) == mirror
+    assert not sidecar_paths._lock_newer_than_install(mirror)
+
+
 def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     tmp_path, monkeypatch
 ) -> None:
@@ -74,6 +105,10 @@ def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     _freeze_writability(monkeypatch, writable=False)
 
     mirror = sidecar_paths.resolve_sidecar_dir(source)
+    for name in ("package.json", "index.mjs"):
+        adapter = Path("domutils-compat") / name
+        assert (mirror / adapter).read_bytes() == (source / adapter).read_bytes()
+    (source / "domutils-compat/index.mjs").write_text("// newer adapter\n", encoding="utf-8")
     # Simulate a completed npm install in the mirror.
     (mirror / "node_modules").mkdir()
     (mirror / "node_modules" / "installed.txt").write_text("x", encoding="utf-8")
@@ -84,6 +119,7 @@ def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     resolved = sidecar_paths.resolve_sidecar_dir(source)
 
     assert resolved == mirror
+    assert (mirror / "domutils-compat/index.mjs").read_text(encoding="utf-8") == "// newer adapter\n"
     assert (mirror / "index.mjs").read_text(encoding="utf-8") == "// index.mjs v2\n"
     assert (mirror / "node_modules" / "installed.txt").exists()
 

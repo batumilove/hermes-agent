@@ -17,11 +17,28 @@ The sidecar:
 
 ```bash
 cd plugins/platforms/photon/sidecar
-npm install
+npm ci
 ```
 
-The Hermes plugin's `hermes photon setup` command runs `npm install`
-here automatically.
+The plugin runs `npm ci` during `hermes photon setup` and falls back to
+`npm install` if it needs to resolve the lock again.
+
+## Selector compatibility
+
+The Open Graph scraper uses Cheerio, cheerio-select, css-select and
+htmlparser2. Their domutils 3 ranges are affected by GHSA-42h4-gpjh-8xhf
+and four related advisories. The sidecar passes all four consumers through
+`domutils-compat`. It re-exports domutils 4.1.2 and supplies the missing
+`isTag` predicate from domhandler for the selector engines.
+
+Keep both adapter files beside the manifests in the Docker build and in
+profile mirrors. The mirror timestamps a changed lock at refresh time so
+an image older than the last profile install still triggers an upgrade.
+Unchanged locks keep their timestamps. Run `npm ls domutils --all` after
+`npm ci` and verify the registry package is at least 4.1.0. From the repo
+root run `pnpm --dir tests-js exec vitest run css-what-compat.test.mjs`
+to check real selectors and Open Graph metadata extraction. Remove the
+adapter and its overrides once the consumers support the fixed engine.
 
 ## Run standalone
 

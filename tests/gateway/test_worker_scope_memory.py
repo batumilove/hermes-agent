@@ -44,17 +44,26 @@ def test_swap_property_rejection_preserves_isolation(monkeypatch):
             return CompletedProcess(argv, 1, stderr=b"unknown option expand-environment")
         if "MemorySwapMax=1024" in argv:
             return CompletedProcess(argv, 1, stderr=b"unknown property MemorySwapMax")
-        return CompletedProcess(argv, 0)
+        return CompletedProcess(argv, 0, stdout=b"1000\n")
 
     monkeypatch.setattr(scope, "_SYSTEMD_SCOPE_AVAILABLE", None)
+    monkeypatch.setattr(scope, "_SYSTEMD_SCOPE_PROBED_AT", 0.0)
+    monkeypatch.setattr(scope, "_OOM_PREFERENCE_PREFIX", [])
     monkeypatch.setattr(scope, "_SYSTEMD_SWAP_SUPPORTED", True)
     monkeypatch.setattr(scope, "_SYSTEMD_RUN_NO_EXPAND", True)
     monkeypatch.setattr(scope, "_launcher_swap_max_bytes", lambda: 1024)
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/systemd-run")
+    monkeypatch.setattr("shutil.which", {"systemd-run": "/usr/bin/systemd-run", "choom": "/usr/bin/choom"}.get)
     monkeypatch.setattr("subprocess.run", probe)
     assert scope._systemd_run_user_scope_available()
-    assert len(probes) == 3
-    assert all(args[-1] == "exit 0" for args in probes)
+    # Only the OOM score probe may be retried. Drop each rejected option
+    # independently, without losing RAM isolation or replaying a worker.
+    assert [("--expand-environment=no" in args, "MemorySwapMax=1024" in args) for args in probes] == [
+        (True, True), (False, True), (False, False),
+    ]
+    payloads = [args[args.index("--") + 1:] for args in probes]
+    assert payloads[0] == payloads[1] == payloads[2]
+    assert "/proc/self/oom_score_adj" in payloads[0][-1]
     worker = scope._build_systemd_scope_argv(["true"], unit_suffix="job")
+    assert worker[worker.index("--") + 1:] == ["/usr/bin/choom", "-n", "1000", "--", "true"]
     assert any(arg.startswith("MemoryMax=") for arg in worker)
     assert not any(arg.startswith("MemorySwapMax=") for arg in worker)
