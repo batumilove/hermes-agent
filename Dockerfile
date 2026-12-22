@@ -306,6 +306,7 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/plist-compat/ vendor/npm/plist-compat/
 COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
 COPY web/package.json web/
 COPY ui-tui/package.json ui-tui/
@@ -336,6 +337,7 @@ RUN python3 -c 'from pathlib import Path; from pm import ensure, installed_packa
     pnpm --version
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY vendor/npm/minimatch-compat/ vendor/npm/minimatch-compat/
+COPY vendor/npm/plist-compat/ vendor/npm/plist-compat/
 COPY vendor/npm/tar-compat/ vendor/npm/tar-compat/
 COPY apps/desktop/package.json apps/desktop/
 COPY apps/desktop/scripts/build-webapp.mjs apps/desktop/scripts/

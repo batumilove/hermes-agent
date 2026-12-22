@@ -20,6 +20,79 @@ against the proposed lock with read access to both repositories. This fetches th
 exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
 suites without enabling plugins or installing a controller.
 
+## Daily sync and conflict recovery
+
+The daily job runs at 03:17 UTC. GitHub can start it several hours late. Check
+the event, head SHA and preparation step in the Actions run before diagnosing a
+missed schedule. A push to `main` refreshes an existing review. With no open
+batch it exits successfully before fetching upstream.
+
+If preparation reports conflicts, identify the current `main`, the accepted
+`.github/upstream-base` and the official commit to import. Reconcile the whole
+range in an isolated checkout. Preserve the prior accepted source, create a new
+immutable source for the resolved tree and publish a linear import followed by
+its version-2 receipt. Keep the receipt out of the source tree. Check that the
+catalog matches upstream and that the proposed squash reproduces the review tree.
+
+Run `scripts/check_fork_delta.py` from a checkout of the candidate. Its
+`--head` option selects the history to check, but the manifest, base and
+receipt come from the working tree. A checkout of an earlier batch can
+produce a projected-tree mismatch even when the new receipt is correct.
+Use the same checkout for a simulated squash only if its tree is identical.
+
+When CI requires a repair on a hand-built review, keep the old source ref.
+Commit the revised projection on top of the published review and write a new
+receipt against a fresh immutable source. Push the new source and the
+fast-forward review update atomically. Check both the new head and a simulated
+squash. A receipt from an earlier commit cannot authenticate a changed squash.
+
+After landing, verify the new pin and source on `main`. When there is no open
+review or active preparation, one manual dispatch of `upstream-sync.yml` can
+exercise the same preparation as the schedule. Verify either the up-to-date
+result against the official tip or the new draft, its source and its receipt.
+Leave the draft for the next review.
+
+### Import through `58e8ecf94ba0`
+
+This batch reconciles 728 commits after `6d7a800b0cf3`. The gateway settles
+delivery receipts on the owning event loop, including abandoned turns. A goal
+edited during compression retains the turn count while the stale verdict is
+discarded. SDK wrappers may change the displayed result, but only a dispatched
+tool supplies execution evidence. The shared fallback helper resets observers
+after a return to primary. The import retains the dependency gate and both
+packaging checks. The desktop performance job is advisory. The SDK reference
+excludes inherited gateway internals so local adapter changes stay out of the
+public plugin documentation. Dashboard Git root discovery lives with the
+managed file policy. It can return the configured root itself and stops
+before checking its parent. Desktop chat tabs reload released history on
+reopen and retain the reconnect flag for a retired live turn.
+
+The fork registers plugin commands in `hermes_cli.plugin_cli_registration`.
+Use that module for SDK tests. HTTP admission tracks both a pending count and
+request identities. On Linux, systemd capability retries run the OOM score
+probe and retain the RAM ceiling when the swap property is unsupported.
+
+For dependency updates, check both the workspace and the separate Photon
+lock. Electron's current tooling needs a default plist export and Node
+buffers for binary properties. Test a second write through the builder to
+catch silent conversion of binary data to a dictionary. Rebuild
+`nix/pnpm-deps-hash` when the pnpm store changes.
+
+Exercise the combined behavior with the focused regressions below.
+
+```sh
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_goal_loop_rotation_race.py tests/hermes_cli/test_sdk_wrappers.py tests/agent/test_side_effect_evidence_pipeline.py
+scripts/run_tests.sh -j 3 tests/gateway/test_abandoned_turn_*.py tests/gateway/test_post_response_delivery.py tests/gateway/test_fallback_chain_reload.py tests/gateway/test_lifecycle_observer_transitions.py tests/agent/test_turn_usage_receipt_route.py
+scripts/run_tests.sh -j 3 tests/ci/test_repo_guard_checks.py tests/scripts/test_supply_chain_import_scan.py tests/scripts/test_catalog_upstream_import.py tests/ci/test_prompt_surface.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_fs.py tests/hermes_cli/test_web_server_media_proxy_redirects.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
+scripts/run_tests.sh -j 3 tests/gateway/test_session_client_env.py tests/gateway/test_api_server_active_work_drain.py tests/gateway/test_worker_scope_memory.py tests/gateway/test_systemd_scope_memory.py
+pnpm install --frozen-lockfile --ignore-scripts
+npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
+pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts css-what-compat.test.mjs
+nix build .#pnpm-deps --no-link
+```
+
 ## Restart controller migration
 
 Use the included `hermes update` for ordinary deployments. For separately authorized

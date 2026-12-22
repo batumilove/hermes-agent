@@ -351,6 +351,7 @@ jobs:
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.scan }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
           BASE="${{ github.event.pull_request.base.sha }}"
@@ -368,27 +369,23 @@ jobs:
           # three-point diff that excludes later target-branch changes. Patterns, the moved-line
           # rule and the report remain the scan's. One exact, inert legacy .cmd specimen is
           # reviewed test data; every other line (including altered specimens) remains scanned.
-          BASE="$BASE" HEAD="$HEAD" SCAN_BASE="$SCAN_BASE" python3 - <<'PY'
+          _HERMES_PR_BASE_SHA="$BASE" _HERMES_PR_HEAD_SHA="$HEAD" SCAN_BASE="$SCAN_BASE" python3 - <<'PY'
           import os
-          import subprocess
           from functools import partial
 
           from scripts.ci.reviewed_supply_chain_fixtures import filter_reviewed_fixture
           from scripts.ci import scan_supply_chain as scan
 
-          base, head = os.environ["BASE"], os.environ["HEAD"]
+          base, head = os.environ["_HERMES_PR_BASE_SHA"], os.environ["_HERMES_PR_HEAD_SHA"]
           scan_base = os.environ["SCAN_BASE"]
-          revisions = (f"{base}...{head}",) if scan_base == base else (scan_base, head)
+          revisions = (f"{scan.pr_base()}...{head}",) if scan_base == base else (scan_base, head)
+          diff = scan.pr_diff
 
 
           def fork_diff(*pathspec: str) -> str:
-              result = subprocess.run(("git", "diff", "--no-renames", *revisions, "--", *pathspec, ":!package-lock.json"),
-                                      stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=300, check=False)
-              return filter_reviewed_fixture(result.stdout.decode("utf-8", "surrogateescape"))
+              return filter_reviewed_fixture(diff(*pathspec, ":!package-lock.json", revisions=revisions))
 
 
-          # Fail closed if the scan no longer takes its diff through this function.
-          assert callable(scan.pr_diff)
           scan.pr_diff = fork_diff
           scan.pr_renames = partial(scan.pr_renames, revisions=revisions)
           raise SystemExit(scan.main(["patterns"]))
@@ -411,6 +408,7 @@ jobs:
         id: bounds
         if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.deps }}
         env:
+          BASE_REF: ${{ github.base_ref }}
           _HERMES_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           _HERMES_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci/scan_supply_chain.py dependency-bounds
@@ -474,6 +472,10 @@ jobs:
           extras: '[]'
           cache-python: true
           prune-python-cache: true
+
+      - name: Check public Python SDK imports and new bundled plugins
+        if: ${{ !cancelled() && steps.setup-pm.outcome == 'success' && inputs.event_name == 'pull_request' && inputs.python }}
+        run: python3 -m scripts.check_plugin_sdk_usage --base HEAD^1
 
       # ── Pull requests, python lane: pinned catalog plugins this change breaks (warning) ──
 
