@@ -57,9 +57,11 @@ it('only dependency-carrying callers touch the uv cache', () => {
   expect(evaluate(cached.if, { inputs: { ...saving, extras: '' } })).toBe(false)
   expect(evaluate(cached.if, { inputs: { ...saving, extras: 'voice' } })).toBe(true)
   expect(evaluate(cached.if, { inputs: { ...saving, extras: '', 'test-environment': 'true' } })).toBe(true)
-  // A suffix-only namespace isolates smoke runs from production's prefix.
+  // Neither an exact hit nor a prefix fallback may restore a pre-WebP wheel.
   const namespace = "${{ inputs.cache-suffix || 'production' }}"
-  expect(cached.with.key.replace(namespace, 'smoke-42-1').startsWith('setup-pm-uv-v3-production-')).toBe(false)
+  expect(cached.with.key.replace(namespace, 'production')).toMatch(/^setup-pm-uv-v4-production/)
+  expect(cached.with.key.replace(namespace, 'smoke-42-1')).toMatch(/^setup-pm-uv-v4-smoke-42-1/)
+  expect(cached.with['restore-keys']).toContain("format('setup-pm-uv-v4-production{0}-")
   expect(cached.with['restore-keys']).toContain("inputs.cache-suffix == ''")
 })
 
