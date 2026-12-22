@@ -53,10 +53,18 @@ def override_requirements(lock: Path) -> list[str]:
     entries, _ = _parse_lock(lock.read_text(encoding="utf-8"))
     lines = []
     for entry in entries:
-        if set(entry) - {"name", "specifier", "marker"}:
-            # A source override (URL, path, git) has no requirement-line form here.
+        unknown = set(entry) - {"name", "specifier", "marker", "git", "url", "path"}
+        if unknown or ("specifier" in entry and set(entry) & {"git", "url", "path"}):
             raise ValueError(f"unsupported uv.lock override: {entry}")
-        line = entry["name"] + entry.get("specifier", "")
+        if "git" in entry:
+            source = entry["git"]
+            line = entry["name"] + " @ " + (source if source.startswith("git+") else "git+" + source)
+        elif "url" in entry:
+            line = entry["name"] + " @ " + entry["url"]
+        elif "path" in entry:
+            line = entry["name"] + " @ file://" + entry["path"]
+        else:
+            line = entry["name"] + entry.get("specifier", "")
         if entry.get("marker"):
             line += " ; " + entry["marker"]
         lines.append(line)
