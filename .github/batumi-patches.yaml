@@ -1231,6 +1231,7 @@ patches:
   - tests/ci/test_classify_changes.py
   - .github/workflows/desktop-bundle-smoke.yml
   - .github/workflows/desktop-bundled-release.yml
+  - .github/workflows/desktop-perf.yml
   - .github/workflows/e2e-desktop-core.yml
   - .github/workflows/e2e-desktop-update.yml
   - .github/workflows/install-e2e-windows-run.yml
@@ -1542,7 +1543,6 @@ patches:
   - tests/gateway/test_active_session_refusal_completion.py
   - tests/gateway/test_journey_compress_restart_fifo.py
   - tests/gateway/test_room_allow_silence.py
-  - tests/gateway/test_child_notice_profile_watch_and_batch.py
   - tests/gateway/test_wake_admitted_before_drain_authority.py
   - tests/gateway/test_startup_failed_platform_reports_degraded.py
   - tests/hermes_cli/test_update_slow_unit_stop.py
@@ -2259,6 +2259,7 @@ patches:
   - run_agent.py
   - tests/agent/test_side_effect_evidence_reconciliation.py
   - tests/agent/test_side_effect_evidence_pipeline.py
+  - tests/hermes_cli/test_sdk_wrappers.py
   - agent/session_persistence.py
   - gateway/session_transcript.py
   - persistence/sqlite/conversation/_store/identity.py
@@ -2286,7 +2287,7 @@ patches:
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
-    tests/agent/test_side_effect_evidence_pipeline.py
+    tests/agent/test_side_effect_evidence_pipeline.py tests/hermes_cli/test_sdk_wrappers.py
     tests/tools/test_execute_code_approval_cluster.py tests/agent/test_daemon_pool.py tests/agent/test_sequential_tool_timeout.py
     tests/agent/test_tool_call_incremental_persistence.py tests/agent/test_tool_call_guardrail_runtime.py
     tests/agent/test_tool_batch_segmentation.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
@@ -2312,7 +2313,7 @@ patches:
   - tests/agent/test_fallback_exhaustion_cooldown.py
   - tests/agent/test_tool_call_guardrail_runtime.py
   - tests/hermes_cli/test_plugin_fallback_lifecycle.py
-  - gateway/run_config_loaders.py
+  - hermes_cli/fallback_config.py
   - tests/gateway/test_lifecycle_observer_transitions.py
   - apps/docs/content/en/user-guide/features/hooks.md
   - tests/agent/test_primary_runtime_credential_reclaim.py
@@ -3663,7 +3664,6 @@ patches:
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot-wake-recovery.test.tsx
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
   - apps/desktop/src/app/library/library-page.test.tsx
-  - apps/desktop/src/app/overlays/overlay-view.test.tsx
   - apps/desktop/src/app/overlays/page-toolbar.test.tsx
   - apps/desktop/src/app/page-search-shell.test.tsx
   - apps/desktop/src/app/redesign/overview-pane.test.tsx
