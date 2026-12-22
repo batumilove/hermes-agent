@@ -1104,8 +1104,10 @@ patches:
   - apps/desktop/scripts/sign-nested-chromium.test.mjs
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
+  - apps/desktop/scripts/build-webapp.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
+  - tests-js/product-builders.test.mjs
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
   - nix/lib.nix
@@ -1165,6 +1167,7 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/upgrade/network/test_mirrors.py tests/pm/test_update_request_reuse.py
   - nix build .#pnpm-deps .#checks.x86_64-linux.pnpm-local-inputs .#checks.x86_64-linux.npm-offline-overrides --no-link --print-build-logs
   - pnpm --dir apps/desktop exec vitest run --project electron scripts/packaged-payload.test.mjs scripts/patch-electron-builder-copy.test.mjs scripts/electron-builder-files.test.mjs scripts/msix-uap13-autoupdate.test.mjs electron/updater/relaunch-waiter-resource.test.ts
+  - pnpm --dir tests-js exec vitest run product-builders.test.mjs
   retirement: Remove when the recorded upstream baseline carries equivalent patched dependency floors,
     Electron pin parity, and production-only node-gyp Nix dependency closure with matching regression
     coverage.
