@@ -24,7 +24,7 @@ it. New commands land often; `/help` in-session is always authoritative.
 /steer <prompt>          Inject a message after the next tool call
 /agents (/tasks)         Show active agents and running tasks
 /goal [text|sub]         Standing goal across turns (Ralph loop); durable across gateway restarts, fail-closed pause on permanent/unknown errors. Sub: status|show|draft <obj>|pause|resume|clear, add|remove|subgoals, wait <pid> [reason]|unwait, gate add|list|remove|clear
-                           status = one-line "N/20 turns" (turns_used/max_turns) + subgoals/contract/gates; show = status + completion contract (render_contract). pause keeps turns_used, drops the wait barrier; resume resets turns_used to 0 (reset_budget default) and clears blocker checks — only after you changed the goal/gate/env
+                           status = one-line "N/20 turns" (turns_used/max_turns) + subgoals/contract/gates; show = status + completion contract (render_contract). pause keeps turns_used, drops the wait barrier; resume resets turns_used to 0, rejection/failure counters and advances round (reset_budget default), clears blocker checks — only after you changed the goal/gate/env; a replaced goal starts at round 1 and logs. 3 equivalent unsupported completion claims pause with a `stalled:` reason; the judge's sanitized rejection reason is fed to the next continuation
 /goal add|remove|subgoals Add/manage extra criteria on the active goal (/goal add <criterion>; /goal subgoals; /goal remove <N|all>)
 /branch (/fork) [name]   Branch the session
 /resume [name]           Resume a named session

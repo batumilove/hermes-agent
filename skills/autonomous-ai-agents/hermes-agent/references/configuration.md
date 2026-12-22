@@ -20,9 +20,12 @@ Full reference: https://hermesagent.com/docs/user-guide/configuration
 | `browser` | `headed` (false), `engine` (auto/lightpanda), `executable_path` ("" = auto-detect Chromium), `user_data_dir` ("" = fresh ephemeral profile per session), `chromium_args` ([]), `command_timeout` (Chromium launch timeout floor), `cloud_provider`, `cdp_url`, `use_real_profile` |
 | `delegation` | `model`, `provider`, `max_concurrent_children`, `max_iterations` (50), `max_spawn_depth` |
 | `checkpoints` | `enabled`, `max_snapshots` (50) |
+| `goals` | `max_turns` (20) |
 | `curator` | `enabled`, `consolidate` (false, opt-in aux-model consolidation), `interval_hours`, `stale_after_days` |
 
 `hermes config check` reports sections missing from an older config.
+
+Opt-in gateway recovery and completion verification are env switches (default off; set in the gateway service environment and restart): `HERMES_UNATTENDED_RESUME` requeues an interrupted model request or agent-only scheduled fire, and `HERMES_COMPLETION_VERIFIER` checks requested/claimed files and JSON replies against this turn's tool evidence before settling `completed=false`. See `docs/unattended-resumption.md`.
 
 ### Toolsets
 

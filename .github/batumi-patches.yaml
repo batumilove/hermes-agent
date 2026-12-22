@@ -4090,6 +4090,7 @@ patches:
   - hermes_cli/goals/manager.py
   - hermes_cli/goals/stall_recovery.py
   - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/configuration.md
   - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
   - tests/gateway/test_goal_durable_continuation.py
   - tests/gateway/test_post_response_worker_store_reuse.py
@@ -4291,6 +4292,8 @@ patches:
   - tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - tests/tools/mcp/test_mcp_trust_and_capabilities.py
   - contributors/emails/t3-code@hermes.local
+  - apps/docs/content/en/reference/environment-variables.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - agent/conversation_loop.py
   - agent/model_wait.py
   - agent/stream_delivery.py
@@ -4372,6 +4375,8 @@ patches:
   - tests/hermes_cli/test_goal_rejected_claims.py
   - tests/tui_gateway/test_goal_command.py
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/en/user-guide/configuration.mdx
+  - apps/docs/content/zh-Hans/user-guide/configuration.mdx
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_goal_rejected_claims.py tests/hermes_cli/test_goals.py
   retirement: Remove when upstream feeds judge rejections into goal continuations, judges completion
@@ -4383,6 +4388,8 @@ patches:
     and repair formatting only, never repeating a write, command or send to prove a claim.
   paths:
   - agent/completion_verifier.py
+  - apps/docs/content/en/reference/environment-variables.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - agent/conversation_compression_scaffolding.py
   - agent/inline_tool_executors.py
   - agent/managed_worker.py

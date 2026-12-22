@@ -1502,7 +1502,7 @@ For a user/plugin policy gate at the same point — keep the agent going with yo
 
 ## Standing Goals (`/goal`)
 
-When a standing goal is active, Hermes judges whether each assistant response satisfies it. If not, it feeds a continuation prompt back into the same session and keeps working until the goal is done, the turn budget is exhausted, or the user pauses/clears it. The turn budget is the real backstop — judge failures fail **open** (continue) so a flaky judge never wedges progress.
+When a standing goal is active, Hermes judges whether each assistant response satisfies it. If not, it feeds a continuation prompt back into the same session and keeps working until the goal is done, the turn budget is exhausted, or the user pauses/clears it. The turn budget is the real backstop — judge failures fail **open** (continue) so a flaky judge never wedges progress, while consecutive parse and transport failures auto-pause separately at their own caps. A judge rejection feeds a sanitized reason (secrets redacted, control characters stripped, capped at 600 chars) into the next continuation; after three equivalent unsupported completion claims in a row the goal pauses with a `stalled:` reason and advice instead of spending the rest of the budget. `/goal resume` resets `turns_used` to 0, advances the round shown in status, resets rejection/failure counters and logs the change; a replaced goal (`/goal <text>`) starts at round 1 and logs it too.
 
 ```yaml
 goals:
