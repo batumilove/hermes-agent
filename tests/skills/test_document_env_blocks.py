@@ -94,9 +94,72 @@ def _run(script, env, cwd):
 def test_block_exports_py_for_the_next_terminal_call(tmp_path, document, venv):
     # The terminal tool carries only `export -p` into the next call, so an unexported PY is
     # empty there and every `"$PY" scripts/...` line fails.
-    home, env = _sandbox(tmp_path, hermes="/side-env/bin/python")
+    pm = tmp_path / "side-env"
+    _venv(pm, healthy=True)
+    home, env = _sandbox(tmp_path, hermes=pm / "bin/python")
     exported = _run(_setup_block(document, venv) + "export -p\n", env, home)
     assert "PY=" in exported and "/side-env/bin/python" in exported, exported
+
+
+def _document_python(interpreter, version):
+    # Run the actual import probe with local stand-ins for the document libraries.
+    libraries = interpreter.parent / "lib"
+    libraries.mkdir()
+    for module in ("docx", "openpyxl", "pptx", "reportlab", "pdfplumber", "pypdfium2"):
+        (libraries / f"{module}.py").touch()
+    (libraries / "pypdf.py").write_text(f"__version__ = {version!r}\n", encoding="utf-8")
+    _script(interpreter, f'PYTHONPATH={shlex.quote(str(libraries))} exec {shlex.quote(sys.executable)} -S "$@"\n')
+
+
+DOCUMENT_BLOCKS = [entry for entry in BLOCKS if entry[1] == "hermes-docs-venv"]
+
+
+@pytest.mark.parametrize("document,venv", DOCUMENT_BLOCKS)
+@pytest.mark.parametrize("version,replace", [("6.21.4", True), ("7.2.0", False)])
+def test_document_cache_requires_a_fixed_pdf_reader(tmp_path, document, venv, version, replace):
+    home, env = _sandbox(tmp_path)
+    cache = home / ".cache"
+    old = f"{venv}.OLDPDF"
+    _venv(cache / old, healthy=True)
+    _document_python(cache / old / "bin/python", version)
+    (cache / venv).symlink_to(old)
+    _run(_setup_block(document, venv), env, home)
+    assert (os.readlink(cache / venv) != old) is replace
+    # An otherwise working generation may still be serving another caller.
+    assert (cache / old / "bin/python").is_file()
+
+
+@pytest.mark.parametrize("document,venv", DOCUMENT_BLOCKS)
+def test_failed_upgrade_does_not_select_an_old_pdf_reader(tmp_path, document, venv):
+    home, env = _sandbox(tmp_path)
+    cache = home / ".cache"
+    old = f"{venv}.OLDPDF"
+    _venv(cache / old, healthy=True)
+    _document_python(cache / old / "bin/python", "7.1.1")
+    (cache / venv).symlink_to(old)
+    _script(tmp_path / "stubs/python3", "exit 1\n")
+    script = _setup_block(document, venv)
+    assert _run(script + 'echo "selected=$PY"\n', env, home).strip() == "selected="
+    assert os.readlink(cache / venv) == old
+    assert (cache / old / "bin/python").is_file()
+
+
+def test_pdf_skill_falls_back_from_an_affected_system_reader(tmp_path):
+    pm = tmp_path / "side-env"
+    _venv(pm, healthy=True)
+    home, env = _sandbox(tmp_path, hermes=pm / "bin/python")
+    _document_python(tmp_path / "stubs/python", "7.1.1")
+    script = _setup_block("skills/productivity/pdf/SKILL.md", "hermes-docs-venv")
+    assert _run(script + 'echo "$PY"\n', env, home).strip() == str(pm / "bin/python")
+
+
+def test_pdf_skill_rejects_a_stale_pm_interpreter(tmp_path):
+    pm = tmp_path / "side-env"
+    _venv(pm, healthy=True)
+    _document_python(pm / "bin/python", "7.1.1")
+    home, env = _sandbox(tmp_path, hermes=pm / "bin/python")
+    setup = _setup_block("skills/productivity/pdf/SKILL.md", "hermes-docs-venv")
+    assert _run(setup + 'echo "selected=$PY"\n', env, home).strip() == "selected="
 
 
 @pytest.mark.parametrize("document,venv", BLOCKS)

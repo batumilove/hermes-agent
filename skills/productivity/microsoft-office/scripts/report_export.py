@@ -8,7 +8,7 @@ Usage:
 
 Every format is built from the same snapshot of report.md (its sha256 is in
 the manifest). Before anything is written the script checks which converters
-exist: Word needs python-docx, PDF needs python-docx, pypdf and LibreOffice
+exist: Word needs python-docx, PDF needs python-docx, pypdf >= 7.2.0 and LibreOffice
 (``soffice``). A requested format whose converter is missing is listed under
 ``unavailable`` with the reason, and other selected formats are still written. If none are
 available or ``--require-all`` is set, missing formats mean exit 3 and no output.
@@ -68,10 +68,22 @@ def _has_module(name):
     return True
 
 
+def _has_pdf_reader():
+    # Office-only interpreters can have an older reader or none at all.
+    try:
+        import pypdf
+        version = pypdf.__version__
+    except (ImportError, OSError, AttributeError):
+        return False
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version):
+        return False
+    return tuple(map(int, version.split("."))) >= (7, 2, 0)
+
+
 _REASONS = {
     "python_docx_missing": "python-docx is not importable in this interpreter",
     "needs_word": "PDF is converted from the Word file, which needs python-docx",
-    "documents_env_missing": "the documents environment with python-docx and pypdf is required",
+    "documents_env_missing": "the documents environment with python-docx and pypdf >= 7.2.0 is required",
     "libreoffice_missing": "LibreOffice (soffice) is not installed",
 }
 
@@ -89,7 +101,7 @@ def preflight_codes(formats, without_documents=False):
         codes["pdf"] = "needs_word"
     elif not soffice:
         codes["pdf"] = "libreoffice_missing"
-    elif "pdf" in formats and not _has_module("pypdf"):
+    elif "pdf" in formats and not _has_pdf_reader():
         codes["pdf"] = "documents_env_missing"
     return {f: codes[f] for f in formats if f in codes}, soffice
 
@@ -245,7 +257,7 @@ def write_pdf(docx_path, out_dir, soffice):
 
 
 def read_pdf_links(path, *, page_text=None):
-    if not _has_module("pypdf"):
+    if not _has_pdf_reader():
         return None
     from pypdf import PdfReader
     uris, internal, images = set(), 0, 0
@@ -316,7 +328,7 @@ def verify_pdf(report, path, raw_text):
     pages = []
     links = read_pdf_links(path, page_text=pages if quotes else None)
     if links is None:
-        return {"verified": False, "note": "pypdf is not importable; PDF links not checked"}
+        return {"verified": False, "note": "PDF link verification requires pypdf 7.2.0 or later"}
     uris, internal, images = links
     _, urls = _expected(report, raw_text)
     found = {_url_key(u) for u in uris}
