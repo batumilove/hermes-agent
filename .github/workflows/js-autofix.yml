@@ -228,8 +228,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           FORK_PR_TOKEN: >-
             ${{ github.repository == 'batumilove/hermes-agent' && github.ref == 'refs/heads/main' &&
-                (vars.APP_CLIENT_ID && steps.app-token.outputs.token ||
-                 !vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN) || '' }}
+            (vars.APP_CLIENT_ID && steps.app-token.outputs.token ||
+            !vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN) || '' }}
           BOT_BRANCH: bot/js-autofix
         run: |
           set -euo pipefail

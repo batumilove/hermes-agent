@@ -169,8 +169,10 @@ starts no `workflow_run` workflow when it completes. This is why:
   handles lookup, auto-merge and cleanup. Enable squash merging and auto-merge.
   The Actions setting for creating and approving PRs can stay disabled.
   Before retrying a failed publication on `main`, check for an open
-  `bot/js-autofix` PR. After the PR merges, verify that the next run reports
-  `No fixes needed.` and skips `Apply patch`.
+  `bot/js-autofix` PR. After auto-merge, check for a formatter run on the
+  merge commit. If GitHub suppresses the push event for the job token,
+  dispatch `js-autofix.yml` on `main`. Verify that it reports `No fixes needed.`
+  and skips `Apply patch`.
 
 ### Runners
 
