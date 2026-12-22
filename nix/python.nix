@@ -75,13 +75,17 @@ let
         };
       });
       # The reviewed Pillow Git source declares setuptools and pybind11 in its
-      # build system, but uv.lock does not carry those backends for uv2nix to
-      # infer. Its source build also requires JPEG and zlib development files.
+      # build system, but uv.lock does not carry those requirements for uv2nix
+      # to infer. Its source build also requires JPEG and zlib development
+      # files, discovered through pkg-config.
       pillow = prev.pillow.overrideAttrs (old: {
-        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ final.resolveBuildSystem {
-          setuptools = [ ];
-          pybind11 = [ ];
-        };
+        nativeBuildInputs =
+          (old.nativeBuildInputs or [ ])
+          ++ final.resolveBuildSystem {
+            setuptools = [ ];
+            pybind11 = [ ];
+          }
+          ++ [ pkgs.pkg-config ];
         buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libjpeg_turbo pkgs.zlib ];
       });
       # [kittentts] locks misaki as a git source. uv.lock records no build

@@ -158,11 +158,14 @@ def test_pillow_lock_is_pinned_to_the_reviewed_advisory_fix():
 
 def test_nix_overlay_supplies_pillow_build_backend():
     nix_python = (REPO_ROOT / "nix/python.nix").read_text(encoding="utf-8")
-    pillow_block = nix_python.split("      pillow = prev.pillow.overrideAttrs", 1)[1].split(
-        "      # [kittentts]", 1
-    )[0]
+    start_marker = "      pillow = prev.pillow.overrideAttrs"
+    end_marker = "      # [kittentts]"
+    _before, start, remainder = nix_python.partition(start_marker)
+    pillow_block, end, _after = remainder.partition(end_marker)
+    assert start and end
     assert "setuptools = [ ];" in pillow_block
     assert "pybind11 = [ ];" in pillow_block
+    assert "pkgs.pkg-config" in pillow_block
     assert "pkgs.libjpeg_turbo" in pillow_block
     assert "pkgs.zlib" in pillow_block
 
