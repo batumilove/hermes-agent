@@ -2,7 +2,7 @@
 
 Each block picks ``$PY`` for the helper scripts: Hermes's PM environment when ``hermes`` is on
 PATH, otherwise a venv it builds and publishes under ``$HOME/.cache`` (a Docker sandbox has no
-Hermes). Every block is executed by bash against stub interpreters, so these tests need no
+Hermes). The blocks run in Bash or PowerShell against stub interpreters, so these tests need no
 network and no real pip.
 """
 from pathlib import Path
@@ -160,6 +160,26 @@ def test_pdf_skill_rejects_a_stale_pm_interpreter(tmp_path):
     home, env = _sandbox(tmp_path, hermes=pm / "bin/python")
     setup = _setup_block("skills/productivity/pdf/SKILL.md", "hermes-docs-venv")
     assert _run(setup + 'echo "selected=$PY"\n', env, home).strip() == "selected="
+
+
+@pytest.mark.parametrize("version,allowed", [("6.21.4", False), ("7.2.0", True)])
+def test_pdf_powershell_checks_the_managed_reader_before_export(tmp_path, version, allowed):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("PowerShell is unavailable")
+    pm = tmp_path / "side env"
+    interpreter = pm / "bin/python"
+    _venv(pm, healthy=True)
+    _document_python(interpreter, version)
+    home, env = _sandbox(tmp_path, hermes=shlex.quote(str(interpreter)))
+    env.update(PY="old-interpreter", POWERSHELL_TELEMETRY_OPTOUT="1", POWERSHELL_UPDATECHECK="Off")
+    document = (REPO / "skills/productivity/pdf/SKILL.md").read_text(encoding="utf-8")
+    block = textwrap.dedent(document.split("```powershell\n", 1)[1].split("```", 1)[0])
+    script = "try {\n" + block + "\n} catch { if ($env:PY) { exit 2 }; 'rejected'; exit 0 }\n$env:PY"
+    result = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script],
+                            cwd=home, env=env, text=True, capture_output=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == (str(interpreter) if allowed else "rejected")
 
 
 @pytest.mark.parametrize("document,venv", BLOCKS)

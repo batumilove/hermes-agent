@@ -74,11 +74,20 @@ Create PDFs from structured specs, build and fill AcroForm forms (with layout li
   [ -n "$PY" ] && "$PY" scripts/pdf_create.py --help
   ```
 
-  Run every helper below with `"$PY"`. In PowerShell (Hermes runs on that
-  host, so it is on PATH):
-  `$env:PY = hermes pm environment documents --extra documents --extra documents-pdf`.
-  Never `pip install` into the interpreter that runs Hermes or into the
-  `hermes pm environment` one; Hermes owns both.
+  In Bash, run the helpers with `"$PY"`. In PowerShell, check the managed
+  interpreter before using `& $env:PY` to run a helper.
+
+  ```powershell
+  $env:PY = $null
+  $candidate = hermes pm environment documents --extra documents --extra documents-pdf
+  if (-not $? -or -not $candidate) { throw 'Could not prepare the document environment.' }
+  & $candidate -c "import pypdf, reportlab, pdfplumber; raise SystemExit(tuple(map(int, pypdf.__version__.split('.'))) < (7, 2, 0))"
+  if (-not $?) { throw 'PDF tools require pypdf 7.2.0 or later, reportlab and pdfplumber.' }
+  $env:PY = $candidate
+  ```
+
+  Hermes manages both its own interpreter and the documents environment.
+  Never run `pip install` in either one.
 - Page rasterization (`pdf_page_image.py`, overlay rendering) uses `pypdfium2`, which the documents environment already has (if your `python` lacks it, switch `PY` to that environment with the command above), or poppler's `pdftoppm` on PATH. Scripts fall back pypdfium2 → pdftoppm and report `{"rendered": false, "missing": [...]}` (exit 0) when neither exists.
 - Each helper script checks imports lazily and prints an install hint if a dependency is missing.
 
