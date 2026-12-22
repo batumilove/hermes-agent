@@ -90,19 +90,26 @@ def test_every_dependency_is_held_to_one_three_day_release_age():
     assert lock["options"].get("exclude-newer-package", {}) == exempt
 
 
-def test_messaging_decoder_excludes_pysec_2026_4323():
+@pytest.mark.parametrize(
+    ("extra", "name", "first_fixed"),
+    [
+        ("messaging", "brotlicffi", "1.2.1.0"),  # PYSEC-2026-4323
+        ("documents", "pypdf", "7.2.0"),  # GHSA-vxwm-8m4v-3m2w
+    ],
+)
+def test_exact_optional_pins_and_lock_exclude_reviewed_advisories(extra, name, first_fixed):
     """The advisory's fixed boundary remains valid after future pin updates."""
-    floor = Version("1.2.1.0")
+    floor = Version(first_fixed)
     manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    specs = [req for req in map(Requirement, manifest["project"]["optional-dependencies"]["messaging"])
-             if req.name == "brotlicffi"]
+    specs = [req for req in map(Requirement, manifest["project"]["optional-dependencies"][extra])
+             if req.name == name]
     assert specs
     for req in specs:
         pins = list(req.specifier)
         assert len(pins) == 1 and pins[0].operator == "=="
         assert Version(pins[0].version) >= floor
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
-    versions = [Version(row["version"]) for row in lock["package"] if row["name"] == "brotlicffi"]
+    versions = [Version(row["version"]) for row in lock["package"] if row["name"] == name]
     assert versions and all(version >= floor for version in versions)
 
 

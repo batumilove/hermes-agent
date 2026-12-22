@@ -113,6 +113,29 @@ for codec in ("JPEG", "PNG", "WEBP"):
 PY
 ```
 
+The documents extra and all four sandbox installers use pypdf 7.4.2. The
+first release that fixes GHSA-vxwm-8m4v-3m2w is 7.2.0. Check selection with an
+older reader in the cache and verify that underlays and overlays preserve
+the original page content. Build the test interpreter with the documents
+extras so the PDF and Office scripts exercise the installed libraries.
+Office skips PDF export with an outdated reader and keeps the other
+requested formats available. On a failed sandbox upgrade, check the
+installation error and retry before running a helper. The shared cache
+keeps working generations for callers already using them. Once those
+callers have finished, remove only superseded generations you own after
+confirming that the active symlink points elsewhere.
+
+```sh
+python -m pm.build_env --source . --group dev --group test --extra documents --extra documents-pdf --out .venv-docs-test
+HERMES_PYTHON="$PWD/.venv-docs-test/bin/python" scripts/run_tests.sh skills/productivity/pdf/tests/test_pdf_skill.py skills/productivity/microsoft-office/tests/test_report_export.py
+```
+
+Photon's four Cheerio dependencies still expect the domutils 3 API. A
+[local adapter](../plugins/platforms/photon/sidecar/README.md#selector-compatibility)
+keeps domutils 4.1.2 in the lock and restores the selector predicate. Run
+the installed checks after copying the sidecar into a read-only image or
+a writable profile mirror.
+
 Exercise the combined behavior with the focused regressions below.
 
 ```sh
@@ -125,7 +148,10 @@ scripts/run_tests.sh -j 3 tests/gateway/test_session_client_env.py tests/gateway
 scripts/run_tests.sh -j 2 tests/gateway/test_api_run_if_busy.py tests/gateway/test_runner_startup_failures.py
 scripts/run_tests.sh tests/tools/test_browser_use_harness.py tests/pm/test_pip_check.py tests/test_packaging_metadata.py
 pnpm install --frozen-lockfile --ignore-scripts
+scripts/run_tests.sh tests/plugins/platforms/photon/test_sidecar_paths.py tests/skills/test_document_env_blocks.py
 npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
+npm --prefix plugins/platforms/photon/sidecar ls domutils --all
+npm --prefix plugins/platforms/photon/sidecar audit --audit-level=moderate
 pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts css-what-compat.test.mjs
 pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
 nix build .#pnpm-deps --no-link

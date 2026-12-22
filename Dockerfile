@@ -365,6 +365,7 @@ RUN mkdir -p /opt/hermes/node_modules/.bin && \
 # the manifests because package.json's postinstall runs it, which also
 # means the spectrum-ts patch is applied at build time. Layer-cached:
 # only re-runs when the sidecar manifests/patch change.
+COPY plugins/platforms/photon/sidecar/domutils-compat/ plugins/platforms/photon/sidecar/domutils-compat/
 COPY plugins/platforms/photon/sidecar/package.json \
      plugins/platforms/photon/sidecar/.npmrc \
      plugins/platforms/photon/sidecar/package-lock.json \

@@ -1095,7 +1095,14 @@ patches:
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
-    retaining installed-consumer compatibility coverage.
+    retaining installed-consumer compatibility coverage. The Photon sidecar uses
+    domutils 4.1.2 through a local adapter that re-exports domhandler's isTag
+    for Cheerio and css-select. Copy it into Docker and read-only install mirrors.
+    Timestamp changed locks on refresh so older images trigger the upgrade.
+    Keep the documents extra and the four sandbox installers on pypdf 7.2.0 or
+    later for GHSA-vxwm-8m4v-3m2w. Stamp writer-owned pages on pypdf 7 and
+    reject affected cached readers without removing working environments.
+    Check the optional system reader before Office opens a PDF for verification.
     The reviewed Pillow Git source also receives its declared setuptools and pybind11 build
     requirements, pkg-config, and required JPEG, WebP, and zlib development inputs in the uv2nix
     overlay. Provide the same codecs to hosted Python and Docker builds and prevent
@@ -1140,12 +1147,34 @@ patches:
   - nix/tests/node-gyp-production.mjs
   - nix/tests/npm-offline-overrides.mjs
   - package.json
+  - optional-skills/finance/excel-author/SKILL.md
+  - optional-skills/finance/pptx-author/SKILL.md
+  - plugins/platforms/photon/sidecar/.npmrc
+  - plugins/platforms/photon/sidecar/README.md
+  - plugins/platforms/photon/sidecar/domutils-compat/index.mjs
+  - plugins/platforms/photon/sidecar/domutils-compat/package.json
+  - plugins/platforms/photon/sidecar/package-lock.json
+  - plugins/platforms/photon/sidecar/package.json
+  - plugins/platforms/photon/sidecar_paths.py
   - pyproject.toml
+  - skills/productivity/microsoft-office/SKILL.md
+  - skills/productivity/microsoft-office/references/research-handoff.md
+  - skills/productivity/microsoft-office/scripts/report_export.py
+  - skills/productivity/microsoft-office/tests/test_report_export.py
+  - skills/productivity/pdf/SKILL.md
+  - skills/productivity/pdf/scripts/pdf_stamp.py
+  - skills/productivity/pdf/tests/test_pdf_skill.py
+  - tests/plugins/platforms/photon/test_sidecar_paths.py
+  - tests/skills/test_document_env_blocks.py
   - tests/test_npm_security_policy.py
   - tests/plugins/test_chronos_security_compatibility.py
   - tests/tools/test_lazy_deps.py
   - uv.lock
   - apps/docs/.npmrc
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-microsoft-office.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-pdf.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-excel-author.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-pptx-author.md
   - vendor/npm/**
   - scripts/ci/reviewed_npm_archive.py
   - scripts/ci/check_profile_archive_boundary.py
@@ -1155,9 +1184,6 @@ patches:
   - tests-js/patched-glob-consumers.test.mjs
   - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
-  - plugins/platforms/photon/sidecar/.npmrc
-  - plugins/platforms/photon/sidecar/package.json
-  - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts
   - tests/e2e/core/upgrade/network/test_mirrors.py
   - tests/pm/test_update_request_reuse.py
@@ -1177,6 +1203,9 @@ patches:
   - nix/tests/pnpm-local-inputs.mjs
   tests:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - npm --prefix plugins/platforms/photon/sidecar ls domutils --all && npm --prefix plugins/platforms/photon/sidecar audit --audit-level=moderate
+  - scripts/run_tests.sh tests/plugins/platforms/photon/test_sidecar_paths.py tests/skills/test_document_env_blocks.py tests/pm/test_environment_command.py
+  - scripts/run_tests.sh skills/productivity/pdf/tests/test_pdf_skill.py skills/productivity/microsoft-office/tests/test_report_export.py tests/hermes_cli/test_web_server_report_export.py
   - pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts desktop-mac-entitlements.test.ts
   - pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
   - scripts/run_tests.sh tests/agent/test_trace_upload.py tests/tools/test_tts_kittentts.py tests/test_packaging_metadata.py
