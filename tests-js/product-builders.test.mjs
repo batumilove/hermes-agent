@@ -446,18 +446,23 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
   expect(current()).toBe(false)
 }, 60_000)
 
-test('the private Webapp workspace mirrors the reviewed pnpm patch input', async () => {
+test('the private Webapp workspace mirrors and tracks the Electron plist adapter', async () => {
   const { mirrorWebappInputs } = await import('../apps/desktop/scripts/build-webapp.mjs')
   const base = fixture()
   const source = path.join(base, 'source')
   const workspace = path.join(base, 'workspace')
   webappSource(source)
-  put(source, 'patches/plist@5.0.1.patch', 'reviewed plist patch')
-
+  const { sourceHash } = await import('../scripts/build/freshness.mjs')
+  const adapter = 'vendor/npm/plist-compat/index.js'
+  put(source, adapter, 'export default {}')
+  const before = sourceHash(source, 'webapp')
   mirrorWebappInputs(source, workspace)
+  expect(readFileSync(path.join(workspace, adapter), 'utf8')).toBe('export default {}')
 
-  expect(readFileSync(path.join(workspace, 'patches/plist@5.0.1.patch'), 'utf8'))
-    .toBe('reviewed plist patch')
+  put(source, adapter, 'export default { updated: true }')
+  expect(sourceHash(source, 'webapp')).not.toBe(before)
+  mirrorWebappInputs(source, workspace)
+  expect(readFileSync(path.join(workspace, adapter), 'utf8')).toBe('export default { updated: true }')
 }, 60_000)
 
 test('a Webapp rebuild keeps the previous generation for tabs that booted it, never an older one', async () => {

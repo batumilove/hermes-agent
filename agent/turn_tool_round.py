@@ -13,6 +13,7 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
+from agent.turn_final_response import finish_text_response
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
@@ -72,6 +73,16 @@ def _log_tool_calls(agent: Any, assistant_message: Any) -> None:
             raw_args = tc.function.arguments
             args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
             logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
+
+
+def run_assistant_phase(agent, state, run_phase):
+    """Limit the recovery watchdog's tool budget to rounds that actually have tool calls."""
+    calls = state.assistant_message.tool_calls
+    if not calls:
+        return run_phase(finish_text_response, agent, state)
+    from agent.model_wait import tool_round
+    with tool_round(agent, calls):
+        return run_phase(run_tool_round, agent, state)
 
 
 def run_tool_round(

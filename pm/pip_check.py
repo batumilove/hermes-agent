@@ -19,7 +19,7 @@ from pathlib import Path
 import re
 
 # The incompatibility lines uv prints, e.g.
-# The package `browser-harness` requires `pillow==12.3.0`, but `13.0.0` is installed
+# The package `browser-harness` requires `pillow==13.0.0`, but `13.1.0.dev0` is installed
 _REPORT_LINE = re.compile(r"^The package `[^`]+` requires ")
 _VERSION_MISMATCH = re.compile(
     r"^The package `[^`]+` requires `([A-Za-z0-9][A-Za-z0-9._-]*)[^`]*`, but `([^`]+)` is installed$"
