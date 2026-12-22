@@ -446,6 +446,20 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
   expect(current()).toBe(false)
 }, 60_000)
 
+test('the private Webapp workspace mirrors the reviewed pnpm patch input', async () => {
+  const { mirrorWebappInputs } = await import('../apps/desktop/scripts/build-webapp.mjs')
+  const base = fixture()
+  const source = path.join(base, 'source')
+  const workspace = path.join(base, 'workspace')
+  webappSource(source)
+  put(source, 'patches/plist@5.0.1.patch', 'reviewed plist patch')
+
+  mirrorWebappInputs(source, workspace)
+
+  expect(readFileSync(path.join(workspace, 'patches/plist@5.0.1.patch'), 'utf8'))
+    .toBe('reviewed plist patch')
+}, 60_000)
+
 test('a Webapp rebuild keeps the previous generation for tabs that booted it, never an older one', async () => {
   const { productCurrent } = await import('../scripts/build/freshness.mjs')
   const { buildWebapp, keepPreviousGeneration } = await import('../scripts/build/webapp.mjs')
