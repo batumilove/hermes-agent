@@ -158,14 +158,19 @@ starts no `workflow_run` workflow when it completes. This is why:
   files out of the fork's ownership check. Identical reruns preserve the PR
   and its checks. When the base or patch changes, the bot closes the stale
   PR and opens a replacement so the new commit gets CI.
-- When the fork has no `APP_CLIENT_ID`, configure `JS_AUTOFIX_PR_TOKEN` in
-  `trusted-automation` for this repository only, with contents read and
-  pull requests write. Only the PR creation command uses it. The generator
-  stays read-only, and the repository-wide Actions setting for creating and
-  approving PRs can stay disabled. Enable squash merging and auto-merge
-  for the repository. Restrict the environment to `main`
-  before storing credentials. If publication fails, check for an open
-  `bot/js-autofix` PR before dispatching the workflow again on `main`.
+- On `batumilove/hermes-agent`, create the `formatter-publication` environment
+  and allow deployments from the `main` branch only. Install a private GitHub
+  App on just this repository with Contents read and Pull requests write.
+  Disable webhooks. In that environment, set the `APP_CLIENT_ID` variable
+  and the `APP_PRIVATE_KEY` secret. Keep the formatter key out of the shared
+  `trusted-automation` environment. Without an App client ID, the fork can
+  use a repository-scoped `JS_AUTOFIX_PR_TOKEN` in `formatter-publication`.
+- Only `gh pr create` uses the fork's publication identity. The job token
+  handles lookup, auto-merge and cleanup. Enable squash merging and auto-merge.
+  The Actions setting for creating and approving PRs can stay disabled.
+  Before retrying a failed publication on `main`, check for an open
+  `bot/js-autofix` PR. After the PR merges, verify that the next run reports
+  `No fixes needed.` and skips `Apply patch`.
 
 ### Runners
 

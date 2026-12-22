@@ -130,13 +130,21 @@ def test_publish_is_only_on_main_and_generation_remains_read_only():
     publish = workflow["jobs"]["apply-patch"]
     assert generate.get("permissions", workflow["permissions"]) == {"contents": "read"}
     assert "github.ref == 'refs/heads/main'" in publish["if"]
-    assert publish["environment"] == "trusted-automation"
+    assert publish["environment"] == (
+        "${{ github.repository == 'batumilove/hermes-agent' && 'formatter-publication' || 'trusted-automation' }}"
+    )
+    assert "environment" not in generate
+    assert "secrets.APP_PRIVATE_KEY" not in str(generate)
     assert "secrets.JS_AUTOFIX_PR_TOKEN" not in str(generate)
+    for step in (PUBLISH, CLEANUP):
+        assert _step("apply-patch", step)["env"]["GH_TOKEN"] == (
+            "${{ github.repository == 'batumilove/hermes-agent' && github.token || steps.app-token.outputs.token }}"
+        )
     binding = _step("apply-patch", PUBLISH)["env"]["FORK_PR_TOKEN"]
-    assert "secrets.JS_AUTOFIX_PR_TOKEN" in binding
+    assert "vars.APP_CLIENT_ID && steps.app-token.outputs.token" in binding
+    assert "!vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN" in binding
     assert f"github.repository == '{FORK}'" in binding
     assert "github.ref == 'refs/heads/main'" in binding
-    assert "!vars.APP_CLIENT_ID" in binding
 
 
 @pytest.fixture
@@ -202,7 +210,7 @@ def test_pr_credential_is_limited_to_creation(tmp_path, repo, github):
     assert _outputs(tmp_path) == {"number": "123", "head": _git(repo, "rev-parse", "HEAD")}
 
 
-@pytest.mark.parametrize("repository,client", [(FORK, "app-id"), ("other/project", "")])
+@pytest.mark.parametrize("repository,client", [("other/project", "app-id"), ("other/project", "")])
 def test_other_repos_and_configured_apps_keep_their_identity(tmp_path, repo, github, repository, client):
     result = _run(
         tmp_path, repo, _step("apply-patch", PUBLISH), GITHUB_REPOSITORY=repository,
@@ -210,6 +218,22 @@ def test_other_repos_and_configured_apps_keep_their_identity(tmp_path, repo, git
     )
     assert result.returncode == 0, result.stderr
     assert github.read_text().splitlines() == ["pr list", "pr create", "pr merge"]
+
+
+@pytest.mark.parametrize("app_token", ["app-installation", ""])
+def test_fork_app_only_opens_the_pr_and_never_falls_back_to_actions(tmp_path, repo, github, app_token):
+    result = _run(
+        tmp_path, repo, _step("apply-patch", PUBLISH), GH_TOKEN="normal", APP_CLIENT_ID="app-id",
+        FORK_PR_TOKEN=app_token, EXPECTED_CREATOR="app-installation",
+    )
+    if app_token:
+        assert result.returncode == 0, result.stderr
+        assert github.read_text().splitlines() == ["pr list", "pr create", "pr merge"]
+    else:
+        assert result.returncode != 0
+        assert github.read_text().splitlines() == ["pr list"]
+        assert not _git(repo, "ls-remote", "origin")
+    assert "app-installation" not in result.stdout + result.stderr
 
 
 def test_failed_lookup_never_attempts_a_duplicate(tmp_path, repo, github):

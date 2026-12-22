@@ -153,7 +153,8 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.generate-patch.outputs.has-fixes == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: trusted-automation
+    # The fork's PR-only App must stay separate from shared automation.
+    environment: ${{ github.repository == 'batumilove/hermes-agent' && 'formatter-publication' || 'trusted-automation' }}
     permissions:
       contents: write # needed to push to bot/js-autofix
       pull-requests: write # needed for PR creation + auto-merge
@@ -222,10 +223,13 @@ jobs:
       - name: Create/update PR and enable auto-merge
         id: publish
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          # On the fork only PR creation needs the dedicated App identity.
+          GH_TOKEN: ${{ github.repository == 'batumilove/hermes-agent' && github.token || steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
-          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
-          FORK_PR_TOKEN: ${{ github.repository == 'batumilove/hermes-agent' && github.ref == 'refs/heads/main' && !vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN || '' }}
+          FORK_PR_TOKEN: >-
+            ${{ github.repository == 'batumilove/hermes-agent' && github.ref == 'refs/heads/main' &&
+                (vars.APP_CLIENT_ID && steps.app-token.outputs.token ||
+                 !vars.APP_CLIENT_ID && secrets.JS_AUTOFIX_PR_TOKEN) || '' }}
           BOT_BRANCH: bot/js-autofix
         run: |
           set -euo pipefail
@@ -250,8 +254,8 @@ jobs:
             if [[ "$previous" != "$proposed" ]]; then stale=true; fi
           fi
           if [[ -z "$PR_NUM" || "$stale" == true ]]; then
-            if [[ "$GITHUB_REPOSITORY" == batumilove/hermes-agent && -z "${APP_CLIENT_ID:-}" ]]; then
-              : "${creator:?Configure JS_AUTOFIX_PR_TOKEN in trusted-automation to open formatter PRs}"
+            if [[ "$GITHUB_REPOSITORY" == batumilove/hermes-agent ]]; then
+              : "${creator:?Configure the formatter-publication GitHub App or JS_AUTOFIX_PR_TOKEN}"
             else
               creator=$GH_TOKEN
             fi
@@ -292,7 +296,7 @@ jobs:
 
       - name: Wait for merge, auto-close on failure or stale
         env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_TOKEN: ${{ github.repository == 'batumilove/hermes-agent' && github.token || steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           PR_NUM: ${{ steps.publish.outputs.number }}
           PR_HEAD: ${{ steps.publish.outputs.head }}
