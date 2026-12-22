@@ -151,8 +151,21 @@ starts no `workflow_run` workflow when it completes. This is why:
   do **not** start the `push: tags` / `release: published` triggers below.
   Those triggers fire only when a human or an App token creates the tag or
   release.
-- `js-autofix.yml` pushes with an App token, so its pushes **do** start CI.
-  Its concurrency group prevents a loop.
+- `js-autofix.yml` pushes the bot branch with the checkout token. A separate
+  identity opens the PR to start CI. The privileged job runs on `main` only.
+  On `batumilove/hermes-agent`, the patch includes only files already different
+  from the commit in `.github/upstream-base`. This keeps unrelated upstream
+  files out of the fork's ownership check. Identical reruns preserve the PR
+  and its checks. When the base or patch changes, the bot closes the stale
+  PR and opens a replacement so the new commit gets CI.
+- When the fork has no `APP_CLIENT_ID`, configure `JS_AUTOFIX_PR_TOKEN` in
+  `trusted-automation` for this repository only, with contents read and
+  pull requests write. Only the PR creation command uses it. The generator
+  stays read-only, and the repository-wide Actions setting for creating and
+  approving PRs can stay disabled. Enable squash merging and auto-merge
+  for the repository. Restrict the environment to `main`
+  before storing credentials. If publication fails, check for an open
+  `bot/js-autofix` PR before dispatching the workflow again on `main`.
 
 ### Runners
 
