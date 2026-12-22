@@ -78,7 +78,7 @@ let
       # build system, but uv.lock does not carry those requirements for uv2nix
       # to infer. Its source build also requires JPEG and zlib development
       # files, discovered through pkg-config. WebP is optional upstream but is
-      # required by Hermes image and pet tests.
+      # required for Hermes image attachments and pet sprites.
       pillow = prev.pillow.overrideAttrs (old: {
         nativeBuildInputs =
           (old.nativeBuildInputs or [ ])
