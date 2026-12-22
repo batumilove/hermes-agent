@@ -6,6 +6,7 @@
   pyproject-nix,
   pyproject-build-systems,
   stdenv,
+  pkgs,
   # Filtered Python source (see lib.nix pythonSrc) — keeps JS/docs/skills
   # edits from invalidating the venv derivation.
   pythonSrc,
@@ -73,12 +74,15 @@ let
           cffi = [ ];
         };
       });
-      # The reviewed Pillow Git source declares setuptools in its build
-      # system, but uv.lock does not carry that backend for uv2nix to infer.
+      # The reviewed Pillow Git source declares setuptools and pybind11 in its
+      # build system, but uv.lock does not carry those backends for uv2nix to
+      # infer. Its source build also requires JPEG and zlib development files.
       pillow = prev.pillow.overrideAttrs (old: {
         nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ final.resolveBuildSystem {
           setuptools = [ ];
+          pybind11 = [ ];
         };
+        buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libjpeg_turbo pkgs.zlib ];
       });
       # [kittentts] locks misaki as a git source. uv.lock records no build
       # backend for it, so supply the hatchling its pyproject declares.
