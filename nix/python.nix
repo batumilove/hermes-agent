@@ -73,6 +73,13 @@ let
           cffi = [ ];
         };
       });
+      # The reviewed Pillow Git source declares setuptools in its build
+      # system, but uv.lock does not carry that backend for uv2nix to infer.
+      pillow = prev.pillow.overrideAttrs (old: {
+        nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ final.resolveBuildSystem {
+          setuptools = [ ];
+        };
+      });
       # [kittentts] locks misaki as a git source. uv.lock records no build
       # backend for it, so supply the hatchling its pyproject declares.
       misaki = prev.misaki.overrideAttrs (old: {

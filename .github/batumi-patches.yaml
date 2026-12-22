@@ -1091,6 +1091,8 @@ patches:
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
     retaining installed-consumer compatibility coverage.
+    The reviewed Pillow Git source also receives its declared setuptools build backend in
+    the uv2nix overlay so Nix evaluates the same immutable source as the Python and image lanes.
     Retain the complete reviewed local npm override trees and archives in Nix fetch/install sources,
     recompute the fixed-output pnpm hash, and exercise their integrity and installed consumers
     through frozen offline installation. Follow pinned electron-builder 27 fileOptions and
@@ -1113,6 +1115,7 @@ patches:
   - tests-js/product-builders.test.mjs
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
+  - nix/python.nix
   - nix/lib.nix
   - nix/checks.nix
   - nix/node-gyp-11-4-0-package-lock.json

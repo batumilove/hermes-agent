@@ -156,6 +156,12 @@ def test_pillow_lock_is_pinned_to_the_reviewed_advisory_fix():
     )
 
 
+def test_nix_overlay_supplies_pillow_build_backend():
+    nix_python = (REPO_ROOT / "nix/python.nix").read_text(encoding="utf-8")
+    assert "pillow = prev.pillow.overrideAttrs" in nix_python
+    assert "setuptools = [ ];" in nix_python
+
+
 def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
     """Include the follow-up fix for GHSA-5cjw-f85j-cv6r."""
     floor = Version("6.6.1")
