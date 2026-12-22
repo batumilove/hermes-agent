@@ -71,9 +71,15 @@ The fork registers plugin commands in `hermes_cli.plugin_cli_registration`.
 Use that module for SDK tests. HTTP admission tracks both a pending count and
 request identities. On Linux, systemd capability retries run the OOM score
 probe and retain the RAM ceiling when the swap property is unsupported.
+The idle-gap API test uses the upstream claim gate from `4c3d2880eac1`
+and `ab11fdd4cc10`. An active drain can claim a new run without another
+scheduling call. When startup succeeds with no adapters, stop the gateway
+on its event loop so pending recovery callbacks finish before teardown.
 
 For dependency updates, check both the workspace and the separate Photon
-lock. Electron's current tooling needs a default plist export and Node
+lock. The desktop stock catalog snapshots include serialized HTML. When
+updating parse5, compare parsed DOM trees before accepting changes in
+attribute escaping. Electron's current tooling needs a default plist export and Node
 buffers for binary properties. Test a second write through the builder to
 catch silent conversion of binary data to a dictionary. Rebuild
 `nix/pnpm-deps-hash` when the pnpm store changes.
@@ -87,9 +93,11 @@ scripts/run_tests.sh -j 3 tests/ci/test_repo_guard_checks.py tests/scripts/test_
 scripts/run_tests.sh -j 3 tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_fs.py tests/hermes_cli/test_web_server_media_proxy_redirects.py
 scripts/run_tests.sh -j 3 tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
 scripts/run_tests.sh -j 3 tests/gateway/test_session_client_env.py tests/gateway/test_api_server_active_work_drain.py tests/gateway/test_worker_scope_memory.py tests/gateway/test_systemd_scope_memory.py
+scripts/run_tests.sh -j 2 tests/gateway/test_api_run_if_busy.py tests/gateway/test_runner_startup_failures.py
 pnpm install --frozen-lockfile --ignore-scripts
 npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
 pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts css-what-compat.test.mjs
+pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
 nix build .#pnpm-deps --no-link
 ```
 

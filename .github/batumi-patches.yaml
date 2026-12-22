@@ -1092,8 +1092,9 @@ patches:
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
     retaining installed-consumer compatibility coverage.
-    Resolve GHSA-wp8c-jm64-5g84 in both HTML parser graphs and GHSA-rwwr-mcmf-whxp
-    in direct and transitive plist consumers. Electron tools still import a default
+    Resolve GHSA-wp8c-jm64-5g84 in both HTML parser graphs. The stock catalog
+    snapshot records parse5 8.1.1 escaping greater-than signs in attribute values.
+    Resolve GHSA-rwwr-mcmf-whxp in direct and transitive plist consumers. Electron tools still import a default
     export and expect Buffer values after parsing binary data. Keep this adapter
     until the three consumers support the named exports and typed arrays.
     GHSA-p9cj-vqc4-6qf6 requires Transformers 5.25 or later. Trace upload shares
@@ -1114,6 +1115,7 @@ patches:
   - apps/desktop/scripts/sign-nested-chromium.test.mjs
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
+  - apps/desktop/src/app/capabilities/catalog/__snapshots__/skill-catalog.stock.test.tsx.snap
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/electron-plist.test.mjs
   - tests-js/package.json
@@ -1166,6 +1168,7 @@ patches:
   tests:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
   - pnpm --dir tests-js exec vitest run electron-plist.test.mjs security-lock-floors.test.ts desktop-mac-entitlements.test.ts
+  - pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
   - scripts/run_tests.sh tests/agent/test_trace_upload.py tests/tools/test_tts_kittentts.py tests/test_packaging_metadata.py
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
@@ -3095,6 +3098,8 @@ patches:
     cannot let the fake stop() complete before the wall-clock deadline resolves, and shutdown aggregate-budget
     tests must give phase-completion assertions watchdog leash room proportional to CI scheduling delay.
     API-worker cleanup waits for concurrent module initialization before retiring its executor.
+    The API idle-gap test holds the live FIFO claim gate through the exact keyed retry.
+    A gateway that starts without adapters must still stop on its owning loop before fixture teardown.
     The cache reset race traces only the contested method and allows for local SDK startup.
     Telegram rich markdown checks median CPU cost and scaling at two input sizes.
     VS Code probe tests use PTY readiness and the child acknowledgment to order replies.
@@ -3105,6 +3110,8 @@ patches:
   - tests/scripts/test_run_tests_pooled.py
   - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
+  - tests/gateway/test_api_run_if_busy.py
+  - tests/gateway/test_runner_startup_failures.py
   - tests/gateway/test_telegram_network_reconnect.py
   - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -3112,6 +3119,7 @@ patches:
   - scripts/run_tests.sh tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
+  - scripts/run_tests.sh tests/gateway/test_api_run_if_busy.py tests/gateway/test_runner_startup_failures.py
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
