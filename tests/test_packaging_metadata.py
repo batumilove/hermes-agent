@@ -167,6 +167,7 @@ def test_nix_overlay_supplies_pillow_build_backend():
     assert "pybind11 = [ ];" in pillow_block
     assert "pkgs.pkg-config" in pillow_block
     assert "pkgs.libjpeg_turbo" in pillow_block
+    assert "pkgs.libwebp" in pillow_block
     assert "pkgs.zlib" in pillow_block
 
 
