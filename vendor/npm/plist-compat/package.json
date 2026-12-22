@@ -1,0 +1,13 @@
+{
+  "name": "@hermes-security/plist-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Default export for Electron tools that still import plist 3.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "files": ["index.js"],
+  "dependencies": {
+    "plist": "5.0.1"
+  }
+}

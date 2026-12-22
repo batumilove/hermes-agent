@@ -1,7 +1,7 @@
 """PM's `uv pip check` accepts exactly the mismatches the lock's overrides resolved.
 
-A `[tool.uv] override-dependencies` entry (Pillow 13 over browser-harness's
-`pillow==12.3.0`) installs a version the dependent's own metadata rejects, so
+A `[tool.uv] override-dependencies` entry (the patched Pillow revision over
+browser-harness 0.1.16's `pillow==13.0.0`) can install a different version, so
 `uv pip check` reports it. uv.lock's `[manifest] overrides` plus the locked
 version are what make that line expected; nothing else may pass.
 """

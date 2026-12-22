@@ -17,6 +17,7 @@
   },
   "overrides": {
     "css-what": "8.1.0",
+    "parse5": "8.1.1",
     "undici": "7.30.3",
     "protobufjs": "8.8.1",
     "@opentelemetry/otlp-transformer": "0.223.2",
@@ -25,7 +26,6 @@
     "@opentelemetry/exporter-logs-otlp-http": "0.223.2",
     "@opentelemetry/core": "2.12.1",
     "@grpc/grpc-js": "1.14.5",
-    "zod@^4": "4.6.6",
-    "parse5": "8.1.1"
+    "zod@^4": "4.6.6"
   }
 }

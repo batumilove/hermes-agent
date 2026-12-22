@@ -75,7 +75,16 @@ hermes setup --portal
 
 ## 前置条件
 
-POSIX 源码脚本需要 Git、curl、tar 和 SHA-256 工具。源码构建还可能需要编译器和系统库。
+POSIX 源码脚本需要 Git、curl、tar 和 SHA-256 工具。
+为修复 [GHSA-rr9w-vmjp-9cg9](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9)，
+此分支目前从固定的 Git 提交编译 Pillow。使用源码安装或更新前，请先准备编译器及
+JPEG、zlib 和 WebP 开发库。即使缺少 WebP 支持，Pillow 也可能编译成功，但 Hermes 处理图片时需要它。
+
+- 在 Debian 或 Ubuntu 上，使用 APT 安装 `build-essential libjpeg-dev zlib1g-dev libwebp-dev`。
+- 在 macOS 上，安装 Xcode 命令行工具并运行 `brew install jpeg-turbo webp`。macOS SDK 已提供 zlib。使用此版本期间请保留这些库。
+
+其他 Linux 发行版需要安装相应的开发包。
+
 Hermes 要求 Python 3.14（`>=3.14,<3.15`），工具版本由 `pm/lock.json` 决定。
 自包含桌面软件包不要求用户自行编译基础依赖。
 

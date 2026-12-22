@@ -45,6 +45,7 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from agent import plugin_live_notes
+from agent.display import get_cute_tool_message
 from agent.message_metadata import current_turn_token, tag_turn_row
 from session_rules.turns import _DB_PERSISTED_MARKER
 from tools.connectors.dispatch_facts import DispatchFacts
@@ -271,7 +272,7 @@ class ConcurrentBatchLanding:
         for index in sorted(self.console):
             ref, tool_duration, display_result = self.console[index]
             if agent._should_emit_quiet_tool_messages():
-                cute_msg = te._get_cute_tool_message_impl(ref.name, ref.args, tool_duration, result=display_result)
+                cute_msg = get_cute_tool_message(ref.name, ref.args, tool_duration, result=display_result)
                 agent._safe_print(f"  {cute_msg}")
             elif te._tool_progress_enabled(agent):
                 te._print_tool_completed(agent, index + 1, tool_duration, te._multimodal_text_summary(display_result))
