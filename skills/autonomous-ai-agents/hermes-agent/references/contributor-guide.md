@@ -126,6 +126,11 @@ checkout before diagnosing install/update CI. The guide is also published on
   or a downstream coverage/gate failure alone does not identify a code defect.
 - For installer changes, verify historical release → HEAD and HEAD → NEXT legs
   on the exact candidate commit. A skipped leg is not validation evidence.
+- Every path the fork adds or changes relative to the accepted upstream base
+  needs an owner record in `.github/batumi-patches.yaml`. Run
+  `python scripts/check_fork_delta.py` before pushing; an `Unexplained paths:`
+  list fails `shadow / policy`, and the downstream `shadow / shadow`
+  `Require all shadow lanes` gate fails with it.
 
 ### System prompt's execution-environment block
 
