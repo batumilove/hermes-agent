@@ -8,11 +8,14 @@ interface Lockfile {
   packages: Record<string, { version?: string }>
 }
 
-const floors: Record<string, Record<number, string>> = {
+const floors: Record<string, string | Record<number, string>> = {
   'body-parser': { 1: '1.20.9' },
+  domutils: '4.1.0',
   electron: { 42: '42.11.16' },
   'fast-uri': { 3: '3.1.9' },
   next: { 16: '16.4.5' },
+  parse5: { 7: '8.1.1', 8: '8.1.1' },
+  plist: '5.0.1',
   'serialize-javascript': { 7: '7.1.3' },
   semver: { 5: '5.7.3', 7: '7.8.6' },
   undici: { 6: '6.29.1', 7: '7.30.1' },
@@ -59,7 +62,8 @@ describe('reviewed dependency advisory boundaries', () => {
         if (!version) {
           continue
         }
-        const floor = floors[name]?.[Number(version.split('.')[0])]
+        const rule = floors[name]
+        const floor = typeof rule === 'string' ? rule : rule?.[Number(version.split('.')[0])]
 
         if (floor && !atLeast(version, floor)) {
           vulnerable.push(`${location}@${version}`)

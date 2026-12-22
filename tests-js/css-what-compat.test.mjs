@@ -43,6 +43,19 @@ test('active dependency graphs resolve only the patched css-what', () => {
   }
 })
 
+test('Photon retains a verifiable registry resolution for the domutils engine', () => {
+  const lock = JSON.parse(readFileSync(new URL('package-lock.json', sidecar), 'utf8'))
+  expect(lock.packages['node_modules/domutils']).toMatchObject({ link: true, resolved: 'domutils-compat' })
+  const engines = Object.entries(lock.packages)
+    .filter(([location, entry]) => location.endsWith('node_modules/domutils') && !entry.link)
+    .map(([, entry]) => entry)
+  expect(engines).toHaveLength(1)
+  const [engine] = engines
+  expect(engine.version).toMatch(/^\d+\.\d+\.\d+$/)
+  expect(engine.resolved).toBe(`https://registry.npmjs.org/domutils/-/domutils-${engine.version}.tgz`)
+  expect(engine.integrity).toMatch(/^sha512-/)
+})
+
 test.skipIf(!sidecarInstalled)('the photon sidecar keeps attribute, structural and pseudo selectors', () => {
   const cheerioPath = realpathSync(sidecarRequire.resolve('cheerio'))
   expect(cheerioPath.startsWith(fileURLToPath(new URL('node_modules/', sidecar)))).toBe(true)
@@ -66,4 +79,15 @@ test.skipIf(!sidecarInstalled)('the photon sidecar reads page metadata with the 
   expect($('meta[property="og:title"]').attr('content')).toBe('Title')
   expect($('a[rel="nofollow"]').text()).toBe('link')
   expect($('p b').text()).toBe('world')
+})
+
+test.skipIf(!sidecarInstalled)('Photon extracts Open Graph tags through the installed selector adapters', async () => {
+  const scrape = sidecarRequire('open-graph-scraper')
+  const { result } = await scrape({
+    html: '<html><head><meta property="og:title" content="A &amp; B"><meta property="og:type" content="article"></head></html>'
+  })
+  expect(result.ogTitle).toBe('A & B')
+  expect(result.ogType).toBe('article')
+  const $ = sidecarRequire('cheerio').load(html)
+  expect($('ul > li:even a').map((_, link) => $(link).text()).get()).toEqual(['one', 'three'])
 })

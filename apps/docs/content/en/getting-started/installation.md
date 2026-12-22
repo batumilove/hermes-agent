@@ -204,7 +204,18 @@ runtime support on 3.11–3.13. PM selects the managed tool versions from
 `pm/lock.json`; it does not adopt arbitrary system Node versions as the
 installed runtime.
 
-Source builds can require a native compiler and platform development libraries.
+The fork currently builds Pillow from a fixed Git revision for
+[GHSA-rr9w-vmjp-9cg9](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9).
+For a source install or update, prepare a compiler and the development files
+for JPEG, zlib and WebP before running the installer. Pillow can build without
+WebP support, but Hermes uses it to process images.
+
+- On Debian or Ubuntu, install `build-essential libjpeg-dev zlib1g-dev libwebp-dev` with APT.
+- On macOS, install the Xcode Command Line Tools and use `brew install jpeg-turbo webp`.
+  The macOS SDK provides zlib. Keep the libraries installed while using the build.
+
+Other Linux distributions need the corresponding development packages.
+
 Building Electron from source adds Node native-module requirements. These
 build prerequisites do not apply to installing a complete desktop package.
 Linux Chromium also requires system libraries supplied by the distribution.

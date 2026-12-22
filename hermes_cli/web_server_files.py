@@ -550,6 +550,22 @@ def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Pa
     return root
 
 
+def _fs_find_git_root(start: Path, boundary: Path | None = None) -> str | None:
+    """Find the nearest Git root, including the managed boundary itself."""
+    directory = start
+    for _ in range(50):
+        try:
+            if (directory / ".git").exists():
+                return str(directory)
+        except OSError:
+            return None
+        parent = directory.parent
+        if parent == directory or directory == boundary:
+            return None
+        directory = parent
+    return None
+
+
 def _managed_file_entry(
     policy: ManagedFilesPolicy, target: Path, *, skip_missing: bool = False
 ) -> dict[str, Any] | None:

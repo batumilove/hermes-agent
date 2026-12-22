@@ -499,6 +499,18 @@ def test_locked_fs_reads_reject_parent_segments_before_resolution(forced_files_c
         assert response.status_code == 400, response.text
 
 
+def test_git_root_search_includes_locked_root_but_stops_there(forced_files_client):
+    client, root = forced_files_client
+    nested = root / "project" / "src"
+    nested.mkdir(parents=True)
+    (root.parent / ".git").mkdir()
+    params = {"path": str(nested)}
+
+    assert client.get("/api/fs/git-root", params=params).json() == {"root": None}
+    (root / ".git").mkdir()
+    assert client.get("/api/fs/git-root", params=params).json() == {"root": str(root.resolve())}
+
+
 @pytest.mark.platforms("posix")
 def test_managed_routes_reject_symlinks_outside_locked_root(forced_files_client):
     client, root = forced_files_client

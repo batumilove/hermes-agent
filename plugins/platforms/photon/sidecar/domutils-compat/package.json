@@ -1,0 +1,13 @@
+{
+  "name": "@hermes-security/photon-domutils",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Keep Cheerio's selector adapter on the patched domutils engine.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.mjs",
+  "dependencies": {
+    "domhandler": "5.0.3",
+    "domutils": "4.1.2"
+  }
+}
