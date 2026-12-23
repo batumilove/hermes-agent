@@ -12,9 +12,7 @@ Covered:
 1. an internal event threads ``persist_user_display_kind`` into the agent run;
 2. a real user event does NOT get the marker;
 3. the gateway-side fallback user rows (transient-failure / no-new-messages
-   paths) carry the marker for internal events only;
-4. a marked row round-trips through the store's replay with role='user' intact
-   and the marker is stripped from provider-bound payload copies.
+   paths) carry the marker for internal events only.
 """
 
 import sys
