@@ -2325,6 +2325,10 @@ patches:
   - persistence/conversation/messages.py
   - tests/contracts/housekeeping/test_session_export_helpers.py
   - agent/outcome_reporting.py
+  - agent/delegated_review.py
+  - agent/subagents/results.py
+  - tests/agent/test_side_effect_evidence_dec17.py
+  - tools/delegate_task_tool.py
   - docs/side-effect-evidence-regulator.md
   - gateway/platforms/_shared.py
   - gateway/run_turn_runner_approval_settle.py
