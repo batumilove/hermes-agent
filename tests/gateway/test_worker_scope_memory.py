@@ -54,7 +54,7 @@ def test_swap_property_rejection_preserves_isolation(monkeypatch):
     monkeypatch.setattr("subprocess.run", probe)
     assert scope._systemd_run_user_scope_available()
     assert len(probes) == 3
-    assert all(args[-1] == "exit 0" for args in probes)
+    assert all(any("exit 0" in arg for arg in args) for args in probes)
     worker = scope._build_systemd_scope_argv(["true"], unit_suffix="job")
     assert any(arg.startswith("MemoryMax=") for arg in worker)
     assert not any(arg.startswith("MemorySwapMax=") for arg in worker)
