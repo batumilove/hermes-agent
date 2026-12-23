@@ -2325,6 +2325,12 @@ patches:
   - persistence/conversation/messages.py
   - tests/contracts/housekeeping/test_session_export_helpers.py
   - agent/outcome_reporting.py
+  - agent/delegated_review.py
+  - agent/subagents/results.py
+  - tests/agent/test_side_effect_evidence_dec17.py
+  - tools/delegate_task_tool.py
+  - tests/fixtures/prompt_surface/surfaces.json
+  - tests/fixtures/prompt_surface/tools/delegate_task.json
   - docs/side-effect-evidence-regulator.md
   - gateway/platforms/_shared.py
   - gateway/run_turn_runner_approval_settle.py
@@ -2335,6 +2341,7 @@ patches:
   - tools/code_execution_rpc.py
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
+  - scripts/run_tests.sh tests/agent/test_side_effect_evidence_dec17.py tests/ci/test_prompt_surface.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
     tests/agent/test_side_effect_evidence_pipeline.py
     tests/tools/test_execute_code_approval_cluster.py tests/agent/test_daemon_pool.py tests/agent/test_sequential_tool_timeout.py

@@ -438,6 +438,10 @@ def _finalize_child_results(
     with _parent_finalization_lock(parent_agent):
         child_by_index = {index: child for index, _task, child in children}
         for entry in results:
+            review = entry.pop("_assessed_review", None)
+            if review and entry.get("status") == "completed":
+                from agent.side_effect_evidence import record_delegated_review
+                record_delegated_review(review, parent_agent)
             schema = getattr(child_by_index.get(entry.get("task_index")), "_delegate_output_schema", None)
             # Fork the forced, structure-preserving projection from the COMPLETE output before the parent budget
             # trims anything; spill/memory/hooks/the durable row read it. The parent's own copy honours
