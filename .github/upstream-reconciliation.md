@@ -15,10 +15,128 @@ The tests use disposable Git remotes to exercise linear and squash landings, rew
 history, missing or mismatched receipts and malformed ownership records. A rejected
 batch must not change the remote refs. Patch entries require nonempty paths and tests.
 
+After a base update, compare each proposed claim removal against the fork's
+current upstream pin again. Check both the Git mode and the blob ID. Keep any
+claim whose path has diverged again, then check the full ownership map.
+
+For document and Photon dependency updates, run the tests listed under
+`high-severity-dependency-remediation`. Keep the document lock and sandbox
+pins aligned, regenerate the skill pages, and exercise both cached interpreters
+and PDF stamping. Test Photon with a clean sidecar install so the selector and
+Open Graph checks run. The lock must include the registry `domutils` release
+behind the local adapter. Copy the adapter into both the Docker build and the
+read-only mirror until the selector consumers support the new API directly.
+
 Before changing component pins, run `python scripts/run_batumi_contracts.py --locked-components`
 against the proposed lock with read access to both repositories. This fetches the
 exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
 suites without enabling plugins or installing a controller.
+
+## Daily sync and conflict recovery
+
+The daily job runs at 03:17 UTC. GitHub can start it several hours late. Check
+the event, head SHA and preparation step in the Actions run before diagnosing a
+missed schedule. A push to `main` refreshes an existing review. With no open
+batch it exits successfully before fetching upstream.
+
+If preparation reports conflicts, identify the current `main`, the accepted
+`.github/upstream-base` and the official commit to import. Reconcile the whole
+range in an isolated checkout. Preserve the prior accepted source, create a new
+immutable source for the resolved tree and publish a linear import followed by
+its version-2 receipt. Keep the receipt out of the source tree. Check that the
+catalog matches upstream and that the proposed squash reproduces the review tree.
+
+Run `scripts/check_fork_delta.py` from a checkout of the candidate. Its
+`--head` option selects the history to check, but the manifest, base and
+receipt come from the working tree. A checkout of an earlier batch can
+produce a projected-tree mismatch even when the new receipt is correct.
+Use the same checkout for a simulated squash only if its tree is identical.
+
+When CI requires a repair on a hand-built review, keep the old source ref.
+Commit the revised projection on top of the published review and write a new
+receipt against a fresh immutable source. Push the new source and the
+fast-forward review update atomically. Check both the new head and a simulated
+squash. A receipt from an earlier commit cannot authenticate a changed squash.
+
+After landing, verify the new pin and source on `main`. When there is no open
+review or active preparation, one manual dispatch of `upstream-sync.yml` can
+exercise the same preparation as the schedule. Verify either the up-to-date
+result against the official tip or the new draft, its source and its receipt.
+Leave the draft for the next review.
+
+The fork's base includes the upstream [Pillow correction](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08).
+Check the [source prerequisites](../apps/docs/content/en/getting-started/installation.md#prerequisites)
+on a clean machine. The PM override must retain the Git revision online and select
+the locked version from a staged wheelhouse offline. Exercise screenshot resizing
+with browser-harness, which still specifies Pillow 13.0.0.
+
+Before lifting the merge hold on a reconciliation, verify the locked release or
+equivalent portable fix on each supported architecture. A source build on a
+developer Mac can link to Homebrew even when an offline install succeeds. On a
+Mac without the build libraries, run the following with the staged bundle's
+interpreter and repeat after an offline environment rebuild. Verify the
+dependency scan on the same review head. Retire the Git pin when fixed release
+wheels cover the supported targets and the browser integration passes.
+
+```sh
+"$BUNDLE_PYTHON" -I - <<'PY'
+from io import BytesIO
+from PIL import Image
+
+for codec in ("JPEG", "PNG", "WEBP"):
+    data = BytesIO()
+    Image.new("RGB", (12, 6)).save(data, format=codec)
+    data.seek(0)
+    with Image.open(data) as image:
+        image.load()
+        assert image.format == codec and image.size == (12, 6)
+PY
+```
+
+The documents extra and all four sandbox installers use pypdf 7.4.2. The
+first release that fixes GHSA-vxwm-8m4v-3m2w is 7.2.0. Check selection with an
+older reader in the cache and verify that underlays and overlays preserve
+the original page content. Build the test interpreter with the documents
+extras so the PDF and Office scripts exercise the installed libraries.
+Office skips PDF export with an outdated reader and keeps the other
+requested formats available. On a failed sandbox upgrade, check the
+installation error and retry before running a helper. The shared cache
+keeps working generations for callers already using them. Once those
+callers have finished, remove only superseded generations you own after
+confirming that the active symlink points elsewhere.
+
+```sh
+python -m pm.build_env --source . --group dev --group test --extra documents --extra documents-pdf --out .venv-docs-test
+HERMES_PYTHON="$PWD/.venv-docs-test/bin/python" scripts/run_tests.sh skills/productivity/pdf/tests/test_pdf_skill.py skills/productivity/microsoft-office/tests/test_report_export.py
+```
+
+Photon's four Cheerio dependencies still expect the domutils 3 API. A
+[local adapter](../plugins/platforms/photon/sidecar/README.md#selector-compatibility)
+keeps domutils 4.1.2 in the lock and restores the selector predicate. Run
+the installed checks after copying the sidecar into a read-only image or
+a writable profile mirror.
+
+Exercise the combined behavior with the focused regressions below.
+
+```sh
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_goal_loop_rotation_race.py tests/hermes_cli/test_sdk_wrappers.py tests/agent/test_side_effect_evidence_pipeline.py
+scripts/run_tests.sh -j 3 tests/gateway/test_abandoned_turn_*.py tests/gateway/test_post_response_delivery.py tests/gateway/test_fallback_chain_reload.py tests/gateway/test_lifecycle_observer_transitions.py tests/agent/test_turn_usage_receipt_route.py
+scripts/run_tests.sh -j 3 tests/ci/test_repo_guard_checks.py tests/scripts/test_supply_chain_import_scan.py tests/scripts/test_catalog_upstream_import.py tests/ci/test_prompt_surface.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_web_server_files.py tests/hermes_cli/test_web_server_fs.py tests/hermes_cli/test_web_server_media_proxy_redirects.py
+scripts/run_tests.sh -j 3 tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
+scripts/run_tests.sh -j 3 tests/gateway/test_session_client_env.py tests/gateway/test_api_server_active_work_drain.py tests/gateway/test_worker_scope_memory.py tests/gateway/test_systemd_scope_memory.py
+scripts/run_tests.sh -j 2 tests/gateway/test_api_run_if_busy.py tests/gateway/test_runner_startup_failures.py
+scripts/run_tests.sh tests/gateway/test_command_discovery.py tests/gateway/test_session_hello.py tests/hermes_cli/test_web_server_session_relay.py
+scripts/run_tests.sh tests/tools/test_browser_use_harness.py tests/pm/test_pip_check.py tests/test_packaging_metadata.py
+pnpm install --frozen-lockfile --ignore-scripts
+scripts/run_tests.sh tests/plugins/platforms/photon/test_sidecar_paths.py tests/skills/test_document_env_blocks.py
+npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
+npm --prefix plugins/platforms/photon/sidecar ls domutils --all
+npm --prefix plugins/platforms/photon/sidecar audit --audit-level=moderate
+pnpm --dir tests-js exec vitest run security-lock-floors.test.ts css-what-compat.test.mjs
+pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
+nix build .#pnpm-deps --no-link
+```
 
 ## Restart controller migration
 
@@ -34,6 +152,48 @@ reuse a manifest sealed for the old module with the new executable.
 The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
+
+# Upstream reconciliation through c73b0bd33bd9, 2026-12-22
+
+This batch advances the upstream base from `6d7a800b0cf3aa68c07c38bc4683a0481af95a0f`
+to `c73b0bd33bd93e90d6bc113550aabd2707196305` (760 commits). Sixty-one paths
+needed conflict resolution. Keep the immutable source branch named in the review
+reachable after the squash; each import revision has a separate version-2 receipt.
+
+The conflict resolutions preserve the fork's delivery and worker ownership checks,
+session recovery, operator controls, desktop actions, and fallback episode reset.
+Upstream removed the failed-file-edit reply footer and its ledger; the opt-in
+completion verifier now keeps that evidence inside `agent/completion_verifier.py`
+and reports failed writes without appending a footer. The verifier's own notice
+still backticks bare paths so the gateway cannot auto-attach protected files.
+Continuity effects keep their local task-resolved path identity. The conversation
+loop keeps its recovery-watchdog phase helper in `agent/model_wait.py`.
+
+The ACP in-process server is removed upstream; the fork no longer claims
+`acp_adapter/session.py` or its close test in the patch manifest. The prompt
+surface fixtures were regenerated from the merged tool schemas. Upstream's
+low-value test cleanup removes several gateway and CLI tests; the fork's
+topic-recovery and reconnect flake fixes are retained where they remain useful.
+
+The batch also carries the dependency repairs that keep the required lockfile
+scan green: pypdf 7.4.2 in the documents extra, lock and sandbox installers;
+domutils 4.1.2 behind the Photon selector adapter; and the parse5 8.1.1
+catalog snapshot. The fork's SDK tests import the plugin CLI registration
+module, the browser-harness test exercises the installed Pillow, and the
+gateway lifecycle tests keep their explicit legacy-session and cleanup
+assertions.
+
+Exercise the affected boundaries with these suites, then run the daily workflow
+on main and verify the recorded base or the newly prepared draft.
+
+```sh
+scripts/run_tests.sh tests/scripts/test_upstream_sync_workflow.py tests/scripts/test_check_fork_delta.py tests/scripts/test_fork_provenance_v2.py tests/scripts/test_fork_check_base.py tests/scripts/test_ci_workflow.py
+scripts/run_tests.sh tests/agent/test_completion_verifier.py tests/agent/test_side_effect_evidence_attribution.py tests/agent/test_file_mutation_bookkeeping.py tests/gateway/test_telegram_protected_approval_and_rendering.py
+scripts/run_tests.sh tests/persistence_sqlite/authority/test_continuity_effects.py tests/gateway/test_shutdown_kill_off_loop.py tests/gateway/test_api_server_active_work_drain.py tests/agent/test_tool_executor_checkpoint_paths.py
+scripts/run_tests.sh tests/gateway/test_status.py tests/gateway/test_telegram_network.py tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_telegram_text_batching.py tests/gateway/test_whatsapp_connect.py
+scripts/run_tests.sh tests/gateway/test_shutdown_forensics.py tests/gateway/test_shutdown_executor_quiesce.py tests/gateway/test_session_store_prune.py tests/hermes_cli/test_kanban_core_functionality.py tests/hermes_cli/test_plugins.py
+scripts/run_tests.sh tests/ci/test_prompt_surface.py tests/gateway/test_systemd_scope_memory.py tests/gateway/test_worker_scope_memory.py tests/agent/test_turn_usage_log_line.py tests/agent/test_turn_usage_receipt_route.py
+```
 
 # Upstream reconciliation through 6d7a800b0cf3, 2026-12-21
 

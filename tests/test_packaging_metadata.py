@@ -144,6 +144,17 @@ def test_build_and_lock_helpers_exclude_reviewed_advisories():
     assert Version(pins[0].version) >= floors["setuptools"]
 
 
+def test_document_reader_pin_and_lock_include_the_pypdf_fix():
+    """GHSA-vxwm-8m4v-3m2w was fixed in pypdf 7.2.0."""
+    manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    documents = manifest["project"]["optional-dependencies"]["documents"]
+    (reader,) = (req for req in map(Requirement, documents) if req.name == "pypdf")
+    (pin,) = reader.specifier
+    assert pin.operator == "==" and Version(pin.version) >= Version("7.2.0")
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert {p["version"] for p in lock["package"] if p["name"] == "pypdf"} == {pin.version}
+
+
 def test_pillow_lock_is_pinned_to_the_reviewed_advisory_fix():
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     pillow = [row for row in lock["package"] if row["name"] == "pillow"]
