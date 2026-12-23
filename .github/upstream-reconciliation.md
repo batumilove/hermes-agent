@@ -174,6 +174,8 @@ The ACP in-process server is removed upstream; the fork no longer claims
 surface fixtures were regenerated from the merged tool schemas. Upstream's
 low-value test cleanup removes several gateway and CLI tests; the fork's
 topic-recovery and reconnect flake fixes are retained where they remain useful.
+The state-and-sqlite contract drops the removed `test_session_handoff.py` entry;
+handoff behavior remains covered by the gateway and authority suites.
 
 The batch also carries the dependency repairs that keep the required lockfile
 scan green: pypdf 7.4.2 in the documents extra, lock and sandbox installers;
