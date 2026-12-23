@@ -19,6 +19,7 @@ from plugins.platforms.photon import sidecar_paths
 def _seed_source(source: Path, *, with_node_modules: bool = False) -> None:
     source.mkdir(parents=True, exist_ok=True)
     for name in sidecar_paths._MIRROR_FILES:
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).write_text(f"// {name}\n", encoding="utf-8")
     if with_node_modules:
         (source / "node_modules").mkdir()
@@ -74,6 +75,10 @@ def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     _freeze_writability(monkeypatch, writable=False)
 
     mirror = sidecar_paths.resolve_sidecar_dir(source)
+    for name in ("package.json", "index.mjs"):
+        adapter = Path("domutils-compat") / name
+        assert (mirror / adapter).read_bytes() == (source / adapter).read_bytes()
+    (source / "domutils-compat/index.mjs").write_text("// newer adapter\n", encoding="utf-8")
     # Simulate a completed npm install in the mirror.
     (mirror / "node_modules").mkdir()
     (mirror / "node_modules" / "installed.txt").write_text("x", encoding="utf-8")
@@ -84,6 +89,7 @@ def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     resolved = sidecar_paths.resolve_sidecar_dir(source)
 
     assert resolved == mirror
+    assert (mirror / "domutils-compat/index.mjs").read_text(encoding="utf-8") == "// newer adapter\n"
     assert (mirror / "index.mjs").read_text(encoding="utf-8") == "// index.mjs v2\n"
     assert (mirror / "node_modules" / "installed.txt").exists()
 
