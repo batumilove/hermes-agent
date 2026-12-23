@@ -4159,7 +4159,9 @@ patches:
     accounting (P3).
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/reference/environment-variables.md
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py
@@ -4171,6 +4173,7 @@ patches:
   - hermes_cli/goals/manager.py
   - hermes_cli/goals/stall_recovery.py
   - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/configuration.md
   - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
   - tests/gateway/test_goal_durable_continuation.py
   - tests/gateway/test_post_response_worker_store_reuse.py
@@ -4485,6 +4488,8 @@ patches:
   rationale: Settle a turn as not completed when read-back contradicts what it claims to have written,
     and repair formatting only, never repeating a write, command or send to prove a claim.
   paths:
+  - apps/docs/content/en/reference/environment-variables.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - agent/completion_verifier.py
   - agent/conversation_compression_scaffolding.py
   - agent/inline_tool_executors.py
