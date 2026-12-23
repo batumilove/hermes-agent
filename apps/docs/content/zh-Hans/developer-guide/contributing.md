@@ -103,8 +103,11 @@ npm run build:fast --prefix website
 scripts/run_tests.sh
 ```
 
-该脚本清除凭据环境、设置 UTC 和临时 `HERMES_HOME`，并使用独立子进程运行各测试文件。
-不同文件可并行，单个文件内的测试串行执行。不要绕过脚本直接运行 pytest。
+该脚本清除凭据环境、设置 UTC 和临时 `HERMES_HOME`，并通过 `scripts/run_tests_parallel.py`
+运行测试（不使用 xdist）。本地默认每个测试文件使用独立子进程；CI 设置
+`HERMES_TEST_POOLED=1`，将符合条件的单元测试文件分批放入共享的持久 pytest worker（隔离名单和慢文件仍使用独立子进程）。
+同一批次共享一个 Python 进程，因此测试必须重置或限定进程级共享状态（例如 MCP 花费按聊天/run
+记录，需要 `bind_run`/`unbind_run`）；详见 `tests/AGENTS.md`。不同文件可并行，单个文件内的测试串行执行。不要绕过脚本直接运行 pytest。
 
 ## 代码风格
 
