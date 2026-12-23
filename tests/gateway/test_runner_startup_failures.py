@@ -403,26 +403,29 @@ async def test_runner_degrades_gracefully_when_all_adapters_missing(monkeypatch,
     monkeypatch.setattr("gateway.platform_registry.platform_registry.is_registered", lambda name: False)
 
     import logging
-    with caplog.at_level(logging.WARNING):
-        ok = await runner.start()
+    try:
+        with caplog.at_level(logging.WARNING):
+            ok = await runner.start()
 
-    # Must NOT return False — gateway should keep running for cron.
-    assert ok is True
-    assert runner.should_exit_cleanly is False
-    assert runner.adapters == {}
-    # Cron still runs; missing enabled platforms are flagged and queued for the reconnect watcher.
-    state = read_runtime_status()
-    assert state["gateway_state"] == "running"
-    assert set(runner._failed_platforms) == {Platform.TELEGRAM, Platform.DISCORD}
-    for platform in ("telegram", "discord"):
-        assert state["platforms"][platform]["state"] == "retrying"
-        assert state["platforms"][platform]["error_code"] == "adapter_unavailable"
-        assert state["platforms"][platform]["needs_attention"] is True
-    # A warning must be emitted explaining why no platforms connected.
-    assert any(
-        "No adapter could be created" in record.message
-        for record in caplog.records
-    ), "Expected degraded-mode warning when all adapters are missing"
+        # Must NOT return False — gateway should keep running for cron.
+        assert ok is True
+        assert runner.should_exit_cleanly is False
+        assert runner.adapters == {}
+        # Cron still runs; missing enabled platforms are flagged and queued for the reconnect watcher.
+        state = read_runtime_status()
+        assert state["gateway_state"] == "running"
+        assert set(runner._failed_platforms) == {Platform.TELEGRAM, Platform.DISCORD}
+        for platform in ("telegram", "discord"):
+            assert state["platforms"][platform]["state"] == "retrying"
+            assert state["platforms"][platform]["error_code"] == "adapter_unavailable"
+            assert state["platforms"][platform]["needs_attention"] is True
+        # A warning must be emitted explaining why no platforms connected.
+        assert any(
+            "No adapter could be created" in record.message
+            for record in caplog.records
+        ), "Expected degraded-mode warning when all adapters are missing"
+    finally:
+        await runner.stop()
 
 
 class _NonRetryableFailureAdapter(BasePlatformAdapter):

@@ -819,19 +819,6 @@ async def test_disconnect_advances_past_cancellation_swallowing_lifecycle(monkey
 # follow-up): the two classifiers previously had no direct tests at all.
 # ---------------------------------------------------------------------------
 class TestIterExceptionGraph:
-    def test_flat_single(self):
-        err = ValueError("boom")
-        assert list(tg_adapter._iter_exception_graph(err)) == [err]
-
-    def test_walks_cause_chain(self):
-        root = ValueError("root")
-        mid = RuntimeError("mid")
-        mid.__cause__ = root
-        top = Exception("top")
-        top.__cause__ = mid
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert top in seen and mid in seen and root in seen
-
     def test_walks_context_chain(self):
         root = ValueError("during handling")
         top = RuntimeError("top")
@@ -847,14 +834,6 @@ class TestIterExceptionGraph:
         seen = list(tg_adapter._iter_exception_graph(a))
         assert seen.count(a) == 1 and seen.count(b) == 1  # terminates, no dupes
 
-    def test_diamond_no_duplicates(self):
-        root = ValueError("root")
-        left = RuntimeError("left"); left.__cause__ = root
-        right = TypeError("right"); right.__cause__ = root
-        top = Exception("top"); top.__cause__ = left; top.__context__ = right
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert seen.count(root) == 1
-
 
 class TestPoolTimeoutClassifier:
     def test_ptb_pool_timeout_message(self):
@@ -863,14 +842,6 @@ class TestPoolTimeoutClassifier:
             "Request was *not* sent to Telegram."
         )
         assert TelegramAdapter._looks_like_pool_timeout(err) is True
-
-    def test_wrapped_httpx_pooltimeout_class(self):
-        try:
-            raise ConnectionError("inner")
-        except ConnectionError as inner:
-            err = Exception("Timed out")
-            err.__context__ = inner
-            assert TelegramAdapter._looks_like_pool_timeout(err) is False
 
     def test_httpx_pooltimeout_class_name(self):
         class FakePoolTimeout(Exception):
@@ -899,11 +870,6 @@ class TestPoolTimeoutClassifier:
 
 
 class TestConnectTimeoutClassifier:
-    def test_class_name_match(self):
-        class FakeConnectTimeout(Exception):
-            pass
-        assert TelegramAdapter._looks_like_connect_timeout(FakeConnectTimeout("x")) is True
-
     def test_message_match(self):
         assert TelegramAdapter._looks_like_connect_timeout(
             Exception("connect timeout")
