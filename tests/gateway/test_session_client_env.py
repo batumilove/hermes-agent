@@ -545,8 +545,10 @@ async def test_idle_http_reservation_before_request_body():
 
     runner = SimpleNamespace(_running=True)
     adapter = SimpleNamespace(gateway_runner=runner, _pending_agent_requests=0,
-                              _check_auth=lambda _: 'denied', _draining_response=lambda: None)
-    request = SimpleNamespace(path='/v1/responses')
+                              _pending_agent_request_ids=set(),
+                              _check_auth=lambda _: 'denied', _draining_response=lambda: None,
+                              _turn_admission_release=lambda: None)
+    request = SimpleNamespace(path='/v1/responses', headers={})
 
     @_admit_api_agent_request
     async def handler(self, request):

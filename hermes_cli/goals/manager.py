@@ -1558,9 +1558,17 @@ class GoalManager:
         """Another writer paused, resumed, cleared or replaced the goal while this manager's judge ran:
         the row as it stands wins — the caller saves nothing and queues nothing. Sets ``superseded``
         and reloads ``self._state`` so the caller's verdict is dropped on the floor."""
+        self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         current = load_goal(self.session_id)
         if current is not None and _evaluation_snapshot(current) == snapshot:
             return False
+        if (current is not None and self._judged is not None
+                and objective_changed_only(self._judged, _identity(current))):
+            # An objective-only edit is recovered by continue_after_edit, which still accounts for
+            # this turn. Keep the in-memory state so that recovery sees the incremented count.
+            self.superseded = True
+            logger.info("goal verdict dropped: stored goal was edited during evaluation")
+            return True
         self._state, self.superseded = current, True
         logger.info("goal verdict dropped: stored goal changed during evaluation (cleared=%s)", current is None)
         return True
