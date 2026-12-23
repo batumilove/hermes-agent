@@ -23,6 +23,16 @@ npm install
 The Hermes plugin's `hermes photon setup` command runs `npm install`
 here automatically.
 
+Keep `domutils-compat/` beside the package and lock files when copying the
+sidecar. The adapter provides the `isTag` export that Cheerio's selectors still
+use and delegates parsing to the registry release of `domutils` 4. The Docker
+build and the read-only installation mirror both include the adapter.
+
+To check a clean installation, run `npm ci` in this directory, then run
+`pnpm --dir tests-js exec vitest run css-what-compat.test.mjs security-lock-floors.test.ts`
+from the repository root. The tests parse a local Open Graph preview without
+contacting Photon.
+
 ## Run standalone
 
 For debugging:
