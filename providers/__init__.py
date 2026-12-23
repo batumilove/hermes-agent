@@ -531,10 +531,12 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
         # re-stats the plugin dirs inside the TTL.
         if layer.gates is None:
             layer.config_stamp = None
-        layer.stamp_checked_at = now
+        # Measure the TTL from the end of the scan: a scan longer than the TTL
+        # must not leave the completed layer immediately due for another one.
+        layer.stamp_checked_at = time.monotonic()
         if _discovered and not _discovery_active():
             _sync_auth_registry()
-    layer.stamp_checked_at = now
+    layer.stamp_checked_at = time.monotonic()
     return True
 
 

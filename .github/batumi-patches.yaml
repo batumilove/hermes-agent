@@ -4564,3 +4564,14 @@ patches:
   - scripts/run_tests.sh tests/pm/test_generation_permissions.py tests/pm/test_environment_build.py tests/pm/test_install_states_gc.py
   retirement: Remove when PM builds create mode-independent private trees (or the launcher accepts
     umask-derived group write) upstream.
+- id: provider-plugin-dir-scan-ttl
+  kind: compatibility
+  rationale: Start the provider plugin-directory TTL after the scan completes so a slow hosted
+    profile extraction does not leave the completed home layer immediately due for another scan
+    and dispose of companions whose parent manifest changed during extraction.
+  paths:
+  - providers/__init__.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_lifecycle.py tests/providers/test_profile_miss_ttl.py
+  retirement: Remove when upstream records the provider plugin-dir check time after scanning
+    instead of at the start of the check.
