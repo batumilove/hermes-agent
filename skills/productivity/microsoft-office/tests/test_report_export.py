@@ -47,6 +47,28 @@ def run(tmp_path, report_text, *args, path_env=None):
     return proc.returncode, json.loads(proc.stdout)
 
 
+@pytest.mark.parametrize("version", ["6.21.4", "7.1.1", "7.2.0rc1", "unknown"])
+def test_unpatched_reader_blocks_only_pdf_export(tmp_path, monkeypatch, version):
+    import pypdf
+    import report_export
+
+    monkeypatch.setattr(report_export.shutil, "which", lambda *_: "soffice")
+    monkeypatch.setattr(pypdf, "__version__", version)
+    codes, _ = report_export.preflight_codes(("md", "docx", "pdf"))
+    assert codes == {"pdf": "documents_env_missing"}
+    # A direct verification call must also stop before opening a document.
+    assert report_export.read_pdf_links(tmp_path / "unopened.pdf") is None
+
+
+def test_fixed_pdf_reader_meets_preflight(monkeypatch):
+    import pypdf
+    import report_export
+
+    monkeypatch.setattr(report_export.shutil, "which", lambda *_: "soffice")
+    monkeypatch.setattr(pypdf, "__version__", "7.2.0")
+    assert report_export.preflight_codes(("docx", "pdf")) == ({}, "soffice")
+
+
 def test_word_keeps_table_links_and_repeated_citation(tmp_path):
     from report_export import read_docx_links
     code, result = run(tmp_path, REPORT, "--formats", "md,docx")

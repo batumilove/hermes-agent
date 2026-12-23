@@ -127,6 +127,8 @@ def _admit_api_agent_request(handler=None, *, run_permission=None):
         draining = self._draining_response()
         if draining is not None:
             return draining
+        from gateway.session_runtime_workers import cancel_turn_warmup
+        cancel_turn_warmup(getattr(self, "gateway_runner", None))
         reservation = _register_pending_api_work(self)
         context_token = _api_agent_request_reservation.set(reservation)
         disk_token = None
