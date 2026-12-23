@@ -13,6 +13,7 @@
     "node": ">=18.17"
   },
   "dependencies": {
+    "domutils": "file:domutils-compat",
     "spectrum-ts": "12.10.1"
   },
   "overrides": {
@@ -26,6 +27,7 @@
     "@grpc/grpc-js": "1.14.5",
     "zod@^4": "4.6.6",
     "css-what": "8.1.0",
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "domutils@^3": "$domutils"
   }
 }

@@ -393,7 +393,8 @@ RUN mkdir -p /opt/hermes/node_modules/.bin && \
 # (deterministic installs, NS-559). The patch script is copied alongside
 # the manifests because package.json's postinstall runs it, which also
 # means the spectrum-ts patch is applied at build time. Layer-cached:
-# only re-runs when the sidecar manifests/patch change.
+# only re-runs when the sidecar manifests, local dependency or patch change.
+COPY plugins/platforms/photon/sidecar/domutils-compat/ plugins/platforms/photon/sidecar/domutils-compat/
 COPY plugins/platforms/photon/sidecar/package.json \
      plugins/platforms/photon/sidecar/package-lock.json \
      plugins/platforms/photon/sidecar/patch-spectrum-mixed-attachments.mjs \

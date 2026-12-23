@@ -1238,7 +1238,11 @@ patches:
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
-    retaining installed-consumer compatibility coverage.
+    retaining installed-consumer compatibility coverage. Use domutils 4.1.2 with a local
+    isTag re-export until Photon's selector consumers support domutils 4 directly.
+    Ship the adapter in Docker and read-only sidecar mirrors and test the installed
+    selector dependencies in the non-UI JS lane. Pin pypdf 7.2.0 in the
+    documents environment and skill fallbacks, and merge stamps into writer-owned pages.
     The reviewed Pillow Git source also receives its declared setuptools and pybind11 build
     requirements, pkg-config, and required JPEG, WebP, and zlib development inputs in the uv2nix
     overlay. Provide the same codecs to hosted Python and Docker builds and prevent
@@ -1292,6 +1296,21 @@ patches:
   - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/.npmrc
+  - plugins/platforms/photon/sidecar/README.md
+  - plugins/platforms/photon/sidecar/domutils-compat/index.mjs
+  - plugins/platforms/photon/sidecar/domutils-compat/package.json
+  - plugins/platforms/photon/sidecar_paths.py
+  - tests/plugins/platforms/photon/test_sidecar_paths.py
+  - skills/productivity/pdf/scripts/pdf_stamp.py
+  - skills/productivity/pdf/tests/test_pdf_skill.py
+  - skills/productivity/pdf/SKILL.md
+  - skills/productivity/microsoft-office/SKILL.md
+  - optional-skills/finance/excel-author/SKILL.md
+  - optional-skills/finance/pptx-author/SKILL.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-pdf.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-microsoft-office.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-excel-author.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-pptx-author.md
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts
@@ -1314,6 +1333,8 @@ patches:
   - nix/tests/pnpm-local-inputs.mjs
   tests:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - scripts/run_tests.sh tests/plugins/platforms/photon/ skills/productivity/pdf/tests/test_pdf_skill.py
+    tests/pm/test_environment_command.py tests/skills/test_document_env_blocks.py
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high

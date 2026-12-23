@@ -19,6 +19,7 @@ from plugins.platforms.photon import sidecar_paths
 def _seed_source(source: Path, *, with_node_modules: bool = False) -> None:
     source.mkdir(parents=True, exist_ok=True)
     for name in sidecar_paths._MIRROR_FILES:
+        (source / name).parent.mkdir(parents=True, exist_ok=True)
         (source / name).write_text(f"// {name}\n", encoding="utf-8")
     if with_node_modules:
         (source / "node_modules").mkdir()
@@ -252,6 +253,10 @@ def test_mirror_of_the_shipped_sidecar_carries_every_module(tmp_path, monkeypatc
     assert "index.mjs" in shipped
     assert mirror != source
     assert shipped <= {p.name for p in mirror.glob("*.mjs")}
+    # Local packages must be present before npm ci runs in the mirror.
+    for path in source.glob("*/package.json"):
+        for member in (path, *path.parent.glob("*.mjs")):
+            assert (mirror / member.relative_to(source)).read_bytes() == member.read_bytes()
 
 
 def _sealed_bundle_sidecar(tmp_path, *, baked: bool) -> tuple[Path, Path]:
