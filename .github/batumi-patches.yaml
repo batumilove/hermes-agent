@@ -1089,7 +1089,10 @@ patches:
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
-    retaining installed-consumer compatibility coverage.
+    retaining installed-consumer compatibility coverage. Keep the registry domutils 4
+    implementation behind the selector adapter in both Docker and read-only mirrors.
+    Pin pypdf 7 for document environments, validate cached readers, and merge stamps
+    on writer-owned pages. Keep Office exports independent of PDF-only requirements.
     The reviewed Pillow Git source also receives its declared setuptools and pybind11 build
     requirements, pkg-config, and required JPEG, WebP, and zlib development inputs in the uv2nix
     overlay. Provide the same codecs to hosted Python and Docker builds and prevent
@@ -1142,6 +1145,25 @@ patches:
   - plugins/platforms/photon/sidecar/.npmrc
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-microsoft-office.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-pdf.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-excel-author.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-pptx-author.md
+  - optional-skills/finance/excel-author/SKILL.md
+  - optional-skills/finance/pptx-author/SKILL.md
+  - plugins/platforms/photon/sidecar/README.md
+  - plugins/platforms/photon/sidecar/domutils-compat/index.mjs
+  - plugins/platforms/photon/sidecar/domutils-compat/package.json
+  - plugins/platforms/photon/sidecar_paths.py
+  - skills/productivity/microsoft-office/SKILL.md
+  - skills/productivity/microsoft-office/references/research-handoff.md
+  - skills/productivity/microsoft-office/scripts/report_export.py
+  - skills/productivity/microsoft-office/tests/test_report_export.py
+  - skills/productivity/pdf/SKILL.md
+  - skills/productivity/pdf/scripts/pdf_stamp.py
+  - skills/productivity/pdf/tests/test_pdf_skill.py
+  - tests/plugins/platforms/photon/test_sidecar_paths.py
+  - tests/skills/test_document_env_blocks.py
   - apps/desktop/electron/git-review-ops.test.ts
   - tests/e2e/core/upgrade/network/test_mirrors.py
   - tests/pm/test_update_request_reuse.py
@@ -1161,7 +1183,9 @@ patches:
   - nix/pnpm-deps-hash
   - nix/tests/pnpm-local-inputs.mjs
   tests:
-  - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs security-lock-floors.test.ts
+  - scripts/run_tests.sh tests/test_packaging_metadata.py tests/skills/test_document_env_blocks.py tests/plugins/platforms/photon/test_sidecar_paths.py
+  - scripts/run_tests.sh skills/productivity/pdf/tests/ skills/productivity/microsoft-office/tests/
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high
@@ -4126,7 +4150,9 @@ patches:
     accounting (P3).
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/reference/environment-variables.md
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py
@@ -4138,6 +4164,7 @@ patches:
   - hermes_cli/goals/manager.py
   - hermes_cli/goals/stall_recovery.py
   - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/configuration.md
   - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
   - tests/gateway/test_goal_durable_continuation.py
   - tests/gateway/test_post_response_worker_store_reuse.py
@@ -4439,6 +4466,8 @@ patches:
   rationale: Settle a turn as not completed when read-back contradicts what it claims to have written,
     and repair formatting only, never repeating a write, command or send to prove a claim.
   paths:
+  - apps/docs/content/en/reference/environment-variables.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - agent/completion_verifier.py
   - agent/conversation_compression_scaffolding.py
   - agent/inline_tool_executors.py

@@ -380,6 +380,20 @@ def test_stamp_text(report_pdf: Path, workdir: Path):
     assert "STAMPMARK77" not in data["pages"][1]  # only page 1 stamped
 
 
+def test_stamp_under_reuses_the_overlay_and_preserves_both_pages(report_pdf: Path, workdir: Path):
+    from pypdf import PdfReader
+
+    out = workdir / "stamp_under.pdf"
+    run("pdf_stamp.py", str(report_pdf), "-o", str(out),
+        "--text", "UNDER739", "--x", "70", "--y", "50", "--under")
+    pages = PdfReader(out).pages
+    assert len(pages) == 2
+    for page, marker in zip(pages, ("UNIQUEMARK42", "Second page content.")):
+        text = page.extract_text()
+        assert text.count("UNDER739") == 1
+        assert text.index("UNDER739") < text.index(marker)
+
+
 def test_stamp_text_rotated_opacity(report_pdf: Path, workdir: Path):
     out = workdir / "stamp_rot.pdf"
     run("pdf_stamp.py", str(report_pdf), "-o", str(out),

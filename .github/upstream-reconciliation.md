@@ -15,6 +15,18 @@ The tests use disposable Git remotes to exercise linear and squash landings, rew
 history, missing or mismatched receipts and malformed ownership records. A rejected
 batch must not change the remote refs. Patch entries require nonempty paths and tests.
 
+After a base update, compare each proposed claim removal against the fork's
+current upstream pin again. Check both the Git mode and the blob ID. Keep any
+claim whose path has diverged again, then check the full ownership map.
+
+For document and Photon dependency updates, run the tests listed under
+`high-severity-dependency-remediation`. Keep the document lock and sandbox
+pins aligned, regenerate the skill pages, and exercise both cached interpreters
+and PDF stamping. Test Photon with a clean sidecar install so the selector and
+Open Graph checks run. The lock must include the registry `domutils` release
+behind the local adapter. Copy the adapter into both the Docker build and the
+read-only mirror until the selector consumers support the new API directly.
+
 Before changing component pins, run `python scripts/run_batumi_contracts.py --locked-components`
 against the proposed lock with read access to both repositories. This fetches the
 exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
@@ -360,7 +372,10 @@ under a record in `.github/batumi-patches.yaml` (`id`, `kind`, `rationale`,
 file. The hosted shadow `policy` job runs `python3 scripts/check_fork_delta.py`
 against the accepted upstream base and fails on an "Unexplained paths" line.
 `scripts/check` does not run that validator; run the command locally before
-pushing a new path.
+pushing a new path. The shadow workflow's `shadow / shadow` check is the
+aggregate over `shadow / policy` and `shadow / image`; its `Require all shadow
+lanes` step reports only those two results, so read an `Unexplained paths:`
+failure from the `shadow / policy` log.
 
 Version 2 provenance records exactly
 `version`, `upstream_base`, `source_head`, `import_tree`, and `fetch_depth`.
