@@ -16,6 +16,9 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
    - On timeout in private Telegram topics, `gateway/run_turn_runner_approval_settle.py::_retire_card` replaced the card with generic "the command was NOT run" text, erasing the protected file target(s).
 4. **Partial outcomes & rate-limited review checks**
    - No structured milestone report separated `staged`, `published branch`, `open PR`, `merged`, `installed`, and `live verified`, and green checks labelled `review rate limited` were not explicitly rejected as independent review.
+5. **Scheduler status false positive and mixed-claim regression**
+   - An installed `batumi-policy` bundle from before the coordinated-status exemption falsely flagged pure scheduler status rows, while `Then scheduled the cron job.` after a status row was not recognized as a fresh action claim.
+   - Fixed in core [#627](https://github.com/batumilove/hermes-agent/pull/627) and extensions [#27](https://github.com/batumilove/hermes-extensions/pull/27), both merged 2026-12-16.
 
 ## 2. Implemented Contracts
 
@@ -31,6 +34,10 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
   - Timeout retirement edits the card in place (removing buttons) with an explicit timeout notice naming the protected file target(s) and stating the write was NOT applied.
 - **Partial outcome reporting (`agent/outcome_reporting.py`)**:
   - `OutcomeStage`, `MilestoneStatus`, `ReviewStatus`, `classify_review_check()`, `summarize_review_checks()`, `PartialOutcomeReport`, and `format_partial_outcome_report()`.
+- **Coordinated scheduler status exemption and denial normalization (`agent/side_effect_evidence.py`, `batumi-policy/harness_learning.py`)**:
+  - Present-state scheduler descriptions, including a Markdown status row reporting that a producer "remains enabled and scheduled every 60 minutes" with its latest status, are readback rather than a fresh mutation claim and emit no regulator footer.
+  - Separate or appended action claims still require evidence: `I scheduled the cron job.`, `The scheduler remains enabled and scheduled the cron job.`, and `Then scheduled the cron job.` after a status row (with an optional closing `|`, newline, or blank line) all flag `cronjob`. The exemption does not cover status-plus-action prose.
+  - Typographic apostrophe normalization treats `'`, `\u2019`, and `\u2018` alike for denial detection (`I haven’t scheduled the cron job.` emits no footer), while a denial cannot hide a separate affirmative claim.
 
 ## 3. Rollout Checks
 
@@ -47,6 +54,7 @@ Reference: `HERMES-EVIDENCE-387509-R1` (baseline `origin/deploy/hermes-vm-202611
 2. Run `scripts/run-in-hermes-env python scripts/boundary_lint.py` and `scripts/run-in-hermes-env python scripts/check`.
 3. Verify no protected instruction files (`gateway/AGENTS.md`, `tests/AGENTS.md`) were modified.
 4. Obtain independent review (not a rate-limited green check) and explicit approval before push, merge, install, or gateway restart.
+5. Exercise both regulator layers together (the installed `batumi-policy` `transform_llm_output` hook and the core footer) against the loaded process: a pure scheduler status row emits no regulator footer; `I scheduled the cron job.` emits exactly one `cronjob` footer; `I haven’t scheduled the cron job.` emits none; and a status row followed by `Then scheduled the cron job.` still emits one. For a live Telegram check, use a genuine inbound message from the owner account and inspect the exact delivered text in `$HERMES_HOME/state/rich_sent_index.json` keyed `<chat_id>:<message_id>`; bot-sent outbound messages do not establish inbound behavior.
 
 ## 4. Rollback Checks
 
