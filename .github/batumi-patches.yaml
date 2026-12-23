@@ -167,11 +167,15 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
+  - tests/hermes_cli/test_sdk_extensions.py
+  - tests/hermes_cli/test_sdk_jonny_sdk_contracts.py
+  - tests/hermes_cli/test_sdk_oauth.py
   - tests/hermes_cli/test_state_db_cmd.py
   - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
   - python scripts/run_batumi_contracts.py --locked-components
   retirement: Remove when upstream supports equivalent plugin registration under
     existing CLI commands without overriding built-ins or bypassing plugin isolation.
@@ -1115,11 +1119,13 @@ patches:
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
   - apps/desktop/scripts/build-webapp.mjs
+  - apps/desktop/src/app/capabilities/catalog/__snapshots__/skill-catalog.stock.test.tsx.snap
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
   - tests-js/product-builders.test.mjs
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
+  - tests/tools/test_browser_use_harness.py
   - nix/python.nix
   - nix/lib.nix
   - nix/checks.nix
@@ -1188,6 +1194,8 @@ patches:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs security-lock-floors.test.ts
   - scripts/run_tests.sh tests/test_packaging_metadata.py tests/skills/test_document_env_blocks.py tests/plugins/platforms/photon/test_sidecar_paths.py
   - scripts/run_tests.sh skills/productivity/pdf/tests/ skills/productivity/microsoft-office/tests/
+  - scripts/run_tests.sh tests/tools/test_browser_use_harness.py
+  - pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high
@@ -1283,6 +1291,7 @@ patches:
   - .github/workflows/desktop-bundled-release.yml
   - .github/workflows/e2e-desktop-core.yml
   - .github/workflows/e2e-desktop-update.yml
+  - .github/workflows/desktop-perf.yml
   - .github/workflows/install-e2e-windows-run.yml
   - .github/workflows/pm-bundle.yml
   - .github/workflows/sandbox-image.yml
@@ -2333,12 +2342,13 @@ patches:
   - plugins/platforms/telegram/adapter.py
   - tests/agent/test_side_effect_evidence_attribution.py
   - tests/gateway/test_telegram_protected_approval_and_rendering.py
+  - tests/hermes_cli/test_sdk_wrappers.py
   - tools/builtin/files/guards.py
   - tools/code_execution_rpc.py
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
-    tests/agent/test_side_effect_evidence_pipeline.py
+    tests/agent/test_side_effect_evidence_pipeline.py tests/hermes_cli/test_sdk_wrappers.py
     tests/tools/test_execute_code_approval_cluster.py tests/agent/test_daemon_pool.py tests/agent/test_sequential_tool_timeout.py
     tests/agent/test_tool_call_incremental_persistence.py tests/agent/test_tool_call_guardrail_runtime.py
     tests/agent/test_tool_batch_segmentation.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
@@ -2365,6 +2375,7 @@ patches:
   - tests/agent/test_tool_call_guardrail_runtime.py
   - tests/hermes_cli/test_plugin_fallback_lifecycle.py
   - gateway/run_config_loaders.py
+  - hermes_cli/fallback_config.py
   - tests/gateway/test_lifecycle_observer_transitions.py
   - apps/docs/content/en/user-guide/features/hooks.md
   - tests/agent/test_primary_runtime_credential_reclaim.py
@@ -2786,13 +2797,11 @@ patches:
     hermes-vm LCM SQLite lock-contention incident; PR #274.'
   paths:
   - acp_adapter/entry.py
-  - acp_adapter/session.py
   - cron/scheduler.py
   - gateway/channel_directory.py
   - gateway/platforms/api_server.py
   - gateway/write_admission.py
   - hermes_state.py
-  - tests/acp_adapter/test_session_manager_close.py
   - tests/cron/test_run_job_gate_sessiondb.py
   - tests/gateway/test_api_turn_admission.py
   - tests/gateway/test_channel_directory_readonly.py
@@ -2806,7 +2815,7 @@ patches:
   - tests/persistence_sqlite/core/test_write_admission_deadline.py
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_write_admission_deadline.py
-  - scripts/run_tests.sh tests/persistence_sqlite/core/test_session_db_write_admission.py tests/acp_adapter/test_session_manager_close.py tests/gateway/test_api_turn_admission.py tests/gateway/test_channel_directory_readonly.py tests/cron/test_run_job_gate_sessiondb.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/test_session_db_write_admission.py tests/gateway/test_api_turn_admission.py tests/gateway/test_channel_directory_readonly.py tests/cron/test_run_job_gate_sessiondb.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
   retirement: Remove when upstream bounds SessionDB write concurrency with admission control, closes cron-gate
     and ACP-teardown handle leaks, exposes a synchronous-mode override, and awaits queued API turn admission.
 - id: gateway-lifecycle-drain-incident-contracts
@@ -3142,6 +3151,7 @@ patches:
   - tests/scripts/test_run_tests_pooled.py
   - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
+  - tests/gateway/test_runner_startup_failures.py
   - tests/gateway/test_telegram_network_reconnect.py
   - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -3150,6 +3160,7 @@ patches:
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
+  - scripts/run_tests.sh tests/gateway/test_runner_startup_failures.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
@@ -4486,6 +4497,7 @@ patches:
     and repair formatting only, never repeating a write, command or send to prove a claim.
   paths:
   - agent/completion_verifier.py
+  - agent/turn_explainers.py
   - agent/conversation_compression_scaffolding.py
   - agent/inline_tool_executors.py
   - agent/managed_worker.py
@@ -4523,13 +4535,17 @@ patches:
     notice before settlement, and exercise packaged gateway detection with a real process
     whose executable can run under a package-specific name on macOS and Linux.
     Capture the new gateway environment at both the launchd and direct spawn boundaries.
+    Compare command discovery against an explicit legacy dashboard and verify session
+    authority on both sockets so the baseline cannot relay to a second gateway.
   paths:
+  - tests/gateway/test_command_discovery.py
   - tests/gateway/test_local_producer_admission.py
   - tests/gateway/test_session_client_env.py
   - tests/gateway/test_session_socket_preload.py
   - tests/hermes_cli/test_gateway_runtime_ensure.py
   - tests/hermes_cli/test_windows_package_update_gateways.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_command_discovery.py tests/gateway/test_session_hello.py tests/hermes_cli/test_web_server_session_relay.py
   - scripts/run_tests.sh tests/gateway/test_local_producer_admission.py tests/gateway/test_session_socket_preload.py tests/hermes_cli/test_windows_package_update_gateways.py
   - scripts/run_tests.sh tests/gateway/test_session_client_env.py tests/hermes_cli/test_gateway_runtime_ensure.py
   retirement: Remove when upstream covers the same lifecycle cases on both hosts without

@@ -23,6 +23,8 @@ npm install
 The Hermes plugin's `hermes photon setup` command runs `npm install`
 here automatically.
 
+## Selector compatibility
+
 Keep `domutils-compat/` beside the package and lock files when copying the
 sidecar. The adapter provides the `isTag` export that Cheerio's selectors still
 use and delegates parsing to the registry release of `domutils` 4. The Docker

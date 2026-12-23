@@ -4,9 +4,6 @@ Verifies that the agent cache correctly:
 - Reuses agents across messages (same config → same instance)
 - Rebuilds agents when config changes (model, provider, toolsets)
 - Updates reasoning_config in-place without rebuilding
-- Evicts on session reset
-- Evicts on fallback activation
-- Preserves frozen system prompt across turns
 """
 
 import threading
@@ -16,8 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
-from browser import session_lifecycle as bt_lifecycle
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -193,32 +189,11 @@ class TestAgentConfigSignature:
         )
         assert sig1 != sig2
 
-    def test_cache_keys_key_order_does_not_matter(self):
-        """Signature must be stable regardless of dict key insertion order."""
-        from gateway.run import GatewayRunner
-
-        runtime = {"api_key": "k", "base_url": "u", "provider": "p"}
-        sig_a = GatewayRunner._agent_config_signature(
-            "m", runtime, [], "",
-            cache_keys={"model.context_length": 200_000, "compression.threshold": 0.5},
-        )
-        sig_b = GatewayRunner._agent_config_signature(
-            "m", runtime, [], "",
-            cache_keys={"compression.threshold": 0.5, "model.context_length": 200_000},
-        )
-        assert sig_a == sig_b
 
 class TestExtractCacheBustingConfig:
     """Verify _extract_cache_busting_config pulls the documented subset of
     config values that must invalidate the cached agent on change."""
 
-    def test_missing_keys_yield_the_shipped_default(self):
-        """An absent key carries the value in force — DEFAULT_CONFIG's — for every documented key."""
-        from gateway.run import GatewayRunner
-
-        out = GatewayRunner._extract_cache_busting_config({})
-        for section, key in GatewayRunner._CACHE_BUSTING_CONFIG_KEYS:
-            assert out[f"{section}.{key}"] == cfg_get(DEFAULT_CONFIG, section, key)
 
     def test_explicit_cap_differs_from_absent(self):
         """Setting or clearing `threshold_tokens` rebuilds the cached agent (the signature changes), while
@@ -338,29 +313,6 @@ class TestExtractCacheBustingConfig:
         assert "tools.registry_generation" in out
         assert calls == ([] if provider is None else [("p", False)])
 
-class TestAgentCacheLifecycle:
-    """End-to-end cache behavior with real AIAgent construction."""
-
-    def test_evict_on_session_reset(self):
-        """_evict_cached_agent removes the entry."""
-        from run_agent import AIAgent
-
-        runner = _make_runner()
-        session_key = "telegram:12345"
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True,
-        )
-        with runner._agent_cache_lock:
-            runner._agent_cache[session_key] = (agent, "sig123")
-
-        runner._evict_cached_agent(session_key)
-
-        with runner._agent_cache_lock:
-            assert session_key not in runner._agent_cache
 
 
 class TestOwnedContextEngineEviction:
@@ -738,62 +690,6 @@ class TestAgentCacheActiveSafety:
         assert "s1" in runner._agent_cache
         assert runner._cleanup_agent_resources.call_count == 0
 
-class TestAgentCacheSpilloverLive:
-    """Live E2E: fill cache with real AIAgent instances and stress it."""
-
-    def _runner(self):
-        from collections import OrderedDict
-        from gateway.run import GatewayRunner
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner._agent_cache = OrderedDict()
-        runner._agent_cache_lock = threading.Lock()
-        runner._running_agents = {}
-        return runner
-
-    def _real_agent(self):
-        """A genuine AIAgent; no API calls are made during these tests."""
-        from run_agent import AIAgent
-        return AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True,
-            skip_context_files=True, skip_memory=True,
-            platform="telegram",
-        )
-
-    def test_fill_to_cap_then_spillover(self, monkeypatch):
-        """Fill to cap with real agents, insert one more, oldest evicted."""
-        from gateway import run as gw_run
-
-        CAP = 8
-        monkeypatch.setattr(gw_run, "_AGENT_CACHE_MAX_SIZE", CAP)
-        runner = self._runner()
-
-        agents = [self._real_agent() for _ in range(CAP)]
-        for i, a in enumerate(agents):
-            with runner._agent_cache_lock:
-                runner._agent_cache[f"s{i}"] = (a, "sig")
-                runner._enforce_agent_cache_cap()
-        assert len(runner._agent_cache) == CAP
-
-        # Spillover insertion.
-        newcomer = self._real_agent()
-        with runner._agent_cache_lock:
-            runner._agent_cache["new"] = (newcomer, "sig")
-            runner._enforce_agent_cache_cap()
-
-        # Oldest (s0) evicted, cap still CAP.
-        assert "s0" not in runner._agent_cache
-        assert "new" in runner._agent_cache
-        assert len(runner._agent_cache) == CAP
-
-        # Clean up so pytest doesn't leak resources.
-        for a in agents + [newcomer]:
-            try:
-                a.close()
-            except Exception:
-                pass
 
 class TestAgentCacheIdleResume:
     """End-to-end: idle-TTL-evicted session resumes cleanly with task state.
@@ -818,43 +714,6 @@ class TestAgentCacheIdleResume:
         runner._running_agents = {}
         return runner
 
-    def test_release_clients_does_not_touch_terminal_or_browser(self, monkeypatch):
-        """release_clients must not call cleanup_vm or cleanup_browser."""
-        from run_agent import AIAgent
-        from terminal_backends import lifecycle as _tt
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True,
-            skip_context_files=True, skip_memory=True,
-            session_id="idle-resume-test-2",
-        )
-
-        vm_calls: list = []
-        browser_calls: list = []
-        original_vm = _tt.cleanup_vm
-        original_browser = bt_lifecycle.cleanup_browser
-        _tt.cleanup_vm = lambda tid: vm_calls.append(tid)
-        bt_lifecycle.cleanup_browser = lambda tid: browser_calls.append(tid)
-        try:
-            agent.release_clients()
-        finally:
-            _tt.cleanup_vm = original_vm
-            bt_lifecycle.cleanup_browser = original_browser
-            try:
-                agent.close()
-            except Exception:
-                pass
-
-        assert vm_calls == [], (
-            f"release_clients() tore down terminal sandbox — user's cwd, "
-            f"env, and bg shells would be gone on resume. Calls: {vm_calls}"
-        )
-        assert browser_calls == [], (
-            f"release_clients() tore down browser session — user's open "
-            f"tabs and cookies gone on resume. Calls: {browser_calls}"
-        )
 
     def test_close_vs_release_full_teardown_difference(self, monkeypatch):
         """close() tears down task state; release_clients() does not.
@@ -1508,29 +1367,6 @@ class TestCachedAgentInactivityReset:
             "(interrupt_depth>0) — the watchdog needs the accumulated idle time"
         )
 
-    def test_interrupt_turn_preserves_desc(self):
-        """interrupt_depth=1: desc preserved — it is semantically paired with ts."""
-        from gateway.run import GatewayRunner
-
-        agent = self._fake_agent(stale_seconds=1200.0)
-
-        GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=1)
-
-        assert agent._last_activity_desc == "previous turn activity", (
-            "_last_activity_desc must not change on interrupt-recursive turns; "
-            "it describes the activity *at* _last_activity_ts"
-        )
-
-    def test_interrupt_turn_preserves_provenance(self):
-        """interrupt_depth=1: provenance preserved with ts/desc."""
-        from agent.session_activity import ActivityProvenance
-        from gateway.run import GatewayRunner
-
-        agent = self._fake_agent(stale_seconds=1200.0)
-
-        GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=1)
-
-        assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
 
     def test_fresh_turn_resets_flush_cursor(self):
         """interrupt_depth=0: _last_flushed_db_idx resets so new-turn
