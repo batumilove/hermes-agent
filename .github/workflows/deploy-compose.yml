@@ -21,10 +21,10 @@ jobs:
       contents: read
       id-token: write
       packages: write
-    uses: batumilove/hermes-ops/.github/workflows/build-image.yml@9e5ccdabc047d5b46e5a12ca9e41fdacd9bce3b8
+    uses: batumilove/hermes-ops/.github/workflows/build-image.yml@87e078e829ce2c0c6f7edbf1091dfac85ce633e0
     with:
       source_sha: ${{ github.sha }}
-      ops_sha: 9e5ccdabc047d5b46e5a12ca9e41fdacd9bce3b8
+      ops_sha: 87e078e829ce2c0c6f7edbf1091dfac85ce633e0
       immutable_only: true
       deployment_lane: live
     secrets: inherit
