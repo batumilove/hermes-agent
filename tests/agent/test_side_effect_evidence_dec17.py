@@ -252,6 +252,15 @@ def test_child_to_parent_delivery():
         "All three PRs are merged (org/a#1, org/b#1, org/d#1).",
         turn_id="SessionX:TaskABC:d924da88",
     )
+    grouped_claims = (
+        "- All three PRs are merged\n- Independently reviewed.",
+        "All three PRs are merged. Each was independently reviewed.",
+        "1. All three PRs are merged.\n2. Independently reviewed.",
+    )
+    turn = "SessionX:TaskABC:d924da88"
+    for claim in grouped_claims:
+        assert not footer(views + reviews[:3], claim, turn_id=turn)
+        assert "independent_review" in footer(views + reviews[:1], claim, turn_id=turn)
     views[0]["_side_effect_evidence_receipts"][0]["revision"] = base
     assert footer(views + reviews[:3], combined, turn_id="SessionX:TaskABC:d924da88")
     for msg in views:
@@ -259,6 +268,10 @@ def test_child_to_parent_delivery():
             action="pr_merge", kind="mutation", revision=None
         )
     assert footer(views + reviews[3:], combined, turn_id="SessionX:TaskABC:d924da88")
+    for claim in grouped_claims:
+        assert "independent_review" in footer(views + reviews[:1], claim, turn_id=turn)
+    scoped = f"All three PRs are merged. Separately, independent review passed for org/a#1 at head {head}."
+    assert not footer(views + reviews[:1], scoped, turn_id=turn)
 
 
 def test_failed_pending_and_inapplicable_stages():
@@ -450,3 +463,48 @@ def test_conflicting_review_observations_are_scoped_to_one_run():
             summarize_review_checks([limited, observation])
             == ReviewStatus.NOT_REVIEWED_RATE_LIMITED
         )
+
+
+def test_failed_review_about_throttling_cannot_be_overridden():
+    from agent.outcome_reporting import ReviewStatus, summarize_review_checks
+
+    failed = dict(
+        name="Independent review", verdict="FAIL", conclusion="CHANGES_REQUESTED",
+        findings=["Missing rate limit on throttled requests"],
+    )
+    green = dict(name="CodeRabbit", conclusion="SUCCESS")
+    for checks in ([failed, green], [green, failed]):
+        assert summarize_review_checks(checks) == ReviewStatus.CHANGES_REQUESTED
+
+
+def test_auto_merge_configuration_supersedes_open_or_failed_but_not_done():
+    from types import SimpleNamespace
+    from agent.outcome_reporting import OutcomeStage, build_outcome_report_from_receipts
+
+    auto = SimpleNamespace(action="pr_auto_merge_config", outcome="succeeded")
+    for action, outcome, state, expected in (
+        ("pr_view", "succeeded", "OPEN", "pending"),
+        ("pr_create", "succeeded", "OPEN", "pending"),
+        ("pr_merge", "failed", "", "pending"),
+        ("pr_view", "succeeded", "MERGED", "done"),
+    ):
+        first = SimpleNamespace(action=action, outcome=outcome, state=state)
+        report = build_outcome_report_from_receipts([first, auto])
+        assert report.stages[OutcomeStage.MERGED].value == expected
+
+
+def test_same_sentence_review_requires_every_merged_head():
+    messages = merged_views()
+    turn = "SessionX:TaskABC:d924da88"
+    claim = "All three PRs are merged and independently reviewed."
+    receipts = [m["_side_effect_evidence_receipts"][0] for m in messages]
+    approval = dict(name="CodeRabbit", conclusion="SUCCESS")
+    for receipt in receipts:
+        receipt["review_checks"] = []
+    receipts[0]["review_checks"] = [approval]
+    assert "independent_review" in footer(messages, claim, turn_id=turn)
+    for receipt in receipts[1:]:
+        receipt["review_checks"] = [approval]
+    assert not footer(messages, claim, turn_id=turn)
+    receipts[-1].pop("revision")
+    assert "independent_review" in footer(messages, claim, turn_id=turn)

@@ -1336,9 +1336,17 @@ def _missing_independent_review_evidence(
             prior = [m for m in messages[:boundary] if m.get("role") == "tool"]
             _, candidates = _collect_turn_evidence(prior, turn_id=operation)
         pairs = _extract_claimed_github_pairs(scope)
-        preceding = _SENTENCE_SPLIT_RE.split(cleaned_response[:match.start()].strip())
-        previous = preceding[-1] if preceding else ""
-        if not historical and _ALL_MERGED_RE.search(previous) and not _HISTORICAL_CLAIM_RE.search(previous.lower()):
+        # Remove list markers before splitting so "2." isn't a separate sentence.
+        # Keep the empty prefix when a review claim starts a new sentence.
+        prefix_text = re.sub(r"(?m)^[ \t]*(?:[-*•]|\d+[.)])[ \t]+", "", cleaned_response[:match.start()])
+        fragments = _SENTENCE_SPLIT_RE.split(prefix_text)
+        # An explicitly scoped review in a new sentence stands on its own.
+        has_target = any(target for _, target, _ in pairs)
+        context = fragments[-1:] if has_target else fragments[-2:]
+        if not historical and any(
+            _ALL_MERGED_RE.search(part) and not _HISTORICAL_CLAIM_RE.search(part.lower())
+            for part in context
+        ):
             merged = {(r.repo, r.target) for r in candidates if r.action in ("pr_merge", "pr_view")
                       and r.outcome == "succeeded" and r.state == "MERGED"}
             heads = {(r.repo, r.target, r.revision) for r in candidates if r.action == "pr_view"
