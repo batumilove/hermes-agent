@@ -1194,7 +1194,7 @@ def _sentence_slice(text: str, start_pos: int, end_pos: int) -> str:
     return text[s_start:s_end].lower()
 
 
-_ALL_MERGED_RE = re.compile(r"\ball (three|two|\d+) prs are merged\b", re.I)
+_ALL_MERGED_RE = re.compile(r"\ball (three|two|\d+) prs are merged\b", re.IGNORECASE)
 
 
 def _missing_github_readback_evidence(
