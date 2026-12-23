@@ -1186,3 +1186,17 @@ Preserve the gateway's `96-completion-verifier.conf` service drop-in during
 updates. It enables [completion verification](../docs/unattended-resumption.md#completion-verification-at-turn-end)
 with `HERMES_COMPLETION_VERIFIER=1`. Check the effective setting in the
 new process. Changing this policy requires a separate configuration decision.
+
+# Production deployment branch reconciliation
+
+The deployment branch and the loaded production checkout are separate identities. Before a
+promotion, record both SHAs, the clean-tree state, service PID, supervisor, and target `HERMES_HOME`.
+If the branch is older or historically divergent, do not downgrade a healthy production checkout.
+Use a lease-protected branch update from the verified clean production revision, then verify exact
+SHA equality between the branch and the loaded runtime. Confirm the gateway health endpoint,
+scheduler and session store, connected profiles, and restart count independently.
+
+Normal cron work may remain active during this check. Do not force-interrupt it solely to reach a
+zero active-work count. A branch reconciliation is complete when the branch SHA and runtime SHA
+match and the runtime health checks pass. Keep shutdown cleanliness and activation health as
+separate verdicts.
