@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import time
 from typing import Any, Mapping
 
@@ -25,11 +26,21 @@ CRON_CREATE_PREFIX = "cron_create:"
 CRON_REMOVE_PREFIX = "cron_remove:"
 
 
+def _file_mutation_identity(path: str, task_id: str | None) -> str:
+    """One key per on-disk target: the file tools' task-resolved absolute path, case-folded
+    on case-insensitive hosts."""
+    try:
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        resolved = str(_resolve_path_for_task(path, task_id or "default"))
+    except Exception:  # health: allow BLE001 -- an unresolvable target falls back to the absolute path
+        resolved = os.path.abspath(os.path.expanduser(path))
+    return os.path.normcase(os.path.normpath(resolved))
+
+
 def write_file_effect(path: str, content: str, task_id: str | None) -> CheckpointStep | None:
     """The ``effect`` step for a ``write_file`` of ``content`` to ``path``: the file tools' task-resolved absolute target
     as the name and the SHA-256 of the content's UTF-8 bytes as the digest; ``None`` when the target cannot be resolved."""
-    from agent.turn_explainers import _file_mutation_identity
-
     try:
         identity = _file_mutation_identity(path, task_id)
     except Exception:  # health: allow BLE001 -- an unresolvable target is simply not declared
