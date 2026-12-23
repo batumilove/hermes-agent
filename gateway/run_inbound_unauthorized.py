@@ -150,6 +150,7 @@ class GatewayInboundQuarantineMixin:
         if source.chat_type != "dm" or not source.user_id or source.is_bot:
             return
         from gateway.quarantine_inbox import QuarantineInbox, sender_tag
+        from gateway.quarantine.routing import primary_route, primary_whatsapp, sender_limit
         platform = source.platform.value
         sender_id = str(source.user_id)
         tag = sender_tag(platform, sender_id)
@@ -157,8 +158,11 @@ class GatewayInboundQuarantineMixin:
         names = list(event.media_filenames) + [""] * len(event.media_urls)
         types = list(event.media_types) + ["unknown"] * len(event.media_urls)
         try:
+            home = self._authorization_home_for_source(source) or get_hermes_home()
+            wa = primary_whatsapp(self, source)
+            route = primary_route(self, wa, home)
             summary = await asyncio.to_thread(
-                QuarantineInbox(self._authorization_home_for_source(source) or get_hermes_home()).record,
+                QuarantineInbox(home, sender_limit=sender_limit(wa)).record,
                 platform=platform, sender_id=sender_id,
                 sender_name=neutralize_untrusted_inline_text(source.user_name or "", max_chars=_MAX_SENDER_NAME_CHARS),
                 chat_type=str(source.chat_type or "dm"), message_type=event.message_type.value,
@@ -168,6 +172,10 @@ class GatewayInboundQuarantineMixin:
             logger.warning("Quarantine inbox could not store a refused %s message from sender %s", platform, tag)
             return
         logger.info("Quarantined unauthorized %s message from sender %s (%s)", platform, tag, _quarantine_summary(summary))
+        if wa and wa.config.extra.get("inbox_telegram_owner"):
+            if route and not summary["suppressed"]:
+                self._retain_background_task(asyncio.create_task(route.notice(wa)))
+            return
         # The launch profile's home channel is not a safe destination for a secondary.
         if not summary["suppressed"] and not getattr(self.config, "multiplex_profiles", False):
             self._hm_queue_quarantine_notice(source, tag)

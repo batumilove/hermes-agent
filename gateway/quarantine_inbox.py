@@ -65,6 +65,20 @@ CREATE TABLE IF NOT EXISTS messages (
     message_id TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_sender_time ON messages(platform, sender_id, received_at);
+CREATE TABLE IF NOT EXISTS wa_contacts (
+    sender_id TEXT PRIMARY KEY, label TEXT DEFAULT '', blocked INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS wa_archive (id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS wa_pending (id INTEGER PRIMARY KEY);
+CREATE VIEW IF NOT EXISTS wa_review AS
+    SELECT m.*, coalesce(c.label,'') label, coalesce(c.blocked,0) blocked,
+           a.id IS NOT NULL archived, p.id IS NOT NULL pending FROM messages m
+           LEFT JOIN wa_contacts c USING(sender_id) LEFT JOIN wa_archive a ON m.id=a.id
+           LEFT JOIN wa_pending p ON m.id=p.id WHERE m.platform='whatsapp' AND m.chat_type='dm';
+CREATE TRIGGER IF NOT EXISTS wa_cleanup AFTER DELETE ON messages BEGIN
+    DELETE FROM wa_archive WHERE id=OLD.id;
+    DELETE FROM wa_pending WHERE id=OLD.id;
+END;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -126,6 +140,22 @@ class QuarantineInbox:
         os.close(os.open(self.db_path, os.O_WRONLY | os.O_CREAT, 0o600))
         return self.db_path
 
+    def owner_transaction(self):
+        return transaction(open_db(self._inbox_db_path(), db_label=DB_NAME, wal=False, initialize=_INIT_INBOX),
+                           immediate=True)
+
+    def dismiss(self, row_id):
+        with transaction(open_db(self._inbox_db_path(), db_label=DB_NAME, wal=False, initialize=_INIT_INBOX),
+                         immediate=True) as conn:
+            self._prune(conn, conn.execute(
+                "DELETE FROM messages WHERE id=? AND platform='whatsapp' AND chat_type='dm' RETURNING media",
+                (row_id,)).fetchall())
+
+    def pending(self, through=0):
+        with self.owner_transaction() as conn:
+            conn.execute("DELETE FROM wa_pending WHERE id<=?", (through,))
+            return conn.execute("SELECT count(*), max(id) FROM wa_pending").fetchone()
+
     def _media_bytes(self, conn: sqlite3.Connection) -> int:
         row = conn.execute("SELECT value FROM meta WHERE key = ?", (_MEDIA_BYTES_KEY,)).fetchone()
         return int(row["value"]) if row else 0
@@ -157,11 +187,19 @@ class QuarantineInbox:
         with contextlib.ExitStack() as rollback, transaction(
             open_db(self._inbox_db_path(), db_label=DB_NAME, wal=False, initialize=_INIT_INBOX), immediate=True,
         ) as conn:
+            if platform == "whatsapp" and conn.execute(
+                "SELECT 1 FROM wa_contacts WHERE sender_id=? AND blocked=1", (sender_id,)
+            ).fetchone():
+                return {"id": None, "tag": sender_tag(platform, sender_id), "message_type": message_type,
+                        "text": None, "media": 0, "kept": 0, "suppressed": True, "notify": False}
             stored = conn.execute(
                 "SELECT COUNT(*) FROM messages WHERE platform = ? AND sender_id = ? "
                 "AND received_at > ? AND suppressed = 0",
                 (platform, sender_id, received_at - SENDER_WINDOW_SECONDS)).fetchone()[0]
             suppressed = stored >= self._sender_limit
+            notify = platform == "whatsapp" and not suppressed and not conn.execute(
+                "SELECT 1 FROM messages WHERE platform=? AND sender_id=?", (platform, sender_id)
+            ).fetchone()
             entries: list[dict[str, Any]] = [] if suppressed else self._store_media(conn, media, rollback)
             if refused_media and not suppressed:
                 entries.append({"stored": False, "reason": "unauthorized", "mime": "unknown"})
@@ -171,6 +209,8 @@ class QuarantineInbox:
                 (received_at, platform, sender_id, str(sender_name or ""), chat_type, message_type,
                  None if suppressed or text is None else str(text)[:MAX_TEXT_CHARS], int(suppressed),
                  json.dumps(entries), message_id))
+            if notify:
+                conn.execute("INSERT INTO wa_pending VALUES(?)", (cursor.lastrowid,))
             pruned = conn.execute(
                 "DELETE FROM messages WHERE received_at < ? OR id IN ("
                 "SELECT id FROM messages ORDER BY suppressed ASC, received_at DESC, id DESC LIMIT -1 OFFSET ?"
@@ -182,7 +222,7 @@ class QuarantineInbox:
         return {
             "id": cursor.lastrowid, "tag": sender_tag(platform, sender_id), "message_type": message_type,
             "text": None if suppressed or text is None else str(text)[:MAX_TEXT_CHARS],
-            "media": len(entries), "kept": kept, "suppressed": suppressed,
+            "media": len(entries), "kept": kept, "suppressed": suppressed, "notify": notify,
         }
 
     def _store_media(self, conn: sqlite3.Connection, media: Media, rollback: contextlib.ExitStack) -> list[dict[str, Any]]:

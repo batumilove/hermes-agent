@@ -6019,6 +6019,11 @@ class TelegramAdapter(TelegramTextRecoveryMixin, TelegramContactMixin, TelegramH
         await self._ensure_forum_commands(update.message)
         await self._recover_and_enqueue_text_event(await self._build_triggered_event(msg, update, MessageType.TEXT))
 
+    async def send_inbox_notice(self, owner, text):
+        from plugins.platforms.telegram.inbox import PREFIX
+        await self._bot.send_message(chat_id=int(owner), text=PREFIX + "<pre>" + _html.escape(text) + "</pre>",
+                                     parse_mode="HTML", protect_content=True, disable_web_page_preview=True)
+
     async def _handle_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle incoming command messages."""
         msg = self._effective_update_message(update)
