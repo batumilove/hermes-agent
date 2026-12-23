@@ -3929,6 +3929,16 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
   retirement: Remove when upstream scans unmatched fence openers without repeated
     suffix searches and retains the existing rich newline behavior.
+- id: cloud-browser-supervisor-retirement
+  kind: core
+  rationale: Stop task aliases before releasing cloud sessions while preserving replacements and shared endpoints.
+  paths:
+  - browser/session_lifecycle.py
+  - browser/supervisor.py
+  - tests/browser/test_cloud_supervisor_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/browser/test_cloud_supervisor_cleanup.py tests/browser/test_browser_cleanup.py
+  retirement: Remove when upstream retires cloud supervisor aliases safely across all teardown paths.
 - id: browser-reattach-window
   kind: core
   rationale: Bound supervisor recovery during proxy outages and avoid creating new page targets on reattach.
