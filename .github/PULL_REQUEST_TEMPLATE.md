@@ -50,6 +50,7 @@ Fixes #
 - [ ] `just check` passes (the blocking lint and code-health checks CI runs)
 - [ ] I've added tests for my changes (required for bug fixes, strongly encouraged for features)
 - [ ] I've tested on my platform: <!-- e.g. Ubuntu 24.04, macOS 15.2, Windows 11 -->
+- [ ] Before merge, I checked the latest target branch and confirmed this PR is still needed and its required checks pass for the exact head
 
 ### Documentation & Housekeeping
 
