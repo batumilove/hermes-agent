@@ -60,6 +60,10 @@ overrides:
   'chokidar@3.6.0>braces': file:vendor/npm/braces-3.0.3-hermes.1.tgz
   '@electron/osx-sign>isbinaryfile': 5.0.7
   lodash: 4.18.1
+  # GHSA-rwwr-mcmf-whxp (CVE-2026-124078): fixed binary plist recursion.
+  plist: 5.0.1
+  # GHSA-wp8c-jm64-5g84 (CVE-2026-133245): fixed low-surrogate crash.
+  parse5: 8.1.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.0.12
   dompurify: 3.5.0
@@ -71,7 +75,7 @@ overrides:
   undici@^6: 6.29.1
   undici@^7: 7.30.1
   postcss: 8.5.29
-  postcss-selector-parser: 7.1.6
+  postcss-selector-parser: 7.2.1
   tar@^7: file:vendor/npm/tar-compat
   tar@^8: 8.0.2
   vite: 8.3.7  # GHSA-p4f5-76q4-ffq7 (critical, CVSS 9.1) fixed in 8.3.7; deploy lockfile still held 8.3.4
@@ -107,3 +111,5 @@ allowBuilds:
   # apps/desktop/scripts/dev-get-windows.mjs). Keyed by name: the denial holds for every version.
   get-windows: false
   lefthook@2.2.1: true
+patchedDependencies:
+  plist@5.0.1: patches/plist@5.0.1.patch

@@ -9,10 +9,15 @@ interface Lockfile {
 }
 
 const floors: Record<string, Record<number, string>> = {
+  axios: { 1: '1.21.0' },
   'body-parser': { 1: '1.20.9' },
+  domutils: { 1: '4.1.0', 2: '4.1.0', 3: '4.1.0', 4: '4.1.0' },
   electron: { 42: '42.11.16' },
+  'es-toolkit': { 1: '1.53.1' },
   'fast-uri': { 3: '3.1.9' },
   next: { 16: '16.4.5' },
+  'postcss-selector-parser': { 7: '7.1.8' },
+  'sanitize-html': { 2: '2.18.2' },
   'serialize-javascript': { 7: '7.1.3' },
   semver: { 5: '5.7.3', 7: '7.8.6' },
   undici: { 6: '6.29.1', 7: '7.30.1' },

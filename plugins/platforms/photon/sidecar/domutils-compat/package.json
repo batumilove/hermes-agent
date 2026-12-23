@@ -1,0 +1,11 @@
+{
+  "name": "@hermes-security/photon-domutils-compat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "dependencies": {
+    "domhandler": "5.0.3",
+    "domutils-engine": "npm:domutils@4.1.2"
+  }
+}

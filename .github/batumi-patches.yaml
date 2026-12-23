@@ -967,14 +967,17 @@ patches:
   - uv.lock
   - package.json
   - pm/AGENTS.md
+  - pm/pip_check.py
   - pm/workspace.py
   - pm/vendor/README.md
   - pm/vendor/rebuild_browser_harness.py
   - pm/vendor/browser_harness-0.1.13+hermes.1-py3-none-any.whl
+  - tests/pm/test_pip_check.py
   - tests/pm/test_workspace.py
   - tests/test_packaging_metadata.py
   tests:
   - scripts/run_tests.sh tests/pm/test_workspace.py tests/tools/test_browser_use_harness.py
+  - scripts/run_tests.sh tests/pm/test_pip_check.py tests/test_packaging_metadata.py
   retirement: Remove the vendored wheel when upstream browser-harness permits patched Pillow;
     retain security floors.
 - id: post-turn-owning-context-engine
@@ -1235,7 +1238,15 @@ patches:
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
-    retaining installed-consumer compatibility coverage.
+    retaining installed-consumer compatibility coverage. Use domutils 4.1.2 with a local
+    isTag re-export until Photon's selector consumers support domutils 4 directly.
+    Ship the adapter in Docker and read-only sidecar mirrors and test the installed
+    selector dependencies in the non-UI JS lane. Pin pypdf 7.2.0 in the
+    documents environment and skill fallbacks, and merge stamps into writer-owned pages.
+    The reviewed Pillow Git source also receives its declared setuptools and pybind11 build
+    requirements, pkg-config, and required JPEG, WebP, and zlib development inputs in the uv2nix
+    overlay. Provide the same codecs to hosted Python and Docker builds and prevent
+    cache restores from reusing Pillow wheels built without WebP.
     Retain the complete reviewed local npm override trees and archives in Nix fetch/install sources,
     recompute the fixed-output pnpm hash, and exercise their integrity and installed consumers
     through frozen offline installation. Follow pinned electron-builder 27 fileOptions and
@@ -1252,10 +1263,13 @@ patches:
   - apps/desktop/scripts/sign-nested-chromium.test.mjs
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
+  - apps/desktop/scripts/build-webapp.mjs
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
+  - tests-js/product-builders.test.mjs
   - pm/AGENTS.md
   - tests/test_packaging_metadata.py
+  - nix/python.nix
   - nix/lib.nix
   - nix/checks.nix
   - nix/node-gyp-11-4-0-package-lock.json
@@ -1282,6 +1296,21 @@ patches:
   - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/.npmrc
+  - plugins/platforms/photon/sidecar/README.md
+  - plugins/platforms/photon/sidecar/domutils-compat/index.mjs
+  - plugins/platforms/photon/sidecar/domutils-compat/package.json
+  - plugins/platforms/photon/sidecar_paths.py
+  - tests/plugins/platforms/photon/test_sidecar_paths.py
+  - skills/productivity/pdf/scripts/pdf_stamp.py
+  - skills/productivity/pdf/tests/test_pdf_skill.py
+  - skills/productivity/pdf/SKILL.md
+  - skills/productivity/microsoft-office/SKILL.md
+  - optional-skills/finance/excel-author/SKILL.md
+  - optional-skills/finance/pptx-author/SKILL.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-pdf.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-microsoft-office.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-excel-author.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-pptx-author.md
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
   - apps/desktop/electron/git-review-ops.test.ts
@@ -1290,6 +1319,7 @@ patches:
   - tests/pm/test_undici_publication_floor.py
   - pm/npm_security_overlay.py
   - tests/pm/test_npm_security_overlay.py
+  - patches/plist@5.0.1.patch
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
   - apps/desktop/electron/updater/relaunch-waiter-resource.test.ts
@@ -1303,6 +1333,8 @@ patches:
   - nix/tests/pnpm-local-inputs.mjs
   tests:
   - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - scripts/run_tests.sh tests/plugins/platforms/photon/ skills/productivity/pdf/tests/test_pdf_skill.py
+    tests/pm/test_environment_command.py tests/skills/test_document_env_blocks.py
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high
@@ -1314,6 +1346,7 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/upgrade/network/test_mirrors.py tests/pm/test_update_request_reuse.py
   - nix build .#pnpm-deps .#checks.x86_64-linux.pnpm-local-inputs .#checks.x86_64-linux.npm-offline-overrides --no-link --print-build-logs
   - pnpm --dir apps/desktop exec vitest run --project electron scripts/packaged-payload.test.mjs scripts/patch-electron-builder-copy.test.mjs scripts/electron-builder-files.test.mjs scripts/msix-uap13-autoupdate.test.mjs electron/updater/relaunch-waiter-resource.test.ts
+  - pnpm --dir tests-js exec vitest run product-builders.test.mjs
   retirement: Remove when the recorded upstream baseline carries equivalent patched dependency floors,
     Electron pin parity, and production-only node-gyp Nix dependency closure with matching regression
     coverage.
@@ -1527,6 +1560,8 @@ patches:
   - docs/fork-patch-audit-2026-11-05.md
   - docs/fork-delta-completion-2026-11-06.md
   - .github/workflows/repo-guards.yml
+  - .github/actions/setup-pm/README.md
+  - .github/actions/setup-pm/action.yml
   - scripts/ci/catalog_changed_entries.py
   - apps/docs/content/en/developer-guide/prompt-assembly.md
   tests:

@@ -380,6 +380,18 @@ def test_stamp_text(report_pdf: Path, workdir: Path):
     assert "STAMPMARK77" not in data["pages"][1]  # only page 1 stamped
 
 
+def test_stamp_under_selected_page(report_pdf: Path, workdir: Path):
+    from pypdf import PdfReader
+
+    out = workdir / "stamp_under.pdf"
+    run("pdf_stamp.py", str(report_pdf), "-o", str(out),
+        "--text", "BACKGROUND77", "--x", "150", "--y", "500", "--under", "--pages", "2")
+    first, second = PdfReader(str(out)).pages
+    assert "BACKGROUND77" not in first.extract_text()
+    text = second.extract_text()
+    assert text.index("BACKGROUND77") < text.index("Appendix")
+
+
 def test_stamp_text_rotated_opacity(report_pdf: Path, workdir: Path):
     out = workdir / "stamp_rot.pdf"
     run("pdf_stamp.py", str(report_pdf), "-o", str(out),

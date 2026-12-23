@@ -48,15 +48,44 @@ def _parse_lock(text: str) -> tuple[list[dict[str, str]], list[tuple[str, str]]]
     return entries, packages
 
 
-def override_requirements(lock: Path) -> list[str]:
-    """The lock's manifest overrides as requirement lines for `uv pip install --overrides`."""
-    entries, _ = _parse_lock(lock.read_text(encoding="utf-8"))
+def override_requirements(lock: Path, *, wheelhouse: bool = False) -> list[str]:
+    """The lock's manifest overrides as requirement lines for ``uv pip install``.
+
+    Online installs need a source override to retain its immutable Git revision.
+    Wheelhouse installs are deliberately source-free, so they use the locked
+    package version and let ``--find-links`` select the staged wheel.
+    """
+    entries, packages = _parse_lock(lock.read_text(encoding="utf-8"))
     lines = []
     for entry in entries:
-        if set(entry) - {"name", "specifier", "marker"}:
-            # A source override (URL, path, git) has no requirement-line form here.
+        unknown = set(entry) - {"name", "specifier", "marker", "git", "url", "path"}
+        if unknown or ("specifier" in entry and set(entry) & {"git", "url", "path"}):
             raise ValueError(f"unsupported uv.lock override: {entry}")
-        line = entry["name"] + entry.get("specifier", "")
+        if "git" in entry:
+            source = entry["git"]
+            if wheelhouse:
+                versions = [version for name, version in packages
+                            if _normalize(name) == _normalize(entry["name"])]
+                if len(set(versions)) != 1:
+                    raise ValueError(
+                        f"wheelhouse source override has no unique locked version: {entry}"
+                    )
+                line = entry["name"] + "==" + versions[0]
+            else:
+                source = source.removeprefix("git+")
+                revision = source.rsplit("#", 1)[1] if "#" in source else ""
+                if not revision and "?rev=" in source:
+                    revision = source.split("?rev=", 1)[1].split("&", 1)[0]
+                base = source.split("?", 1)[0]
+                line = entry["name"] + " @ git+" + base
+                if revision:
+                    line += "@" + revision
+        elif "url" in entry:
+            line = entry["name"] + " @ " + entry["url"]
+        elif "path" in entry:
+            line = entry["name"] + " @ " + (lock.parent / entry["path"]).resolve().as_uri()
+        else:
+            line = entry["name"] + entry.get("specifier", "")
         if entry.get("marker"):
             line += " ; " + entry["marker"]
         lines.append(line)

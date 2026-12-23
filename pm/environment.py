@@ -755,7 +755,7 @@ class PythonEnvironment:
         if lock is not None:
             from pm.pip_check import override_requirements
 
-            overrides = override_requirements(lock)
+            overrides = override_requirements(lock, wheelhouse=wheelhouse is not None)
             if overrides:
                 overrides_file = requirements.with_name("overrides.txt")
                 overrides_file.write_text("\n".join(overrides) + "\n", encoding="utf-8")
