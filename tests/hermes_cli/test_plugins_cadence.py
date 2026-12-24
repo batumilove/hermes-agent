@@ -174,5 +174,5 @@ def test_cached_git_updates_offers_no_subdirectory_install(homed):
     marker.mkdir(parents=True)
     (marker / "results.json").write_text(json.dumps([{
         "name": "plug", "class": "git", "update_available": True, "latest": "b" * 40,
-        "checked_install": {**record, "pinned": False, "subdir": True}}]), encoding="utf-8")
+        "checked_install": {**record, "pinned": False}}]), encoding="utf-8")
     assert cad.cached_git_updates({"plug": record}) == {}

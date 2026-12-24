@@ -71,10 +71,8 @@ def _install_fingerprint(record) -> dict | None:
     """The parts of an install record an update check depends on."""
     if not isinstance(record, dict):
         return None
-    from hermes_cli.plugins_provenance import record_is_subdir
-
     return {"source": record.get("source"), "revision": record.get("revision"),
-            "pinned": record.get("pinned") is True, "subdir": record_is_subdir(record)}
+            "pinned": record.get("pinned") is True}
 
 
 def cached_git_updates(install_metadata: dict) -> dict[str, str]:
@@ -84,6 +82,8 @@ def cached_git_updates(install_metadata: dict) -> dict[str, str]:
     already landed or one ``update`` would refuse."""
     import json
 
+    from hermes_cli.plugins_provenance import record_is_subdir
+
     try:
         rows = json.loads(_results_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -92,8 +92,9 @@ def cached_git_updates(install_metadata: dict) -> dict[str, str]:
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict) or row.get("class") != "git" or row.get("update_available") is not True:
             continue
-        current = _install_fingerprint(install_metadata.get(row.get("name")))
-        if (current and not current["pinned"] and not current.get("subdir")
+        install = install_metadata.get(row.get("name"))
+        current = _install_fingerprint(install)
+        if (current and not current["pinned"] and not record_is_subdir(install)
                 and current == row.get("checked_install") and row.get("latest")):
             out[str(row["name"])] = str(row["latest"])
     return out
@@ -230,13 +231,13 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
         row = {"name": r.name, "detail": "", "current": str(r.current or ""), "latest": str(r.latest or "")}
         held = (HELD_WITH_REF.format(name=r.name) if held_with_ref(checked_installs.get(r.name))
                 else held_for_newer_hermes(r))
-        subdir = checked_installs.get(r.name) if held_subdir(checked_installs.get(r.name)) else None
-        held = held or (held_subdir_message(subdir) if subdir else None)
+        subdir_record = checked_installs.get(r.name) if held_subdir(checked_installs.get(r.name)) else None
+        held = held or (held_subdir_message(subdir_record, r.name) if subdir_record else None)
         if held:
             log.info("plugin %s not auto-updated: %s", r.name, held)
             # a --ref hold and a subdirectory install are the user's to move; a too-new
             # requires_hermes is news they can act on
-            outcomes.append({**row, "status": "held" if (held_with_ref(checked_installs.get(r.name)) or subdir)
+            outcomes.append({**row, "status": "held" if (held_with_ref(checked_installs.get(r.name)) or subdir_record)
                              else "needs_hermes", "detail": held})
             continue
         try:

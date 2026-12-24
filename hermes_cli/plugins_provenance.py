@@ -11,9 +11,10 @@ from a manual copy (settled 2026-09-03, plugin-auto-update plan):
   row only  = provenance drift — flagged with a reinstall remedy
 
 One row-only shape is not drift: an install the installer published from a
-subdirectory of its repository (``owner/repo#dir``, ``…/repo.git/dir``) carries
-no ``.git`` by design. Its record is tracked like a git install; a Git pull
-cannot move it, so updates go through a reinstall from the recorded source.
+subdirectory of its repository (``<clone url>#dir``) carries no ``.git`` by
+design. Its record is tracked like a git install; a Git pull cannot move it, so
+an unattended update holds it (``plugins_auto_update.held_subdir``) and
+``hermes plugins update <name>`` re-clones the recorded source.
 
 Pure functions over (plugins_dir, sidecar rows) — no globals, no
 network, fully testable. The sidecar remains the single authority for
@@ -51,15 +52,16 @@ class Provenance:
 def record_is_subdir(row: Optional[dict]) -> bool:
     """True for an install record whose source names a subdirectory of its repository.
 
-    The installer writes such a source as ``owner/repo#dir`` or ``…/repo.git/dir``
-    (``_canonical_source``); an explicit ``subdir`` key is honoured too. Such a
-    plugin directory has no ``.git``: only the subdirectory is published."""
+    The installer writes such a source as ``<clone url>#dir`` (``_canonical_source``
+    in ``plugins_cmd_git``), and nothing else writes a ``#`` into a source. Only the
+    subdirectory is published, so the plugin directory has no ``.git``. A catalog
+    install from a subdirectory carries the same spelling; the catalog tracks it and
+    re-pins it on its own path, so the unattended hold exempts it
+    (``plugins_auto_update.held_subdir``)."""
     if not isinstance(row, dict):
         return False
-    if row.get("subdir"):
-        return True
     source = row.get("source")
-    return isinstance(source, str) and ("#" in source or ".git/" in source)
+    return isinstance(source, str) and "#" in source
 
 
 def read_sidecar_rows(plugins_dir: Path) -> dict:

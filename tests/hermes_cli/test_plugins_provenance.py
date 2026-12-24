@@ -131,7 +131,7 @@ def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, m
 
 @pytest.mark.parametrize("source", [
     "https://github.com/example/repo#plugins/plug",
-    "https://github.com/example/repo.git/plugins/plug",
+    "batumilove/hermes-extensions#plugins/atomic-worker",
 ])
 def test_published_subdirectory_install_is_tracked_not_drift(tmp_path, source):
     """The installer publishes only the subdirectory, so there is no .git by design; the record is tracked."""
@@ -153,8 +153,25 @@ def test_record_is_subdir_reads_the_source_spellings():
     from hermes_cli.plugins_provenance import record_is_subdir
 
     assert record_is_subdir({"source": "https://example/o/r#d"}) is True
-    assert record_is_subdir({"source": "https://example/o/r.git/d"}) is True
-    assert record_is_subdir({"source": "https://example/o/r", "subdir": "d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r.git#d"}) is True
     assert record_is_subdir({"source": "https://example/o/r"}) is False
-    assert record_is_subdir({"source": "https://example/o/r", "subdir": ""}) is False
+    assert record_is_subdir({"source": "https://example/o/r.git/"}) is False  # an adopted full checkout
+    assert record_is_subdir({"source": "https://example/o/r", "subdir": "d"}) is False  # not a spelling the installer writes
     assert record_is_subdir(None) is False
+
+
+@pytest.mark.parametrize("catalog_keys", [
+    {"catalog": {"name": "plug", "repo": "example/r", "sha": "c" * 40, "tier": "core", "pin": "c" * 40}},
+    {"catalog_name": "plug"},
+])
+def test_catalog_subdirectory_install_is_tracked_and_never_held_as_a_plain_one(tmp_path, catalog_keys):
+    """A catalog install from a monorepo subdirectory has the same source spelling and no .git: it is
+    tracked like a git install, and the unattended hold leaves it to the catalog's own re-pin."""
+    from hermes_cli.plugins_auto_update import held_subdir
+
+    row = {"pinned": True, "revision": "c" * 40, "source": "https://example/o/r#plugins/plug", **catalog_keys}
+    assert held_subdir(row) is False
+    _write_sidecar(tmp_path, {"plug": row})
+    _manual_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is True

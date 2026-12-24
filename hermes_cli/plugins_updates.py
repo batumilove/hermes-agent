@@ -259,12 +259,16 @@ def check_provenanced(
         return result
     result.latest = head
     result.update_available = bool(head) and head != result.current
+    if prov.subdir and result.update_available:
+        # ls-remote reports the repository head; a commit elsewhere in the monorepo moves it
+        result.reason = "repository head moved; the subdirectory may be unchanged"
     return result
 
 
 def _git_probe_url(source: str) -> str:
-    """The repository behind a recorded subdirectory source (``owner/repo#dir`` or
-    ``…/repo.git/dir``): ls-remote takes the clone URL, never the subdirectory."""
+    """The repository behind a recorded subdirectory source (the installer writes
+    ``<clone url>#dir``; the other subdirectory spellings ``_resolve_git_url`` accepts are
+    handled too): ls-remote takes the clone URL, never the subdirectory."""
     from hermes_cli.plugins_cmd import _resolve_git_url
 
     try:
