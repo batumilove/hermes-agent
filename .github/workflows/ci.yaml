@@ -75,7 +75,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'ru-dell-ci-v1' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
       python: ${{ steps.gate-lanes.outputs.python }}
