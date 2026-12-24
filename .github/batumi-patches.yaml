@@ -31,10 +31,11 @@ patches:
   - gateway/run_shutdown_budget.py
   - gateway/session_acp_lifecycle.py
   - tests/gateway/test_run_runtime_hot_serve_cleanup.py
+  - tests/gateway/test_shutdown_tail_shared_deadline.py
   - tests/gateway/test_startup_restart_race.py
   - tests/gateway/test_webhook_adapter.py
   tests:
-  - scripts/run_tests.sh tests/gateway/test_run_runtime_hot_serve_cleanup.py tests/gateway/test_startup_restart_race.py tests/gateway/test_webhook_adapter.py
+  - scripts/run_tests.sh tests/gateway/test_run_runtime_hot_serve_cleanup.py tests/gateway/test_shutdown_tail_shared_deadline.py tests/gateway/test_startup_restart_race.py tests/gateway/test_webhook_adapter.py
   retirement: Remove when upstream rejects inbound deliveries during drain and shares the
     shutdown deadline across ACP cleanup and bootstrap teardown.
 - id: ci-runner-starvation-retry
