@@ -224,7 +224,7 @@ def test_auto_apply_leaves_a_subdirectory_install_in_place(home, caplog):
 
 
 def test_update_all_skips_a_subdirectory_install(home, monkeypatch):
-    import hermes_cli.plugins_cmd_update as plugins_cmd_update
+    from hermes_cli import plugins_cmd_update
     from hermes_cli import plugins_updates
     from hermes_cli.plugins_auto_update import update_all_unattended
 
@@ -288,7 +288,7 @@ def test_auto_apply_moves_a_catalog_subdirectory_install(home):
 
 def test_update_all_moves_a_catalog_subdirectory_install_by_its_catalog_pin(home, monkeypatch):
     """No plain reinstall is recommended for a catalog install; that would strip its catalog block."""
-    import hermes_cli.plugins_cmd_update as plugins_cmd_update
+    from hermes_cli import plugins_cmd_update
     from hermes_cli import plugins_updates
     from hermes_cli.plugins_auto_update import update_all_unattended
 
