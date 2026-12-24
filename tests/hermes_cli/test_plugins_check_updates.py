@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -684,6 +685,23 @@ def test_subdirectory_install_probes_the_repository_not_the_subdirectory(tmp_pat
     assert calls == ["https://example/o/r.git"]
     assert r.update_available is True and r.latest == "b" * 40
     assert r.reason == "repository head moved; the subdirectory may be unchanged"
+
+
+def test_update_table_shows_the_moved_head_reason(tmp_path, monkeypatch, capsys):
+    """The table says why a subdirectory install reads "update available"; --json already carried it."""
+    from argparse import Namespace
+    from hermes_cli import plugins_cmd, plugins_updates
+
+    row = CheckResult(name="plug", klass="git", current="a" * 40, latest="b" * 40, update_available=True,
+                      reason="repository head moved; the subdirectory may be unchanged")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("COLUMNS", "200")  # a narrow non-tty console would ellipsize the status cell
+    monkeypatch.setattr(plugins_updates, "run_checks", lambda _dir: [row])
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: tmp_path / "plugins")
+    plugins_cmd.cmd_check_updates(Namespace(json=False))
+    out = re.sub(r"\s+", " ", capsys.readouterr().out)  # the table wraps the cell at the console width
+    assert "update available" in out
+    assert "repository head moved; the subdirectory may be unchanged" in out
 
 
 def test_pinned_subdirectory_install_is_held_without_a_remote_call(tmp_path):

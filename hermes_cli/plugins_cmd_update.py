@@ -338,7 +338,8 @@ def cmd_check_updates(args: Any | None = None) -> None:
         elif r.update_available is True and (held := held_for_newer_hermes(r)):
             status = f"[yellow]update available after updating Hermes[/yellow]\n[dim]{held}[/dim]"
         elif r.update_available is True:
-            status = "[green]update available[/green]"
+            # a subdirectory install's reason (the repository head moved) belongs under the status
+            status = "[green]update available[/green]" + (f"\n[dim]{escape(r.reason)}[/dim]" if r.reason else "")
         elif r.update_available is False:
             status = "[dim]up to date[/dim]"
         else:
