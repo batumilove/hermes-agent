@@ -71,7 +71,10 @@ def _install_fingerprint(record) -> dict | None:
     """The parts of an install record an update check depends on."""
     if not isinstance(record, dict):
         return None
-    return {"source": record.get("source"), "revision": record.get("revision"), "pinned": record.get("pinned") is True}
+    from hermes_cli.plugins_provenance import record_is_subdir
+
+    return {"source": record.get("source"), "revision": record.get("revision"),
+            "pinned": record.get("pinned") is True, "subdir": record_is_subdir(record)}
 
 
 def cached_git_updates(install_metadata: dict) -> dict[str, str]:
@@ -90,7 +93,8 @@ def cached_git_updates(install_metadata: dict) -> dict[str, str]:
         if not isinstance(row, dict) or row.get("class") != "git" or row.get("update_available") is not True:
             continue
         current = _install_fingerprint(install_metadata.get(row.get("name")))
-        if current and not current["pinned"] and current == row.get("checked_install") and row.get("latest"):
+        if (current and not current["pinned"] and not current.get("subdir")
+                and current == row.get("checked_install") and row.get("latest")):
             out[str(row["name"])] = str(row["latest"])
     return out
 
@@ -212,7 +216,9 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
     / ``needs_review`` (a widened plugin, new dependencies or a caution scan: never decided on the
     user's behalf) / ``failed``. A pending review is one line naming the command that walks it, no
     traceback every tick; other refusals are one line too."""
-    from hermes_cli.plugins_auto_update import HELD_WITH_REF, HeldWithRef, held_with_ref
+    from hermes_cli.plugins_auto_update import (
+        HELD_WITH_REF, HeldWithRef, HeldSubdir, held_subdir, held_subdir_message, held_with_ref,
+    )
     from hermes_cli.plugins_cmd import PluginOperationError
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     from hermes_cli.plugins_updates import held_for_newer_hermes
@@ -224,10 +230,13 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
         row = {"name": r.name, "detail": "", "current": str(r.current or ""), "latest": str(r.latest or "")}
         held = (HELD_WITH_REF.format(name=r.name) if held_with_ref(checked_installs.get(r.name))
                 else held_for_newer_hermes(r))
+        subdir = checked_installs.get(r.name) if held_subdir(checked_installs.get(r.name)) else None
+        held = held or (held_subdir_message(subdir) if subdir else None)
         if held:
             log.info("plugin %s not auto-updated: %s", r.name, held)
-            # a --ref hold is the user's own choice; a too-new requires_hermes is news they can act on
-            outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
+            # a --ref hold and a subdirectory install are the user's to move; a too-new
+            # requires_hermes is news they can act on
+            outcomes.append({**row, "status": "held" if (held_with_ref(checked_installs.get(r.name)) or subdir)
                              else "needs_hermes", "detail": held})
             continue
         try:
@@ -238,7 +247,7 @@ def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callabl
                 installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
                 outcomes.append({**row, "status": "updated",
                                  "latest": str(installed.get("revision") or row["latest"])})
-        except HeldWithRef as exc:  # held with --ref while the check ran
+        except (HeldWithRef, HeldSubdir) as exc:  # held with --ref, or a subdirectory install, found under the lock
             log.info("plugin %s not auto-updated: %s", r.name, exc)
             outcomes.append({**row, "status": "held", "detail": str(exc)})
         except RepinConsentRequired as exc:

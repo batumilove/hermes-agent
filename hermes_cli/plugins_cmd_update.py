@@ -126,13 +126,17 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
     sidecar = catalog.catalog_install_record(target)
     if sidecar:  # catalog installs re-pin to the reviewed SHA — never `git pull`
         return catalog.cmd_update_catalog(name, target, sidecar, console, interactive=interactive)
+    from hermes_cli.plugins_auto_update import held_subdir, held_subdir_message
+    record = _pc()._read_install_metadata().get(target.name)
     output = _pull_plugin_update(
         target,
         lambda rec: (
             f"Plugin '{name}' is pinned to {rec.get('revision')}. To move it, run "
             f"`hermes plugins install {escape(str(rec.get('source', '<source>')))} --force "
             "--ref <40-character commit SHA>`."),
-        lambda: f"Plugin '{name}' was not installed from git (no .git directory). Cannot update.",
+        # a subdirectory install has no .git by design: name the reinstall, not a generic refusal
+        lambda: (held_subdir_message(record) if held_subdir(record)
+                 else f"Plugin '{name}' was not installed from git (no .git directory). Cannot update."),
         before_pull=lambda: console.print(f"[dim]Updating {name}...[/dim]"),
         interactive=interactive,
         force=force,

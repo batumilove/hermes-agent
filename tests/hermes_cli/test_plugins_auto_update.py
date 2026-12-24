@@ -194,3 +194,58 @@ def test_gateway_tick_seam_raises_the_review_instead_of_exiting(home, monkeypatc
     with pytest.raises(RepinConsentRequired):
         plugins_auto_update.apply_unattended("wide")
     assert calls == [("wide", "wide", False, True)]
+
+
+# ── installs published from a subdirectory: tracked, moved only by a reinstall ──
+
+
+def _subdir_install_metadata(home):
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        "sub-plug": {"pinned": False, "revision": "a" * 40,
+                     "source": "https://example/o/r#plugins/sub-plug"},
+        "git-plug": {"pinned": False, "revision": "a" * 40, "source": "https://example/o/r"}}),
+        encoding="utf-8")
+
+
+def test_auto_apply_leaves_a_subdirectory_install_in_place(home, caplog):
+    """No .git to pull: the tick moves the full checkout beside it and names the reinstall."""
+    from hermes_cli import plugins_cadence as cad
+
+    _subdir_install_metadata(home)
+    applied = []
+    rows = [_Row("sub-plug", "git"), _Row("git-plug", "git")]
+    with caplog.at_level("INFO"):
+        cad.run_scheduled_check(run_checks_fn=lambda _dir: rows, plugins_dir=home / "plugins",
+                                apply_updates_fn=applied.append,
+                                config_get=lambda _s, key: True if key == "auto_apply" else 24)
+    assert applied == ["git-plug"]
+    assert "subdirectory install" in caplog.text
+    assert "hermes plugins install https://example/o/r#plugins/sub-plug --force" in caplog.text
+
+
+def test_update_all_skips_a_subdirectory_install(home, monkeypatch):
+    import hermes_cli.plugins_cmd_update as plugins_cmd_update
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    _subdir_install_metadata(home)
+    monkeypatch.setattr(plugins_updates, "run_checks",
+                        lambda _dir: [_Row("sub-plug", "git"), _Row("git-plug", "git")])
+    calls = []
+    monkeypatch.setattr(plugins_cmd_update, "dashboard_update_user_plugin",
+                        lambda name, **kw: calls.append(name) or {"ok": True, "name": name, "unchanged": True})
+    out = update_all_unattended()
+    assert calls == ["git-plug"]
+    assert [s["name"] for s in out["skipped"]] == ["sub-plug"]
+    assert "subdirectory install" in out["skipped"][0]["reason"]
+
+
+def test_unattended_gate_holds_a_subdirectory_install(home):
+    from hermes_cli.plugins_auto_update import HeldSubdir, unattended_gate
+
+    _subdir_install_metadata(home)
+    target = home / "plugins" / "sub-plug"
+    (target / "plugin.yaml").parent.mkdir(parents=True)
+    (target / "plugin.yaml").write_text("name: sub-plug\nversion: 1.0.0\n", encoding="utf-8")
+    with pytest.raises(HeldSubdir, match="hermes plugins install https://example/o/r#plugins/sub-plug --force"):
+        unattended_gate("sub-plug", target)

@@ -43,7 +43,9 @@ def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdateP
     """Split ``run_checks`` rows into the plugins ``update`` can move and the ones it cannot (with why).
     *installs* (the install records the check ran against) lets a catalog install held with ``--ref``
     be skipped: only naming it (``hermes plugins update <name>``) moves it."""
-    from hermes_cli.plugins_auto_update import HELD_WITH_REF, held_with_ref
+    from hermes_cli.plugins_auto_update import (
+        HELD_SUBDIR, HELD_WITH_REF, held_subdir, held_subdir_message, held_with_ref,
+    )
     from hermes_cli.plugins_updates import held_for_newer_hermes
     plan = UpdatePlan()
     installs = installs or {}
@@ -54,6 +56,8 @@ def plan_update_all(results: list[Any], installs: dict | None = None) -> UpdateP
             plan.skipped.append((row, f"update available after updating Hermes ({held})"))
         elif row.update_available is True and held_with_ref(installs.get(row.name)):
             plan.skipped.append((row, HELD_WITH_REF.format(name=row.name)))
+        elif row.update_available is True and held_subdir(installs.get(row.name)):
+            plan.skipped.append((row, held_subdir_message(installs.get(row.name))))
         elif row.update_available is True and row.klass in _UPDATE_KIND:
             plan.movable.append(row)
         elif row.update_available is True:

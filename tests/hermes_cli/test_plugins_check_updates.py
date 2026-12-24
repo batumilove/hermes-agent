@@ -664,3 +664,30 @@ def test_default_fetch_follows_https_redirect(feed_redirect_server):
     base, visited = feed_redirect_server
     assert default_fetch(base + "/secure") == "version: 1.2.0\n"
     assert visited == ["/secure", "/feed"]
+
+
+# ── published subdirectory installs ─────────────────────────────────
+
+
+def test_subdirectory_install_probes_the_repository_not_the_subdirectory(tmp_path):
+    """``owner/repo#dir`` is not a clone URL: ls-remote gets the repository behind it."""
+    prov = _prov(ProvenanceClass.GIT, row={"pinned": False, "revision": "a" * 40,
+                                            "source": "https://example/o/r.git#plug"}, path=tmp_path)
+    prov.subdir = True
+    calls = []
+
+    def ls(source):
+        calls.append(source)
+        return "b" * 40
+
+    r = check_provenanced(prov, fetch=_no, ls_remote=ls)
+    assert calls == ["https://example/o/r.git"]
+    assert r.update_available is True and r.latest == "b" * 40
+
+
+def test_pinned_subdirectory_install_is_held_without_a_remote_call(tmp_path):
+    prov = _prov(ProvenanceClass.GIT, row={"pinned": True, "revision": "a" * 40,
+                                            "source": "https://example/o/r#plug"}, path=tmp_path)
+    prov.subdir = True
+    r = check_provenanced(prov, fetch=_no, ls_remote=_no)
+    assert r.update_available is False and r.reason.startswith("pinned @")

@@ -10,6 +10,11 @@ from a manual copy (settled 2026-09-03, plugin-auto-update plan):
   git only  = self-cloned      — adoptable; origin URL carried ready
   row only  = provenance drift — flagged with a reinstall remedy
 
+One row-only shape is not drift: an install the installer published from a
+subdirectory of its repository (``owner/repo#dir``, ``…/repo.git/dir``) carries
+no ``.git`` by design. Its record is tracked like a git install; a Git pull
+cannot move it, so updates go through a reinstall from the recorded source.
+
 Pure functions over (plugins_dir, sidecar rows) — no globals, no
 network, fully testable. The sidecar remains the single authority for
 what *hermes* installed; this module only reads it.
@@ -40,6 +45,21 @@ class Provenance:
     row: Optional[dict] = None          # the sidecar row, when present
     origin_url: Optional[str] = None    # self-cloned: the .git remote
     saved_update_url: Optional[str] = None  # the row's saved feed tag
+    subdir: bool = False                 # published from a subdirectory: no .git to pull
+
+
+def record_is_subdir(row: Optional[dict]) -> bool:
+    """True for an install record whose source names a subdirectory of its repository.
+
+    The installer writes such a source as ``owner/repo#dir`` or ``…/repo.git/dir``
+    (``_canonical_source``); an explicit ``subdir`` key is honoured too. Such a
+    plugin directory has no ``.git``: only the subdirectory is published."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("subdir"):
+        return True
+    source = row.get("source")
+    return isinstance(source, str) and ("#" in source or ".git/" in source)
 
 
 def read_sidecar_rows(plugins_dir: Path) -> dict:
@@ -121,7 +141,8 @@ def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
         row = rows.get(plugin_dir.name)
         row = row if isinstance(row, dict) else None
 
-        if row and has_git:
+        subdir = record_is_subdir(row)
+        if row and (has_git or subdir):
             klass = ProvenanceClass.GIT
         elif row and not has_git:
             klass = ProvenanceClass.DRIFT
@@ -138,6 +159,7 @@ def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
                 row=row,
                 origin_url=_git_origin_url(plugin_dir) if klass is ProvenanceClass.SELF_CLONED else None,
                 saved_update_url=(row or {}).get("update_url") or None,
+                subdir=subdir and not has_git,
             )
         )
     return out

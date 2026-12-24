@@ -124,3 +124,37 @@ def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, m
     monkeypatch.setattr(plugins_cmd, "_resolve_git_executable", lambda: "/nonexistent/resolved-git")
     assert plugins_provenance._git_origin_url(plugin) == "https://example/from-config"
     assert spawned == ["/nonexistent/resolved-git"]
+
+
+# ── published subdirectory installs: tracked, not drift ─────────────
+
+
+@pytest.mark.parametrize("source", [
+    "https://github.com/example/repo#plugins/plug",
+    "https://github.com/example/repo.git/plugins/plug",
+])
+def test_published_subdirectory_install_is_tracked_not_drift(tmp_path, source):
+    """The installer publishes only the subdirectory, so there is no .git by design; the record is tracked."""
+    _write_sidecar(tmp_path, {"plug": {"pinned": True, "revision": "c" * 40, "source": source}})
+    _manual_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is True
+
+
+def test_subdir_source_with_a_git_dir_is_a_full_checkout(tmp_path):
+    _write_sidecar(tmp_path, {"plug": {"pinned": False, "revision": "c" * 40,
+                                       "source": "https://example/o/r#plugins/plug"}})
+    _fake_git_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is False
+
+
+def test_record_is_subdir_reads_the_source_spellings():
+    from hermes_cli.plugins_provenance import record_is_subdir
+
+    assert record_is_subdir({"source": "https://example/o/r#d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r.git/d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r", "subdir": "d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r"}) is False
+    assert record_is_subdir({"source": "https://example/o/r", "subdir": ""}) is False
+    assert record_is_subdir(None) is False
