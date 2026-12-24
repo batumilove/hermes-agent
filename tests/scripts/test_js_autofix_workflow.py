@@ -8,6 +8,8 @@ import subprocess
 import pytest
 import yaml
 
+from tests.ci import _gha_expr as gha
+
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/js-autofix.yml"
@@ -129,14 +131,20 @@ def test_publish_is_only_on_main_and_generation_remains_read_only():
     generate = workflow["jobs"]["generate-patch"]
     publish = workflow["jobs"]["apply-patch"]
     assert generate.get("permissions", workflow["permissions"]) == {"contents": "read"}
-    assert "github.ref == 'refs/heads/main'" in publish["if"]
-    assert publish["environment"] == "trusted-automation"
+    assert "environment" not in generate
+    assert "secrets.APP_PRIVATE_KEY" not in str(generate)
     assert "secrets.JS_AUTOFIX_PR_TOKEN" not in str(generate)
-    binding = _step("apply-patch", PUBLISH)["env"]["FORK_PR_TOKEN"]
-    assert "secrets.JS_AUTOFIX_PR_TOKEN" in binding
-    assert f"github.repository == '{FORK}'" in binding
-    assert "github.ref == 'refs/heads/main'" in binding
-    assert "!vars.APP_CLIENT_ID" in binding
+    for ref, fixes, allowed in [
+        ("refs/heads/main", "true", True),
+        ("refs/heads/main", "false", False),
+        ("refs/heads/topic", "true", False),
+        ("refs/tags/main", "true", False),
+    ]:
+        ctx = {
+            "github": {"repository": FORK, "ref": ref},
+            "needs": {"generate-patch": {"outputs": {"has-fixes": fixes}}},
+        }
+        assert gha.condition(publish["if"], ctx) is allowed
 
 
 @pytest.fixture
@@ -156,7 +164,7 @@ def github(tmp_path, repo):
 set -euo pipefail
 test -z "${FORK_PR_TOKEN:-}"
 echo "$1 $2" >> "$RUNNER_TEMP/calls"
-if [[ "$1 $2" != 'pr create' ]]; then test "$GH_TOKEN" = normal; fi
+if [[ "$1 $2" != 'pr create' ]]; then test "$GH_TOKEN" = "${EXPECTED_GENERAL:-normal}"; fi
 case "$1 $2" in
   "pr list")
     test "${DENY_LIST:-}" != yes
@@ -193,23 +201,41 @@ esac
     return tmp_path / "calls"
 
 
-def test_pr_credential_is_limited_to_creation(tmp_path, repo, github):
+@pytest.mark.parametrize("repository,client,output,creator", [
+    (FORK, "app-id", "installation", "installation"),
+    (FORK, "app-id", "", ""),  # A configured App must never fall back to another identity.
+    (FORK, "", "normal", "publisher"),
+    ("other/project", "app-id", "installation", "installation"),
+    ("other/project", "", "normal", "normal"),
+])
+def test_publication_identity(tmp_path, repo, github, repository, client, output, creator):
+    ctx = {
+        "github": {"repository": repository, "ref": "refs/heads/main", "token": "normal"},
+        "vars": {"APP_CLIENT_ID": client},
+        "secrets": {"JS_AUTOFIX_PR_TOKEN": "publisher"},
+        "steps": {"app-token": {"outputs": {"token": output}}},
+    }
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["apply-patch"]
+    environment = "formatter-publication" if repository == FORK else "trusted-automation"
+    assert gha.render(job["environment"], ctx) == environment
+    general = "normal" if repository == FORK else output
+    assert gha.render(_step("apply-patch", CLEANUP)["env"]["GH_TOKEN"], ctx) == general
+    step = _step("apply-patch", PUBLISH)
+    env = {key: gha.render(value, ctx) for key, value in step["env"].items()}
+    assert env["FORK_PR_TOKEN"] == (creator if repository == FORK else "")
     result = _run(
-        tmp_path, repo, _step("apply-patch", PUBLISH), GH_TOKEN="normal", FORK_PR_TOKEN="publisher",
+        tmp_path, repo, step, GITHUB_REPOSITORY=repository,
+        EXPECTED_GENERAL=general, EXPECTED_CREATOR=creator, **env,
     )
-    assert result.returncode == 0, result.stderr
-    assert github.read_text().splitlines() == ["pr list", "pr create", "pr merge"]
-    assert _outputs(tmp_path) == {"number": "123", "head": _git(repo, "rev-parse", "HEAD")}
-
-
-@pytest.mark.parametrize("repository,client", [(FORK, "app-id"), ("other/project", "")])
-def test_other_repos_and_configured_apps_keep_their_identity(tmp_path, repo, github, repository, client):
-    result = _run(
-        tmp_path, repo, _step("apply-patch", PUBLISH), GITHUB_REPOSITORY=repository,
-        GH_TOKEN="normal", APP_CLIENT_ID=client, EXPECTED_CREATOR="normal",
-    )
-    assert result.returncode == 0, result.stderr
-    assert github.read_text().splitlines() == ["pr list", "pr create", "pr merge"]
+    if creator:
+        assert result.returncode == 0, result.stderr
+        assert github.read_text().splitlines() == ["pr list", "pr create", "pr merge"]
+        assert _outputs(tmp_path) == {"number": "123", "head": _git(repo, "rev-parse", "HEAD")}
+    else:
+        assert result.returncode != 0
+        assert github.read_text().splitlines() == ["pr list"]
+        assert not _git(repo, "ls-remote", "origin")
+    assert "installation" not in result.stdout + result.stderr
 
 
 def test_failed_lookup_never_attempts_a_duplicate(tmp_path, repo, github):
