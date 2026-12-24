@@ -4557,3 +4557,23 @@ patches:
   - scripts/run_tests.sh tests/pm/test_generation_permissions.py tests/pm/test_environment_build.py tests/pm/test_install_states_gc.py
   retirement: Remove when PM builds create mode-independent private trees (or the launcher accepts
     umask-derived group write) upstream.
+- id: plugin-subdirectory-provenance
+  kind: compatibility
+  rationale: Track plugins installed from a repository subdirectory as git-backed provenance,
+    compare their revisions against the repository head, and hold unattended updates on the
+    attended re-clone path without stripping catalog ownership.
+  paths:
+  - hermes_cli/plugins_auto_update.py
+  - hermes_cli/plugins_cadence.py
+  - hermes_cli/plugins_cmd_update.py
+  - hermes_cli/plugins_cmd_update_all.py
+  - hermes_cli/plugins_provenance.py
+  - hermes_cli/plugins_updates.py
+  - tests/hermes_cli/test_plugins_auto_update.py
+  - tests/hermes_cli/test_plugins_cadence.py
+  - tests/hermes_cli/test_plugins_check_updates.py
+  - tests/hermes_cli/test_plugins_provenance.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_plugins_auto_update.py tests/hermes_cli/test_plugins_cadence.py tests/hermes_cli/test_plugins_check_updates.py tests/hermes_cli/test_plugins_provenance.py
+  retirement: Remove when upstream tracks repository subdirectory installs with equivalent provenance,
+    update checks, catalog preservation and attended update guidance.
