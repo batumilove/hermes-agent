@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -664,3 +665,48 @@ def test_default_fetch_follows_https_redirect(feed_redirect_server):
     base, visited = feed_redirect_server
     assert default_fetch(base + "/secure") == "version: 1.2.0\n"
     assert visited == ["/secure", "/feed"]
+
+
+# ── published subdirectory installs ─────────────────────────────────
+
+
+def test_subdirectory_install_probes_the_repository_not_the_subdirectory(tmp_path):
+    """``owner/repo#dir`` is not a clone URL: ls-remote gets the repository behind it."""
+    prov = _prov(ProvenanceClass.GIT, row={"pinned": False, "revision": "a" * 40,
+                                            "source": "https://example/o/r.git#plug"}, path=tmp_path)
+    prov.subdir = True
+    calls = []
+
+    def ls(source):
+        calls.append(source)
+        return "b" * 40
+
+    r = check_provenanced(prov, fetch=_no, ls_remote=ls)
+    assert calls == ["https://example/o/r.git"]
+    assert r.update_available is True and r.latest == "b" * 40
+    assert r.reason == "repository head moved; the subdirectory may be unchanged"
+
+
+def test_update_table_shows_the_moved_head_reason(tmp_path, monkeypatch, capsys):
+    """The table says why a subdirectory install reads "update available"; --json already carried it."""
+    from argparse import Namespace
+    from hermes_cli import plugins_cmd, plugins_updates
+
+    row = CheckResult(name="plug", klass="git", current="a" * 40, latest="b" * 40, update_available=True,
+                      reason="repository head moved; the subdirectory may be unchanged")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("COLUMNS", "200")  # a narrow non-tty console would ellipsize the status cell
+    monkeypatch.setattr(plugins_updates, "run_checks", lambda _dir: [row])
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: tmp_path / "plugins")
+    plugins_cmd.cmd_check_updates(Namespace(json=False))
+    out = re.sub(r"\s+", " ", capsys.readouterr().out)  # the table wraps the cell at the console width
+    assert "update available" in out
+    assert "repository head moved; the subdirectory may be unchanged" in out
+
+
+def test_pinned_subdirectory_install_is_held_without_a_remote_call(tmp_path):
+    prov = _prov(ProvenanceClass.GIT, row={"pinned": True, "revision": "a" * 40,
+                                            "source": "https://example/o/r#plug"}, path=tmp_path)
+    prov.subdir = True
+    r = check_provenanced(prov, fetch=_no, ls_remote=_no)
+    assert r.update_available is False and r.reason.startswith("pinned @")

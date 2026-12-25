@@ -338,7 +338,8 @@ def cmd_check_updates(args: Any | None = None) -> None:
         elif r.update_available is True and (held := held_for_newer_hermes(r)):
             status = f"[yellow]update available after updating Hermes[/yellow]\n[dim]{held}[/dim]"
         elif r.update_available is True:
-            status = "[green]update available[/green]"
+            # a subdirectory install's reason (the repository head moved) belongs under the status
+            status = "[green]update available[/green]" + (f"\n[dim]{escape(r.reason)}[/dim]" if r.reason else "")
         elif r.update_available is False:
             status = "[dim]up to date[/dim]"
         else:
@@ -365,7 +366,7 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
     (Update all) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate` inside the lock: a hold
     recorded after the check returns ``{"ok": False, "held": True}``, a widening Git update
     ``consent_required``."""
-    from hermes_cli.plugins_auto_update import HeldWithRef, plugin_update_lock, unattended_gate
+    from hermes_cli.plugins_auto_update import HeldSubdir, HeldWithRef, plugin_update_lock, unattended_gate
     target = _pc()._user_installed_plugin_dir(name)
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {_pc()._plugins_dir()}."}
@@ -373,7 +374,7 @@ def dashboard_update_user_plugin(name: str, *, accept_capabilities: bool = False
         with plugin_update_lock(target):
             try:
                 gate = unattended_gate(name, target) if unattended else None
-            except HeldWithRef as exc:
+            except (HeldWithRef, HeldSubdir) as exc:
                 return {"ok": False, "held": True, "error": str(exc), "name": name}
             return _dashboard_update_locked(name, target, accept_capabilities=accept_capabilities, force=force,
                                             surface_gate=gate)
