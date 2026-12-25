@@ -6,8 +6,10 @@ Applies on top of the root `AGENTS.md`. Read it before adding or changing any te
 
 **ALWAYS use `scripts/run_tests.sh`**, never bare `pytest`. It enforces CI parity: credential
 vars unset, `TZ=UTC`, `LANG=C.UTF-8`, `HERMES_HOME` → temp dir, and per-file subprocess
-isolation via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count) so
-module-level dicts/ContextVars cannot leak between files. Direct `pytest` on a big machine
+isolation by default via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count).
+CI sets `HERMES_TEST_POOLED=1`, which batches eligible unit files into shared persistent pytest
+workers; quarantined files (`ISOLATED_FILES`, files using `importlib.reload` or `_reset_modules`)
+and files over the solo-time threshold keep their own subprocess. Direct `pytest` on a big machine
 with API keys set has caused repeated "works locally, fails in CI" incidents (and the reverse).
 
 Prepare a test interpreter with the checkout's bootstrapped Python:
@@ -38,6 +40,15 @@ just test tests/agent/test_foo.py -k test_x             # same runner; refuses t
   wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)` races. A new
   non-zero `time.sleep`/`asyncio.sleep` in a test fails the ratchet (HX013): wait on an Event or
   poll with `tests.waiting.wait_until` / `async_wait_until`.
+- **Isolate process-wide state under pooled workers.** A pooled batch shares one Python process
+  across files, so module-level dicts, ContextVars and process-global registries can leak from an
+  earlier file into a later one and produce order-dependent failures that pass alone. Known shared
+  singletons are cleared at the file boundary by `tests/_fixtures/pooled_state_reset.py`; add new
+  cross-file state there, and reset or scope anything not globally resettable in the test or its
+  fixtures. MCP spend is process-wide per chat/run: a test invoking a metered tool binds its own
+  run with `tools.mcp.policy.bind_run(...)` and `unbind_run(token)` in `finally`. Reproduce a
+  suspected order leak with the CI pooled mode, e.g.
+  `HERMES_TEST_POOLED=1 scripts/run_tests.sh <files...>`.
 - **No lazy installs, children included.** `HERMES_DISABLE_LAZY_INSTALLS=1` reaches every child,
   even one whose `env=` was rebuilt or `HERMES_*`-scrubbed (`tests/_fixtures/child_lazy_install_fence.py`):
   a real gateway/CLI in a fresh home otherwise spawns the detached default-plugins installer. A child

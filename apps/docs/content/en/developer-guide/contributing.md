@@ -313,8 +313,12 @@ without a path, and `just test-all` runs the full suite.
 
 On Windows, run the script through Bash. When no local `.venv` or `venv`
 contains pytest, the runner accepts the explicit `HERMES_PYTHON` above. It
-clears credentials, isolates `HERMES_HOME`, and runs each test file in a separate
-subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
+clears credentials, isolates `HERMES_HOME`, and runs tests through
+`scripts/run_tests_parallel.py` (no xdist). Locally each test file gets its own
+subprocess by default. CI sets `HERMES_TEST_POOLED=1`, which batches eligible
+unit files into shared persistent pytest workers; quarantined and slow files
+keep their own subprocess. A pooled batch shares one Python process, so tests
+must reset or scope process-wide state (see `tests/AGENTS.md` § Running tests).
 When `tests/conftest.py` redirects a production `HERMES_HOME` to a temporary
 session home, it sets the internal `HERMES_TEST_SANDBOX_HOME` marker. This lets
 re-imported test fixtures recognize their own sandbox instead of flagging it as

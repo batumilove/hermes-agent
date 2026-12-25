@@ -299,8 +299,11 @@ without a path, and `just test-all` runs the full suite.
 
 On Windows, run the script through Bash. When no local `.venv` or `venv`
 contains pytest, the runner accepts the explicit `HERMES_PYTHON` above. It
-clears credentials, isolates `HERMES_HOME`, and runs each test file in a separate
-subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
+clears credentials, isolates `HERMES_HOME`, and runs tests through
+`scripts/run_tests_parallel.py` (no xdist). Files run in separate subprocesses
+locally; CI sets `HERMES_TEST_POOLED=1` to batch eligible unit files into shared
+persistent workers, so tests must reset or scope process-wide state (see
+`tests/AGENTS.md`).
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
