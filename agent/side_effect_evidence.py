@@ -939,6 +939,27 @@ def attach_tool_evidence(tool_message, evidence_succeeded, evidence_receipts, *,
         tool_message["_side_effect_evidence_receipts"] = [dict(r) for r in evidence_receipts]
 
 
+def execute_with_evidence(agent, state, ref, execute, detect_failure):
+    """Record the actual tool result before SDK or native wrappers can replace it."""
+    from agent.model_wait import cached_or_execute
+    from agent.tool_executor import _run_with_activity_heartbeat
+
+    turn_id = getattr(agent, "_current_turn_id", None)
+    with recording_nested_evidence(turn_id=turn_id) as nested_receipts:
+        raw_result = _run_with_activity_heartbeat(
+            agent, ref.name, lambda: cached_or_execute(agent, ref.name, ref.args, execute),
+        )
+    raw_failed, _ = detect_failure(ref.name, raw_result)
+    state.evidence_succeeded = bool(
+        not state.blocked and not raw_failed and tool_result_succeeded(ref.name, raw_result)
+    )
+    state.evidence_receipts = capture_tool_evidence_receipts(
+        ref.name, ref.args, raw_result, nested_receipts,
+        succeeded=state.evidence_succeeded, blocked=state.blocked, turn_id=turn_id,
+    )
+    return raw_result
+
+
 def capture_tool_evidence_receipts(
     tool_name: str,
     tool_args: dict[str, Any] | None,
