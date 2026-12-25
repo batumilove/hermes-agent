@@ -440,6 +440,13 @@ refactor/description   # Code restructuring
 5. **Prompt or tool-schema changes**: if `tests/ci/test_prompt_surface.py` fails, your change alters the system prompt or a tool schema that every session sends. Regenerate with `scripts/run-in-hermes-env python scripts/ci/prompt_surface.py render` and commit the snapshot. Changes there need a maintainer approval (see [Prompt Assembly](./prompt-assembly.md#reviewing-changes-to-the-prompt-surface)).
 6. **New config keys or slash commands**: if `tests/ci/test_docs_drift.py` fails, a `DEFAULT_CONFIG` key or slash command you added has no docs. Mention the dotted key (`agent.max_turns`) or show it in a YAML example under `apps/docs/content/en/` (usually `user-guide/configuration.mdx`), and add slash commands to `reference/slash-commands.md`. If a key really should stay undocumented, `python scripts/ci/check_docs_drift.py --update` adds it to `scripts/ci/docs_drift_baseline.json` where reviewers see it. Keys that were undocumented when the check landed are already baselined; documenting one never fails.
 
+### Before Merging
+
+1. Fetch the current target branch and rebase when the PR is behind it.
+2. Rerun the checks after rebasing and confirm the required checks pass for the exact head you will merge.
+3. If a newer target-branch commit already supersedes the PR's diff, close the PR instead of merging it.
+4. Treat a cancelled job that says `not acquired by Runner` as runner starvation. Read its log, wait for the workflow to finish, then retry only that job before judging the aggregate gate.
+
 ### PR Description
 
 Include:

@@ -1386,6 +1386,7 @@ patches:
   - contributors/emails/openclaw@mac-zebra.local
   - scripts/ci/classify_changes.py
   - .github/batumi-patches.yaml
+  - .github/PULL_REQUEST_TEMPLATE.md
   - .github/batumi-contracts.yaml
   - .github/batumi-components.lock.yaml
   - .github/upstream-base
