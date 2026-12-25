@@ -28,6 +28,13 @@ def runtime_environment() -> dict[str, str]:
     from pm.environment import _base_environment  # noqa: TID251
 
     env = _base_environment()
+    # Build-only settings are intentionally removed by ``_base_environment`` before PM
+    # invokes uv, but the PM worker must receive them first.  Otherwise a caller that
+    # launches the worker (rather than running in the PM runtime) loses the explicit
+    # PEP 517 settings before ``managed_environment`` can append them to uv.
+    build_settings = os.environ.get("HERMES_UV_CONFIG_SETTINGS_PACKAGE")
+    if build_settings:
+        env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] = build_settings
     env["HERMES_HOME"] = str(get_hermes_home())
     env["HERMES_RUNTIME_DIR"] = native(store_root())
     return env

@@ -143,12 +143,12 @@ def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
 
     if not pm.current_target().startswith("darwin"):
         return env
-    from scripts.ci.stage_macos_pillow_codecs import brew_prefix, stage
+    from scripts.ci.stage_macos_pillow_codecs import brew_prefix, portable_dependency_prefixes, stage
 
     brew = shutil.which("brew", path=env.get("PATH"))
     if brew is None:
-        raise RuntimeError("macOS Pillow builds require Homebrew for jpeg-turbo and webp")
-    for formula in ("jpeg-turbo", "webp"):
+        raise RuntimeError("macOS Pillow builds require Homebrew for image codec archives")
+    for formula in ("jpeg-turbo", "webp", "libtiff"):
         probe = subprocess.run([brew, "--prefix", "--installed", formula],
                                capture_output=True, text=True, encoding="utf-8",
                                stdin=subprocess.DEVNULL, timeout=30, check=False)
@@ -157,7 +157,8 @@ def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
             subprocess.run([brew, "install", "--force-bottle", formula], check=True,
                            env=brew_env, stdin=subprocess.DEVNULL, timeout=600)
     codec_root = cache / "macos-pillow-codecs"
-    stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root)
+    stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root,
+          optional_prefixes=portable_dependency_prefixes())
     xcrun = shutil.which("xcrun", path=env.get("PATH")) or "xcrun"
     sdk = subprocess.run([xcrun, "--sdk", "macosx", "--show-sdk-path"],
                          capture_output=True, text=True, encoding="utf-8",
@@ -166,7 +167,7 @@ def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
     if sdk.returncode or not sdk_root:
         raise RuntimeError("macOS Pillow builds require the macOS SDK")
     env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] = (
-        "pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,"
+        "pillow:platform-guessing=disable,pillow:xcb=disable,"
         "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
         "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
     )

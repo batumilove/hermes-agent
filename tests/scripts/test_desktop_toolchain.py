@@ -270,8 +270,10 @@ def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
         "run",
         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=str(tmp_path / "sdk")),
     )
-    prefixes = {formula: tmp_path / formula for formula in ("jpeg-turbo", "webp")}
+    prefixes = {formula: tmp_path / formula for formula in ("jpeg-turbo", "webp", "libtiff")}
     monkeypatch.setattr(codecs, "brew_prefix", lambda formula: prefixes[formula])
+    optional_prefixes = {"libtiff": prefixes["libtiff"]}
+    monkeypatch.setattr(codecs, "portable_dependency_prefixes", lambda: optional_prefixes)
     staged = []
     monkeypatch.setattr(
         codecs,
@@ -283,12 +285,13 @@ def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
 
     assert staged == [{"jpeg_prefix": prefixes["jpeg-turbo"],
                       "webp_prefix": prefixes["webp"],
-                      "out": cache / "macos-pillow-codecs"}]
+                      "out": cache / "macos-pillow-codecs",
+                      "optional_prefixes": optional_prefixes}]
     assert prepared["SDKROOT"] == str(tmp_path / "sdk")
     assert prepared["CPPFLAGS"] == f"-I{cache / 'macos-pillow-codecs/include'} -I{tmp_path / 'sdk/usr/include'} -DKEEP"
     assert prepared["LDFLAGS"] == f"-L{cache / 'macos-pillow-codecs/lib'} -L{tmp_path / 'sdk/usr/lib'} -Lkeep"
     assert prepared["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] == (
-        "pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,"
+        "pillow:platform-guessing=disable,pillow:xcb=disable,"
         "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
         "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
     )

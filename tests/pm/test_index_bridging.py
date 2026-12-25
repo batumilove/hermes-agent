@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from pm.environment import PythonEnvironment, _base_environment, classify_uv_failure
+from pm.runtime import runtime_environment
 from pm.package import InstallError
 
 
@@ -67,6 +68,20 @@ def test_pillow_build_settings_are_explicit_uv_arguments(clean_index_env, monkey
         "--config-settings-package", "pillow:platform-guessing=disable",
         "--config-settings-package", "pillow:tiff=disable",
     ]
+
+
+def test_pillow_build_settings_cross_pm_worker_boundary(clean_index_env, monkeypatch):
+    monkeypatch.setenv(
+        "HERMES_UV_CONFIG_SETTINGS_PACKAGE",
+        "pillow:platform-guessing=disable,pillow:avif=disable",
+    )
+
+    worker_env = runtime_environment()
+
+    assert worker_env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] == (
+        "pillow:platform-guessing=disable,pillow:avif=disable"
+    )
+    assert "HERMES_UV_CONFIG_SETTINGS_PACKAGE" not in _base_environment()
 
 
 @pytest.mark.parametrize("no_config", [False, True])

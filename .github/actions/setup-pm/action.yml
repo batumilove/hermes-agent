@@ -185,22 +185,22 @@ runs:
         _PM_ACTION: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        # Pillow must carry its JPEG/WebP codecs into a clean Mac install.
-        # The v7 cache namespace excludes wheels produced before this recipe.
+        # Pillow must carry its image codecs into a clean Mac install.
+        # The v8 cache namespace excludes wheels produced before this recipe.
         # Export the build flags before the dependency step so every fresh
         # Pillow build uses the staged inputs.
-        for formula in jpeg-turbo webp; do
+        for formula in jpeg-turbo webp libtiff; do
           brew --prefix --installed "$formula" >/dev/null 2>&1 || brew install --force-bottle "$formula"
         done
         codec_root="$RUNNER_TEMP/hermes-pillow-codecs"
-        "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/stage_macos_pillow_codecs.py" --out "$codec_root"
+        "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/stage_macos_pillow_codecs.py" --out "$codec_root" --with-optional
         sdk_root="$(xcrun --sdk macosx --show-sdk-path)"
         test -d "$sdk_root/usr/lib"
-        # Pillow's optional codec, font and color probes can discover
-        # runner-only Homebrew dylibs. Pass the settings through PM's explicit
+        # Pillow's optional font and color probes can discover runner-only
+        # Homebrew dylibs. Pass the settings through PM's explicit
         # build boundary instead of UV_CONFIG_FILE, which PM intentionally
         # strips from ambient environments.
-        printf '%s\n' 'HERMES_UV_CONFIG_SETTINGS_PACKAGE=pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable' >> "$GITHUB_ENV"
+        printf '%s\n' 'HERMES_UV_CONFIG_SETTINGS_PACKAGE=pillow:platform-guessing=disable,pillow:xcb=disable,pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable' >> "$GITHUB_ENV"
         printf 'SDKROOT=%s\n' "$sdk_root" >> "$GITHUB_ENV"
         printf 'CPPFLAGS=%s\n' "-I$codec_root/include -I$sdk_root/usr/include ${CPPFLAGS:-}" >> "$GITHUB_ENV"
         printf 'LDFLAGS=%s\n' "-L$codec_root/lib -L$sdk_root/usr/lib ${LDFLAGS:-}" >> "$GITHUB_ENV"
@@ -215,11 +215,11 @@ runs:
         # to the lock (keeps lock-required wheels, drops superseded pins), so
         # both variants carry the same content contract. built has its own
         # namespace and is always pruned to source-built wheels before saving.
-        key: setup-pm-uv-v7-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        key: setup-pm-uv-v8-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
 
         # Isolated writes also need a distinct prefix: production's broad
         # fallback must not restore a smoke run's partial dependency set.
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v7-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v8-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     - name: Restore uv dependency downloads and builds
       id: python-cache-restore
@@ -227,8 +227,8 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.install.outputs.uv-cache-path }}
-        key: setup-pm-uv-v7-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v7-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        key: setup-pm-uv-v8-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v8-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     # Post steps run in reverse registration order: prune before cache save.
     - name: Register uv cache pruning
