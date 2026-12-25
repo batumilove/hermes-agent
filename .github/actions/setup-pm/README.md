@@ -36,10 +36,10 @@ runs under x64 emulation. A disposable command environment supplies the missing
 For Python dependencies, the action exports `HERMES_PYTHON` and `VIRTUAL_ENV`.
 Use `scripts/run_tests.sh`; do not activate `.venv`. The environment belongs to
 PM under the runner's temporary home, not the checkout. No installer executable
-or persistent `UV_*` policy variables are exposed. macOS Pillow builds use a
-temporary `UV_CONFIG_FILE` to disable optional TIFF, XCB, FreeType, LittleCMS,
-RAQM, JPEG 2000, imagequant and AVIF probes that would otherwise retain
-runner-only dylibs. Tool-only jobs can prepare small isolated
+or persistent ambient `UV_*` policy variables are exposed. macOS Pillow builds
+pass explicit PM build settings to disable optional TIFF, XCB, FreeType,
+LittleCMS, RAQM, JPEG 2000, imagequant and AVIF probes that would otherwise
+retain runner-only dylibs. Tool-only jobs can prepare small isolated
 CI environments with `python -m scripts.ci.python_packages package==version`.
 This exports the selected Python and tool entrypoints for subsequent steps;
 append `-- -m module ...` to run a Python command directly and preserve its exit
@@ -50,11 +50,11 @@ headers on Linux. On macOS they use the SDK's zlib, install missing Homebrew
 bottles for `jpeg-turbo` and `webp`, then stage only those formulas' static
 archives before the dependency build. Optional image codecs, font and color
 management probes are disabled for this macOS build because those runner
-libraries are not needed by Hermes.
+libraries are not needed by the portable macOS build.
 The staging directory is first in
 `CPPFLAGS` and `LDFLAGS`, so Pillow extensions do not retain Homebrew dylib
 load commands and remain usable on a clean Mac. The action runs `otool -L`
-against the installed `_imaging` and `_webp` extensions before the dependency
+against every installed `PIL/*.so` extension before the dependency
 step completes. The same staging and build settings are applied by the native
 payload builder, so desktop and standalone payloads receive the same guarantee.
 

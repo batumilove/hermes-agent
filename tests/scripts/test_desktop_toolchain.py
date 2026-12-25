@@ -115,10 +115,10 @@ def test_windows_uv_cache_is_a_short_junction_into_the_transported_cache(tmp_pat
     link.parent.mkdir()
     assert short_alias(first, link) == link
     (link / "built").write_text("cached", encoding="utf-8")
-    assert (first / "built").read_text(encoding="utf-8") == "cached"
+    assert (first / "built").read_text(encoding="utf-8-sig") == "cached"
     short_alias(second, link)  # Re-preparing re-points the alias; cached bytes stay put.
     assert link.resolve() == second.resolve()
-    assert (first / "wheel").read_text(encoding="utf-8") == "kept"
+    assert (first / "wheel").read_text(encoding="utf-8-sig") == "kept"
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
@@ -268,7 +268,7 @@ def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
     monkeypatch.setattr(
         desktop_toolchain.subprocess,
         "run",
-        lambda *args, **kwargs: SimpleNamespace(returncode=0),
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=str(tmp_path / "sdk")),
     )
     prefixes = {formula: tmp_path / formula for formula in ("jpeg-turbo", "webp")}
     monkeypatch.setattr(codecs, "brew_prefix", lambda formula: prefixes[formula])
@@ -284,12 +284,13 @@ def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
     assert staged == [{"jpeg_prefix": prefixes["jpeg-turbo"],
                       "webp_prefix": prefixes["webp"],
                       "out": cache / "macos-pillow-codecs"}]
-    assert prepared["CPPFLAGS"] == f"-I{cache / 'macos-pillow-codecs/include'} -DKEEP"
-    assert prepared["LDFLAGS"] == f"-L{cache / 'macos-pillow-codecs/lib'} -Lkeep"
-    config = cache / "macos-pillow-uv.toml"
-    assert prepared["UV_CONFIG_FILE"] == str(config)
-    assert config.read_text(encoding="utf-8") == (
-        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable", freetype = "disable", lcms = "disable", raqm = "disable", jpeg2000 = "disable", imagequant = "disable", avif = "disable" } }\n'
+    assert prepared["SDKROOT"] == str(tmp_path / "sdk")
+    assert prepared["CPPFLAGS"] == f"-I{cache / 'macos-pillow-codecs/include'} -I{tmp_path / 'sdk/usr/include'} -DKEEP"
+    assert prepared["LDFLAGS"] == f"-L{cache / 'macos-pillow-codecs/lib'} -L{tmp_path / 'sdk/usr/lib'} -Lkeep"
+    assert prepared["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] == (
+        "pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,"
+        "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
+        "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
     )
 
 

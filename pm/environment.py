@@ -99,6 +99,12 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 _STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS,
                                           *_GIT_FETCH_MARKERS, *_GIT_NETWORK_MARKERS, *_GIT_PERMANENT_MARKERS)
 
+# PM strips ambient UV_* settings before invoking uv because they can redirect
+# a build to a different project, interpreter, cache or index. The macOS
+# Pillow recipe needs a narrow build-only exception for PEP 517 settings, so it
+# travels in a Hermes-owned variable and is appended as explicit uv arguments.
+_UV_CONFIG_SETTINGS_PACKAGE_ENV = "HERMES_UV_CONFIG_SETTINGS_PACKAGE"
+
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never
 # a loop on one broken wheel.
@@ -368,7 +374,7 @@ def _base_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
 
     source = os.environ if env is None else env
     base = {key: value for key, value in source.items()
-            if not key.startswith("PYTHON") and key != "VIRTUAL_ENV"
+            if not key.startswith("PYTHON") and key not in {"VIRTUAL_ENV", _UV_CONFIG_SETTINGS_PACKAGE_ENV}
             and (not key.startswith("UV_") or is_forwarded(key))}
     if env is None:
         base.update(bridged_index_settings(os.environ))
@@ -450,6 +456,11 @@ def managed_environment(destination: Path, *, python: Path | None = None,
         raise InstallError("venv", "PM's pinned toolchain is unavailable")
     uv, pinned_python = tools
     python = pinned_python if python is None else python.absolute()
+    source_env = os.environ if env is None else env
+    raw_settings = source_env.get(_UV_CONFIG_SETTINGS_PACKAGE_ENV, "")
+    config_settings_package = tuple(item.strip() for item in raw_settings.split(",") if item.strip())
+    if any(":" not in item or "=" not in item for item in config_settings_package):
+        raise ValueError(f"{_UV_CONFIG_SETTINGS_PACKAGE_ENV} entries must be PACKAGE:KEY=VALUE")
     build_env = _base_environment(env)
     _prepend_installed_git(build_env, explicit_env=env is not None)
     if _same_executable(python, pinned_python):
@@ -469,6 +480,7 @@ def managed_environment(destination: Path, *, python: Path | None = None,
         uv=uv, python=python,
         destination=destination.absolute(), cache=resolved_cache,
         env=build_env, offline=offline, output=output,
+        config_settings_package=config_settings_package,
         _selective_seed=selective_seed,
     )
 
@@ -501,6 +513,7 @@ class PythonEnvironment:
     offline: bool = False
     output: TextIO | None = None
     no_config: bool = False
+    config_settings_package: tuple[str, ...] = ()
     _selective_seed: bool = False
     # sync's own timeout retry speaks for a download uv gave up on (see sync), so its raw tail is not shown.
     _quiet_download_timeouts: bool = False
@@ -548,6 +561,9 @@ class PythonEnvironment:
         with tempfile.TemporaryDirectory(prefix="pm-uv-config-") as config:
             env.update(XDG_CONFIG_HOME=config, XDG_CONFIG_DIRS=config)
             command = [native(self.uv), *map(native, args)]
+            if args and (args[0] == "sync" or args[:2] == ["pip", "install"]):
+                for setting in self.config_settings_package:
+                    command.extend(["--config-settings-package", setting])
             if self.no_config and "--no-config" not in command:
                 command.append("--no-config")
             if self.offline:

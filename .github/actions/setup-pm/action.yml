@@ -194,16 +194,16 @@ runs:
         done
         codec_root="$RUNNER_TEMP/hermes-pillow-codecs"
         "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/stage_macos_pillow_codecs.py" --out "$codec_root"
+        sdk_root="$(xcrun --sdk macosx --show-sdk-path)"
+        test -d "$sdk_root/usr/lib"
         # Pillow's optional codec, font and color probes can discover
-        # runner-only Homebrew dylibs. Disable those features for this macOS
-        # build while keeping JPEG and WebP statically linked above.
-        pillow_uv_config="$RUNNER_TEMP/hermes-pillow-uv.toml"
-        cat > "$pillow_uv_config" <<'EOF'
-        config-settings-package = { pillow = { tiff = "disable", xcb = "disable", freetype = "disable", lcms = "disable", raqm = "disable", jpeg2000 = "disable", imagequant = "disable", avif = "disable" } }
-        EOF
-        printf 'UV_CONFIG_FILE=%s\n' "$pillow_uv_config" >> "$GITHUB_ENV"
-        printf 'CPPFLAGS=%s\n' "-I$codec_root/include ${CPPFLAGS:-}" >> "$GITHUB_ENV"
-        printf 'LDFLAGS=%s\n' "-L$codec_root/lib ${LDFLAGS:-}" >> "$GITHUB_ENV"
+        # runner-only Homebrew dylibs. Pass the settings through PM's explicit
+        # build boundary instead of UV_CONFIG_FILE, which PM intentionally
+        # strips from ambient environments.
+        printf '%s\n' 'HERMES_UV_CONFIG_SETTINGS_PACKAGE=pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable' >> "$GITHUB_ENV"
+        printf 'SDKROOT=%s\n' "$sdk_root" >> "$GITHUB_ENV"
+        printf 'CPPFLAGS=%s\n' "-I$codec_root/include -I$sdk_root/usr/include ${CPPFLAGS:-}" >> "$GITHUB_ENV"
+        printf 'LDFLAGS=%s\n' "-L$codec_root/lib -L$sdk_root/usr/lib ${LDFLAGS:-}" >> "$GITHUB_ENV"
 
     - name: Cache uv dependency downloads and builds
       id: python-cache

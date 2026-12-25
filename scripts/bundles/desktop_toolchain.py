@@ -153,17 +153,26 @@ def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
                                capture_output=True, text=True, encoding="utf-8",
                                stdin=subprocess.DEVNULL, timeout=30, check=False)
         if probe.returncode:
+            brew_env = dict(env, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1")
             subprocess.run([brew, "install", "--force-bottle", formula], check=True,
-                           stdin=subprocess.DEVNULL, timeout=600)
+                           env=brew_env, stdin=subprocess.DEVNULL, timeout=600)
     codec_root = cache / "macos-pillow-codecs"
     stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root)
-    config = cache / "macos-pillow-uv.toml"
-    config.write_text(
-        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable", freetype = "disable", lcms = "disable", raqm = "disable", jpeg2000 = "disable", imagequant = "disable", avif = "disable" } }\n',
-        encoding="utf-8")
-    env["UV_CONFIG_FILE"] = str(config)
-    env["CPPFLAGS"] = f"-I{codec_root / 'include'} {env.get('CPPFLAGS', '')}".strip()
-    env["LDFLAGS"] = f"-L{codec_root / 'lib'} {env.get('LDFLAGS', '')}".strip()
+    xcrun = shutil.which("xcrun", path=env.get("PATH")) or "xcrun"
+    sdk = subprocess.run([xcrun, "--sdk", "macosx", "--show-sdk-path"],
+                         capture_output=True, text=True, encoding="utf-8",
+                         stdin=subprocess.DEVNULL, timeout=30, check=False)
+    sdk_root = sdk.stdout.strip()
+    if sdk.returncode or not sdk_root:
+        raise RuntimeError("macOS Pillow builds require the macOS SDK")
+    env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] = (
+        "pillow:platform-guessing=disable,pillow:tiff=disable,pillow:xcb=disable,"
+        "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
+        "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
+    )
+    env["SDKROOT"] = sdk_root
+    env["CPPFLAGS"] = f"-I{codec_root / 'include'} -I{Path(sdk_root) / 'usr/include'} {env.get('CPPFLAGS', '')}".strip()
+    env["LDFLAGS"] = f"-L{codec_root / 'lib'} -L{Path(sdk_root) / 'usr/lib'} {env.get('LDFLAGS', '')}".strip()
     return env
 
 
@@ -245,7 +254,7 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
     keys = {"CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RUSTFLAGS", "RUSTUP_TOOLCHAIN",
             "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "WindowsSDKVersion", "VCToolsVersion",
             "WindowsSdkDir", "INCLUDE", "LIB", "LIBPATH", "OPENSSL_DIR", "OPENSSL_LIB_DIR",
-            "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC"}
+            "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC", "HERMES_UV_CONFIG_SETTINGS_PACKAGE"}
     canonical_keys = {key.upper(): key for key in keys}
     selected = {}
     for key, value in env.items():
@@ -254,7 +263,7 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
             selected[canonical] = value
         elif key.upper().startswith("CC_"):
             selected[key] = value
-    identity = {"recipe": 1, "target": target, "host": platform.platform(),
+    identity = {"recipe": 2, "target": target, "host": platform.platform(),
                 "libc": platform.libc_ver(), "inputs": selected, "probes": [], "openssl": {}}
     commands = [["rustc", "-vV"]]
     missing: list[str] = []
