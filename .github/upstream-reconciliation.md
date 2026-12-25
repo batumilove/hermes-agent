@@ -32,6 +32,17 @@ against the proposed lock with read access to both repositories. This fetches th
 exact revisions into a temporary directory and runs their Insights, bounded restart and gateway diagnostics
 suites without enabling plugins or installing a controller.
 
+## Merge holds on draft reconciliation PRs
+
+A draft `sync(upstream)` PR can carry an explicit merge hold in its body. The hold
+names the verification still owed and is intentional: do not enable auto-merge, do
+not supersede the batch with a newer import, and do not treat an open draft across
+runs as stale. Record the verification evidence in the PR body and lift the hold
+there before normal required checks and review decide landing. Worked example:
+[#717](https://github.com/batumilove/hermes-agent/pull/717) holds the reconciliation
+through `c73b0bd33bd9` pending portable Pillow-fix verification
+(`GHSA-rr9w-vmjp-9cg9`), macOS ARM64/offline rebuild and browser integration checks.
+
 ## Daily sync and conflict recovery
 
 The daily job runs at 03:17 UTC. GitHub can start it several hours late. Check

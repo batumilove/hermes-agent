@@ -324,6 +324,9 @@ workflow run finishes, including any jobs that run after the aggregate gate.
 The scanner also has a weekly schedule. Findings or scan errors fail the
 aggregate gate. Changes under `.github/` select all classified lanes, including
 `scan`, so a documentation edit there can surface existing lockfile findings.
+A PR branch that is behind `main` is scanned on its own older lockfiles, so a
+stale PR can fail on pins `main` already fixed; rebase onto `main` before
+treating the finding as new remediation.
 
 ### The gate: `all-checks-pass`
 
@@ -659,7 +662,7 @@ are never proposed automatically; update `plugin-catalog/hermes-language-packs.y
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
-| `osv-scanner.yml` | Mondays 09:00 | dispatch, CI call | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab; vulnerabilities or scan errors fail selected CI runs. |
+| `osv-scanner.yml` | Mondays 09:00 | dispatch, CI call | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab; vulnerabilities or scan errors fail selected CI runs. A PR branch that is behind `main` scans its own older lockfiles and can fail on pins `main` already fixed; rebase first. |
 | `sandbox-image.yml` | Mondays 04:23 | PR (paths), `workflow_run` after Stable Release, dispatch | Upstream only. Rebuilds `nousresearch/hermes-sandbox:desktop` without layer cache so base-image and apt security fixes land between releases. See [standalone](#standalone-pr--main-checks). |
 
 ---

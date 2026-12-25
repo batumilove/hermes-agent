@@ -885,6 +885,11 @@ def _build_result_entry(
         "_child_role": getattr(child, "_delegate_role", None),
         "_child_cost_usd": float(_cost or 0.0) if isinstance(_cost, (int, float)) else 0.0,
     }
+    if status == exit_reason == "completed" and schema.valid is not False:
+        from agent.delegated_review import assessed_review
+        review = assessed_review(child, result)
+        if review:
+            entry["_assessed_review"] = review
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
     entry.update(_check_receipts(child, result))

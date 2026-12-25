@@ -138,6 +138,7 @@ checkout before diagnosing install/update CI. The guide is also published on
 2. Rerun the checks after rebasing and confirm the required checks pass for the exact head you will merge.
 3. If a newer target-branch commit already supersedes the PR's diff, close the PR instead of merging it.
 4. Treat a cancelled job that says `not acquired by Runner` as runner starvation: read its log, wait for the workflow to finish, then retry only that job before judging the aggregate gate. The `ci-runner-retry.yml` workflow reruns failed jobs automatically for `run_attempt < 4`; beyond that, rerun manually with `gh run rerun RUN_ID --failed`.
+5. If a `BEHIND` PR fails the OSV lockfile scan or fork patch ownership on paths it did not touch, rebase onto `main` before diagnosing: the PR is checked against its own older tree, and `main` may already carry the fix or the manifest owner.
 
 ### System prompt's execution-environment block
 
