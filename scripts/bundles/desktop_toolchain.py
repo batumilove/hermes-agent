@@ -111,7 +111,7 @@ def prepare_tools(source: Path, work: Path, cache: Path,
     source, work, cache = source.resolve(), work.resolve(), cache.resolve()
     if store_root() != cache / "tools":
         raise ValueError("desktop tools require the isolated preparation worker")
-    prepared = dict(env)
+    prepared = _configure_macos_pillow(dict(env), cache)
     if pm.current_target() == "win32-arm64":
         from pm.native_build import prepare_windows_environment
 
@@ -135,6 +135,46 @@ def prepare_tools(source: Path, work: Path, cache: Path,
     prepared.update({"HERMES_PYTHON": str(binaries["python"]), "HERMES_NODE": str(binaries["node"]),
                      "UV_CACHE_DIR": str(uv_cache)})
     return binaries["python"], binaries["node"], prepared
+
+
+def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
+    """Stage portable Pillow codec inputs for macOS payload builds."""
+    import pm
+
+    if not pm.current_target().startswith("darwin"):
+        return env
+    from scripts.ci.stage_macos_pillow_codecs import brew_prefix, portable_dependency_prefixes, stage
+
+    brew = shutil.which("brew", path=env.get("PATH"))
+    if brew is None:
+        raise RuntimeError("macOS Pillow builds require Homebrew for image codec archives")
+    for formula in ("jpeg-turbo", "webp", "libtiff"):
+        probe = subprocess.run([brew, "--prefix", "--installed", formula],
+                               capture_output=True, text=True, encoding="utf-8",
+                               stdin=subprocess.DEVNULL, timeout=30, check=False)
+        if probe.returncode:
+            brew_env = dict(env, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1")
+            subprocess.run([brew, "install", "--force-bottle", formula], check=True,
+                           env=brew_env, stdin=subprocess.DEVNULL, timeout=600)
+    codec_root = cache / "macos-pillow-codecs"
+    stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root,
+          optional_prefixes=portable_dependency_prefixes())
+    xcrun = shutil.which("xcrun", path=env.get("PATH")) or "xcrun"
+    sdk = subprocess.run([xcrun, "--sdk", "macosx", "--show-sdk-path"],
+                         capture_output=True, text=True, encoding="utf-8",
+                         stdin=subprocess.DEVNULL, timeout=30, check=False)
+    sdk_root = sdk.stdout.strip()
+    if sdk.returncode or not sdk_root:
+        raise RuntimeError("macOS Pillow builds require the macOS SDK")
+    env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] = (
+        "pillow:platform-guessing=disable,pillow:xcb=disable,"
+        "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
+        "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
+    )
+    env["SDKROOT"] = sdk_root
+    env["CPPFLAGS"] = f"-I{codec_root / 'include'} -I{Path(sdk_root) / 'usr/include'} {env.get('CPPFLAGS', '')}".strip()
+    env["LDFLAGS"] = f"-L{codec_root / 'lib'} -L{Path(sdk_root) / 'usr/lib'} {env.get('LDFLAGS', '')}".strip()
+    return env
 
 
 def short_alias(directory: Path, link: Path) -> Path:
@@ -215,7 +255,7 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
     keys = {"CC", "CXX", "AR", "CFLAGS", "CXXFLAGS", "LDFLAGS", "RUSTFLAGS", "RUSTUP_TOOLCHAIN",
             "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "WindowsSDKVersion", "VCToolsVersion",
             "WindowsSdkDir", "INCLUDE", "LIB", "LIBPATH", "OPENSSL_DIR", "OPENSSL_LIB_DIR",
-            "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC"}
+            "OPENSSL_INCLUDE_DIR", "OPENSSL_STATIC", "HERMES_UV_CONFIG_SETTINGS_PACKAGE"}
     canonical_keys = {key.upper(): key for key in keys}
     selected = {}
     for key, value in env.items():
@@ -224,7 +264,7 @@ def native_cache_path(cache: Path, env: Mapping[str, str]) -> Path:
             selected[canonical] = value
         elif key.upper().startswith("CC_"):
             selected[key] = value
-    identity = {"recipe": 1, "target": target, "host": platform.platform(),
+    identity = {"recipe": 2, "target": target, "host": platform.platform(),
                 "libc": platform.libc_ver(), "inputs": selected, "probes": [], "openssl": {}}
     commands = [["rustc", "-vV"]]
     missing: list[str] = []
