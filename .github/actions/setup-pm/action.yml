@@ -173,6 +173,30 @@ runs:
         "$_PM_BOOTSTRAP" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" install \
           --toolchain "$_PM_TOOLCHAIN" --packages "$_PM_PACKAGES" --home "$HERMES_HOME"
 
+    - name: Install macOS Pillow build dependencies
+      if: >-
+        runner.os == 'macOS' &&
+        inputs.toolchain != 'node' &&
+        (inputs.extras != '' || inputs.test-environment == 'true')
+      shell: bash
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        _PM_ACTION: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        # Pillow must carry its JPEG/WebP codecs into a clean Mac install. The
+        # archives are staged before uv cache restore so this build cannot reuse
+        # a wheel linked to a Homebrew dylib.
+        for formula in jpeg-turbo webp; do
+          brew --prefix --installed "$formula" >/dev/null 2>&1 || brew install --force-bottle "$formula"
+        done
+        codec_root="$RUNNER_TEMP/hermes-pillow-codecs"
+        "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/stage_macos_pillow_codecs.py" --out "$codec_root"
+        printf 'PILLOW_STATIC_CODEC_ROOT=%s\n' "$codec_root" >> "$GITHUB_ENV"
+        printf 'CPPFLAGS=%s\n' "-I$codec_root/include ${CPPFLAGS:-}" >> "$GITHUB_ENV"
+        printf 'LDFLAGS=%s\n' "-L$codec_root/lib ${LDFLAGS:-}" >> "$GITHUB_ENV"
+
     - name: Cache uv dependency downloads and builds
       id: python-cache
       if: inputs.toolchain != 'node' && inputs.cache-python == 'true' && inputs.save-python-cache == 'true' && (inputs.extras != '' || inputs.test-environment == 'true')
@@ -183,11 +207,11 @@ runs:
         # to the lock (keeps lock-required wheels, drops superseded pins), so
         # both variants carry the same content contract. built has its own
         # namespace and is always pruned to source-built wheels before saving.
-        key: setup-pm-uv-v4-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        key: setup-pm-uv-v5-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
 
         # Isolated writes also need a distinct prefix: production's broad
         # fallback must not restore a smoke run's partial dependency set.
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v4-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v5-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     - name: Restore uv dependency downloads and builds
       id: python-cache-restore
@@ -195,8 +219,8 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.install.outputs.uv-cache-path }}
-        key: setup-pm-uv-v4-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
-        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v4-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
+        key: setup-pm-uv-v5-${{ inputs.cache-suffix || 'production' }}${{ inputs.python-cache-contents == 'built' && '-built' || '' }}-${{ steps.prepare.outputs.target }}-${{ steps.prepare.outputs.os-version }}-${{ steps.prepare.outputs.python-version }}-${{ hashFiles(inputs.python-cache-dependency-glob) || 'no-dependency-glob' }}
+        restore-keys: ${{ inputs.cache-suffix == '' && format('setup-pm-uv-v5-production{0}-{1}-{2}-{3}-', inputs.python-cache-contents == 'built' && '-built' || '', steps.prepare.outputs.target, steps.prepare.outputs.os-version, steps.prepare.outputs.python-version) || '' }}
 
     # Post steps run in reverse registration order: prune before cache save.
     - name: Register uv cache pruning
@@ -285,22 +309,6 @@ runs:
         sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
           libjpeg-dev libwebp-dev zlib1g-dev
 
-    - name: Install macOS Pillow build dependencies
-      if: >-
-        runner.os == 'macOS' &&
-        inputs.toolchain != 'node' &&
-        (inputs.extras != '' || inputs.test-environment == 'true')
-      shell: bash
-      env:
-        HOMEBREW_NO_AUTO_UPDATE: '1'
-        HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      run: |
-        set -euo pipefail
-        # The macOS SDK supplies zlib. Pillow searches Homebrew for the other codecs.
-        for formula in jpeg-turbo webp; do
-          brew --prefix --installed "$formula" >/dev/null 2>&1 || brew install --force-bottle "$formula"
-        done
-
     - name: Install the requested Python dependencies through PM
       id: dependencies
       if: (inputs.extras != '' || inputs.test-environment == 'true') && steps.dependencies-warm.outcome != 'success'
@@ -315,6 +323,20 @@ runs:
         if [ "$_PM_TEST_ENVIRONMENT" = true ]; then args+=(--test-environment); fi
         "$HERMES_PYTHON" -S "$_PM_ACTION/../../../scripts/ci/setup_toolchain.py" dependencies \
           --toolchain "$_PM_TOOLCHAIN" --extras "$_PM_EXTRAS" --home "$HERMES_HOME" "${args[@]}"
+
+    - name: Verify macOS Pillow codec portability
+      if: >-
+        runner.os == 'macOS' &&
+        inputs.toolchain != 'node' &&
+        (inputs.extras != '' || inputs.test-environment == 'true')
+      shell: bash
+      env:
+        _PM_ACTION: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        python_path='${{ steps.dependencies.outputs.python-path || steps.dependencies-warm.outputs.python-path }}'
+        test -n "$python_path"
+        "$python_path" "$_PM_ACTION/../../../scripts/ci/check_pillow_macos_portability.py" "$python_path"
 
     - name: Log PM cache restore results and save policy
       if: always()
