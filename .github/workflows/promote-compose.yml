@@ -25,11 +25,11 @@ permissions:
 
 jobs:
   promote:
-    uses: batumilove/hermes-ops/.github/workflows/compose-deploy.yml@9e5ccdabc047d5b46e5a12ca9e41fdacd9bce3b8
+    uses: batumilove/hermes-ops/.github/workflows/compose-deploy.yml@87e078e829ce2c0c6f7edbf1091dfac85ce633e0
     with:
       environment: ${{ inputs.environment }}
       operation: ${{ inputs.operation }}
       image_digest: ${{ inputs.image_digest }}
       source_sha: ${{ inputs.source_sha }}
-      ops_sha: 9e5ccdabc047d5b46e5a12ca9e41fdacd9bce3b8
+      ops_sha: 87e078e829ce2c0c6f7edbf1091dfac85ce633e0
     secrets: inherit
