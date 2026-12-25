@@ -14,7 +14,7 @@ def test_linked_paths_parses_otool_output(monkeypatch, tmp_path):
     assert guard.linked_paths(extension) == ("/usr/lib/libSystem.B.dylib",)
 
 
-def test_check_rejects_homebrew_dependency(monkeypatch, tmp_path):
+def test_check_rejects_nonportable_dependency(monkeypatch, tmp_path):
     from scripts.ci import check_pillow_macos_portability as guard
 
     extensions = [tmp_path / "_imaging.so", tmp_path / "_webp.so"]
@@ -28,5 +28,18 @@ def test_check_rejects_homebrew_dependency(monkeypatch, tmp_path):
 
     import pytest
 
-    with pytest.raises(RuntimeError, match="Homebrew"):
+    with pytest.raises(RuntimeError, match="non-portable"):
         guard.check("python")
+
+
+def test_extension_paths_requires_jpeg_and_webp(monkeypatch):
+    from scripts.ci import check_pillow_macos_portability as guard
+
+    class Result:
+        stdout = "/tmp/_imaging.cpython-314-darwin.so\n"
+
+    monkeypatch.setattr(guard.subprocess, "run", lambda *args, **kwargs: Result())
+    import pytest
+
+    with pytest.raises(RuntimeError, match="JPEG/WebP"):
+        guard._extension_paths("python")

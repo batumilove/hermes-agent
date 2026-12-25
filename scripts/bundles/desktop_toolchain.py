@@ -111,7 +111,7 @@ def prepare_tools(source: Path, work: Path, cache: Path,
     source, work, cache = source.resolve(), work.resolve(), cache.resolve()
     if store_root() != cache / "tools":
         raise ValueError("desktop tools require the isolated preparation worker")
-    prepared = dict(env)
+    prepared = _configure_macos_pillow(dict(env), cache)
     if pm.current_target() == "win32-arm64":
         from pm.native_build import prepare_windows_environment
 
@@ -135,6 +135,36 @@ def prepare_tools(source: Path, work: Path, cache: Path,
     prepared.update({"HERMES_PYTHON": str(binaries["python"]), "HERMES_NODE": str(binaries["node"]),
                      "UV_CACHE_DIR": str(uv_cache)})
     return binaries["python"], binaries["node"], prepared
+
+
+def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
+    """Stage portable Pillow codec inputs for macOS payload builds."""
+    import pm
+
+    if not pm.current_target().startswith("darwin"):
+        return env
+    from scripts.ci.stage_macos_pillow_codecs import brew_prefix, stage
+
+    brew = shutil.which("brew", path=env.get("PATH"))
+    if brew is None:
+        raise RuntimeError("macOS Pillow builds require Homebrew for jpeg-turbo and webp")
+    for formula in ("jpeg-turbo", "webp"):
+        probe = subprocess.run([brew, "--prefix", "--installed", formula],
+                               capture_output=True, text=True, encoding="utf-8",
+                               stdin=subprocess.DEVNULL, timeout=30, check=False)
+        if probe.returncode:
+            subprocess.run([brew, "install", "--force-bottle", formula], check=True,
+                           stdin=subprocess.DEVNULL, timeout=600)
+    codec_root = cache / "macos-pillow-codecs"
+    stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root)
+    config = cache / "macos-pillow-uv.toml"
+    config.write_text(
+        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable" } }\n',
+        encoding="utf-8")
+    env["UV_CONFIG_FILE"] = str(config)
+    env["CPPFLAGS"] = f"-I{codec_root / 'include'} {env.get('CPPFLAGS', '')}".strip()
+    env["LDFLAGS"] = f"-L{codec_root / 'lib'} {env.get('LDFLAGS', '')}".strip()
+    return env
 
 
 def short_alias(directory: Path, link: Path) -> Path:

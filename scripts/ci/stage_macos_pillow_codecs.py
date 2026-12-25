@@ -5,6 +5,10 @@ linked to them carries the formula prefix in its load commands.  Desktop and
 clean-platform installs must run without Homebrew, so macOS dependency setup
 copies the formula's static archives and headers into a job-owned directory and
 puts that directory first in Pillow's search path.
+
+The cache recipe is versioned in ``.github/actions/setup-pm/action.yml``. Bump
+that cache namespace when this staging layout or the pinned Pillow build inputs
+change, since uv cannot hash these environment variables.
 """
 from __future__ import annotations
 
@@ -30,8 +34,9 @@ def brew_prefix(formula: str) -> Path:
             text=True,
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
+            timeout=30,
         )
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"unable to resolve Homebrew prefix for {formula}") from exc
     prefix = Path(result.stdout.strip())
     if not prefix.is_dir():
@@ -88,12 +93,11 @@ def stage(*, jpeg_prefix: Path, webp_prefix: Path, out: Path) -> Path:
             text=True,
             encoding="utf-8",
             stdin=subprocess.DEVNULL,
+            timeout=120,
         )
-    except (OSError, subprocess.CalledProcessError) as exc:
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError("unable to combine static WebP codec archives") from exc
     combined.replace(lib / "libwebp.a")
-    (lib / WEBP_SUPPORT_ARCHIVE).unlink()
-
     return out
 
 

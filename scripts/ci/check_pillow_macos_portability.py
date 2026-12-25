@@ -1,4 +1,4 @@
-"""Reject Pillow extensions that retain a Homebrew codec load command."""
+"""Reject Pillow extensions that retain non-portable macOS load commands."""
 from __future__ import annotations
 
 import argparse
@@ -7,19 +7,23 @@ import subprocess
 import sys
 
 
-FORBIDDEN_PREFIXES = ("/opt/homebrew/", "/usr/local/opt/", "/usr/local/Cellar/")
-EXTENSIONS = ("_imaging", "_webp")
+PORTABLE_PREFIXES = ("/usr/lib/", "/System/", "@rpath/", "@loader_path/", "@executable_path/")
+REQUIRED_EXTENSIONS = {"_imaging", "_webp"}
 
 
 def _extension_paths(python: str) -> list[Path]:
     code = (
-        "import importlib.util, pathlib; "
-        "names = ('PIL._imaging', 'PIL._webp'); "
-        "print('\\n'.join(str(pathlib.Path(importlib.util.find_spec(name).origin)) for name in names))"
+        "import pathlib, PIL; "
+        "print('\\n'.join(str(path) for path in sorted(pathlib.Path(PIL.__file__).parent.glob('*.so'))))"
     )
-    result = subprocess.run([python, "-c", code], check=True, capture_output=True, text=True)
+    try:
+        result = subprocess.run([python, "-c", code], check=True, capture_output=True, text=True, encoding="utf-8",
+                                stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError("unable to locate Pillow extension modules") from exc
     paths = [Path(line) for line in result.stdout.splitlines() if line]
-    if len(paths) != len(EXTENSIONS) or any(not path.is_file() for path in paths):
+    names = {path.stem.split(".", 1)[0] for path in paths}
+    if not REQUIRED_EXTENSIONS <= names or any(not path.is_file() for path in paths):
         raise RuntimeError("Pillow JPEG/WebP extension modules are not installed")
     return paths
 
@@ -28,8 +32,9 @@ def linked_paths(extension: Path) -> tuple[str, ...]:
     """Return the dylib paths reported by macOS's ``otool`` for *extension*."""
     try:
         result = subprocess.run(["otool", "-L", str(extension)], check=True,
-                                capture_output=True, text=True)
-    except (OSError, subprocess.CalledProcessError) as exc:
+                                capture_output=True, text=True, encoding="utf-8",
+                                stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"unable to inspect Pillow extension {extension}") from exc
     return tuple(line.strip().split(" ", 1)[0] for line in result.stdout.splitlines()[1:] if line.strip())
 
@@ -38,10 +43,10 @@ def check(python: str) -> None:
     failures: list[str] = []
     for extension in _extension_paths(python):
         for dependency in linked_paths(extension):
-            if dependency.startswith(FORBIDDEN_PREFIXES) or "/Cellar/" in dependency:
+            if not dependency.startswith(PORTABLE_PREFIXES):
                 failures.append(f"{extension}: {dependency}")
     if failures:
-        raise RuntimeError("Pillow extensions retain Homebrew dependencies:\n" + "\n".join(failures))
+        raise RuntimeError("Pillow extensions retain non-portable dependencies:\n" + "\n".join(failures))
 
 
 def main() -> None:

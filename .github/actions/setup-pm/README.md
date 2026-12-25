@@ -36,7 +36,9 @@ runs under x64 emulation. A disposable command environment supplies the missing
 For Python dependencies, the action exports `HERMES_PYTHON` and `VIRTUAL_ENV`.
 Use `scripts/run_tests.sh`; do not activate `.venv`. The environment belongs to
 PM under the runner's temporary home, not the checkout. No installer executable
-or `UV_*` policy variables are exposed. Tool-only jobs can prepare small isolated
+or persistent `UV_*` policy variables are exposed. macOS Pillow builds use a
+temporary `UV_CONFIG_FILE` to disable optional TIFF and XCB probes that would
+otherwise retain runner-only dylibs. Tool-only jobs can prepare small isolated
 CI environments with `python -m scripts.ci.python_packages package==version`.
 This exports the selected Python and tool entrypoints for subsequent steps;
 append `-- -m module ...` to run a Python command directly and preserve its exit
@@ -45,11 +47,14 @@ and compiler, such as OpenSSL for Windows ARM64 cryptography.
 For the pinned Pillow source, dependency jobs install JPEG, WebP and zlib
 headers on Linux. On macOS they use the SDK's zlib, install missing Homebrew
 bottles for `jpeg-turbo` and `webp`, then stage only those formulas' static
-archives before the dependency build. The staging directory is first in
+archives before the dependency build. Optional TIFF and XCB probing is disabled
+for this macOS build because those runner libraries are not needed by Hermes.
+The staging directory is first in
 `CPPFLAGS` and `LDFLAGS`, so Pillow extensions do not retain Homebrew dylib
 load commands and remain usable on a clean Mac. The action runs `otool -L`
 against the installed `_imaging` and `_webp` extensions before the dependency
-step completes.
+step completes. The same staging and build settings are applied by the native
+payload builder, so desktop and standalone payloads receive the same guarantee.
 
 ## Caches
 
@@ -63,7 +68,7 @@ The official, SHA-pinned `actions/cache` transports three independent caches:
 
 The tools cache uses an exact key. Production uv and Node caches also allow
 prefix matches across lockfile changes. Both the uv key and its fallback
-use v5 to exclude older Pillow wheels built without WebP or with dynamic codec
+use v6 to exclude older Pillow wheels built without WebP or with dynamic codec
 dependencies. When native build
 inputs change, update both prefixes together.
 
@@ -104,7 +109,7 @@ unpacking the cache costs more than downloading it: the teardown prune runs `uv 
 prune --ci` before the lock-exact pass, so the cache keeps only wheels built from source
 and uv fetches every published wheel again. `built` always prunes before saving,
 whatever `prune-python-cache` says. Built caches live under their own key
-(`setup-pm-uv-v5-production-built-…`), so a `lock` consumer never restores one. The
+(`setup-pm-uv-v6-production-built-…`), so a `lock` consumer never restores one. The
 Windows ARM64 OS tests use it: the full cache took ~45 s to restore there, the
 published wheels ~5 s to fetch. On Windows ARM64 an exact hit, or in a restore-only
 run (`save-python-cache: 'false'`, the pull-request default) any restore including a

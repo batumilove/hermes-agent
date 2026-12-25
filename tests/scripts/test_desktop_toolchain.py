@@ -231,6 +231,7 @@ def test_prepare_tools_uses_pm_native_pins_and_separate_cache(tmp_path, monkeypa
     monkeypatch.setattr(pm, "ensure", ensure)
     monkeypatch.setattr(pm, "installed_package", lambda name: SimpleNamespace(binary=bins[name]))
     monkeypatch.setattr(pm, "env_for", lambda *names, base_env: {**base_env, "PATH": "pm-tools"})
+    monkeypatch.setattr(desktop_toolchain, "_configure_macos_pillow", lambda value, _cache: value)
     monkeypatch.setattr(native_build, "prepare_windows_environment", native)
     monkeypatch.setattr(desktop_toolchain, "native_cache_path", lambda cache, env: cache / "python/runtime/native-identity",
                         raising=False)
@@ -252,6 +253,44 @@ def test_prepare_tools_uses_pm_native_pins_and_separate_cache(tmp_path, monkeypa
         assert prepared["OPENSSL_DIR"] == str(cache / "native/openssl")
     else:
         assert native_calls == []
+
+
+def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
+    import pm
+    from scripts.bundles import desktop_toolchain
+    from scripts.ci import stage_macos_pillow_codecs as codecs
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    env = {"PATH": os.defpath, "CPPFLAGS": "-DKEEP", "LDFLAGS": "-Lkeep"}
+    monkeypatch.setattr(pm, "current_target", lambda: "darwin-arm64")
+    monkeypatch.setattr(desktop_toolchain.shutil, "which", lambda name, path: "/opt/homebrew/bin/brew")
+    monkeypatch.setattr(
+        desktop_toolchain.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0),
+    )
+    prefixes = {formula: tmp_path / formula for formula in ("jpeg-turbo", "webp")}
+    monkeypatch.setattr(codecs, "brew_prefix", lambda formula: prefixes[formula])
+    staged = []
+    monkeypatch.setattr(
+        codecs,
+        "stage",
+        lambda **kwargs: staged.append(kwargs) or kwargs["out"],
+    )
+
+    prepared = desktop_toolchain._configure_macos_pillow(env, cache)
+
+    assert staged == [{"jpeg_prefix": prefixes["jpeg-turbo"],
+                      "webp_prefix": prefixes["webp"],
+                      "out": cache / "macos-pillow-codecs"}]
+    assert prepared["CPPFLAGS"] == f"-I{cache / 'macos-pillow-codecs/include'} -DKEEP"
+    assert prepared["LDFLAGS"] == f"-L{cache / 'macos-pillow-codecs/lib'} -Lkeep"
+    config = cache / "macos-pillow-uv.toml"
+    assert prepared["UV_CONFIG_FILE"] == str(config)
+    assert config.read_text(encoding="utf-8") == (
+        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable" } }\n'
+    )
 
 
 @pytest.mark.platforms("linux", "macos", "windows")

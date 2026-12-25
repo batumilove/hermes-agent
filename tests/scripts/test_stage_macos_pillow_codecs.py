@@ -17,7 +17,7 @@ def _formula(tmp_path: Path, name: str, headers: tuple[str, ...], archives: tupl
     return root
 
 
-def test_stage_copies_only_portable_headers_and_static_archives(tmp_path):
+def test_stage_copies_only_portable_headers_and_static_archives(tmp_path, monkeypatch):
     from scripts.ci import stage_macos_pillow_codecs as codecs
     from scripts.ci.stage_macos_pillow_codecs import (
         JPEG_ARCHIVES,
@@ -30,27 +30,28 @@ def test_stage_copies_only_portable_headers_and_static_archives(tmp_path):
     webp_headers = ("decode.h", "encode.h", "mux.h", "demux.h", "types.h")
     jpeg = _formula(tmp_path, "jpeg", JPEG_HEADERS, JPEG_ARCHIVES)
     webp = _formula(tmp_path, "webp", webp_headers, (*WEBP_ARCHIVES, WEBP_SUPPORT_ARCHIVE))
+    commands = []
     def combine(command, **_kwargs):
+        commands.append(command)
         output = Path(command[command.index("-o") + 1])
         output.write_bytes(b"combined-webp")
 
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(codecs.subprocess, "run", combine)
-    try:
-        out = stage(jpeg_prefix=jpeg, webp_prefix=webp, out=tmp_path / "staged")
-    finally:
-        monkeypatch.undo()
+    out = stage(jpeg_prefix=jpeg, webp_prefix=webp, out=tmp_path / "staged")
 
     assert out == tmp_path / "staged"
     assert sorted(path.relative_to(out).as_posix() for path in out.rglob("*") if path.is_file()) == sorted(
         [*(f"include/{name}" for name in JPEG_HEADERS),
          *(f"include/webp/{name}" for name in webp_headers),
          *(f"lib/{name}" for name in JPEG_ARCHIVES),
-         *(f"lib/{name}" for name in WEBP_ARCHIVES)]
-    )
+         *(f"lib/{name}" for name in WEBP_ARCHIVES), f"lib/{WEBP_SUPPORT_ARCHIVE}"])
     assert (out / "lib/libjpeg.a").read_bytes() == b"libjpeg.a"
     assert (out / "lib/libwebp.a").read_bytes() == b"combined-webp"
-    assert not (out / "lib/libsharpyuv.a").exists()
+    assert (out / "lib/libsharpyuv.a").read_bytes() == b"libsharpyuv.a"
+
+    command = commands[0]
+    assert command[:4] == ["libtool", "-static", "-o", str(out / "lib/libwebp-combined.a")]
+    assert command[-2:] == [str(out / "lib/libwebp.a"), str(out / "lib/libsharpyuv.a")]
 
 
 def test_stage_refuses_missing_static_archive(tmp_path):
