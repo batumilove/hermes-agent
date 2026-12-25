@@ -59,9 +59,9 @@ it('only dependency-carrying callers touch the uv cache', () => {
   expect(evaluate(cached.if, { inputs: { ...saving, extras: '', 'test-environment': 'true' } })).toBe(true)
   // Neither an exact hit nor a prefix fallback may restore a pre-WebP wheel.
   const namespace = "${{ inputs.cache-suffix || 'production' }}"
-  expect(cached.with.key.replace(namespace, 'production')).toMatch(/^setup-pm-uv-v6-production/)
-  expect(cached.with.key.replace(namespace, 'smoke-42-1')).toMatch(/^setup-pm-uv-v6-smoke-42-1/)
-  expect(cached.with['restore-keys']).toContain("format('setup-pm-uv-v6-production{0}-")
+  expect(cached.with.key.replace(namespace, 'production')).toMatch(/^setup-pm-uv-v7-production/)
+  expect(cached.with.key.replace(namespace, 'smoke-42-1')).toMatch(/^setup-pm-uv-v7-smoke-42-1/)
+  expect(cached.with['restore-keys']).toContain("format('setup-pm-uv-v7-production{0}-")
   expect(cached.with['restore-keys']).toContain("inputs.cache-suffix == ''")
 })
 

@@ -289,7 +289,7 @@ def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
     config = cache / "macos-pillow-uv.toml"
     assert prepared["UV_CONFIG_FILE"] == str(config)
     assert config.read_text(encoding="utf-8") == (
-        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable" } }\n'
+        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable", freetype = "disable", lcms = "disable", raqm = "disable", jpeg2000 = "disable", imagequant = "disable", avif = "disable" } }\n'
     )
 
 

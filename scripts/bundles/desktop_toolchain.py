@@ -159,7 +159,7 @@ def _configure_macos_pillow(env: dict[str, str], cache: Path) -> dict[str, str]:
     stage(jpeg_prefix=brew_prefix("jpeg-turbo"), webp_prefix=brew_prefix("webp"), out=codec_root)
     config = cache / "macos-pillow-uv.toml"
     config.write_text(
-        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable" } }\n',
+        'config-settings-package = { pillow = { tiff = "disable", xcb = "disable", freetype = "disable", lcms = "disable", raqm = "disable", jpeg2000 = "disable", imagequant = "disable", avif = "disable" } }\n',
         encoding="utf-8")
     env["UV_CONFIG_FILE"] = str(config)
     env["CPPFLAGS"] = f"-I{codec_root / 'include'} {env.get('CPPFLAGS', '')}".strip()
