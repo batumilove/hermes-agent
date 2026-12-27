@@ -39,9 +39,12 @@ names the verification still owed and is intentional: do not enable auto-merge, 
 not supersede the batch with a newer import, and do not treat an open draft across
 runs as stale. Record the verification evidence in the PR body and lift the hold
 there before normal required checks and review decide landing. Worked example:
-[#717](https://github.com/batumilove/hermes-agent/pull/717) holds the reconciliation
+[#717](https://github.com/batumilove/hermes-agent/pull/717) held the reconciliation
 through `c73b0bd33bd9` pending portable Pillow-fix verification
-(`GHSA-rr9w-vmjp-9cg9`), macOS ARM64/offline rebuild and browser integration checks.
+(`GHSA-rr9w-vmjp-9cg9`) and cross-architecture native bundle proof; after all four
+PM Bundle targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) passed
+and the hold was cleared in the PR body, it was squash-landed as `d21744893` on
+2026-12-27.
 
 ## Daily sync and conflict recovery
 
