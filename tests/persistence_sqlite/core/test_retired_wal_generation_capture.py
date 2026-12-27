@@ -27,7 +27,8 @@ from persistence.sqlite._registry import release_or_close
 from persistence.sqlite._state.errors import DeletedWalGenerationError
 from persistence.sqlite.conversation._store.messages import append_message
 from tests.persistence_sqlite.core._wal_generation import (
-    gateway_writer, integrity_ok_conn, lose_sidecars, make_db, pin_wal, require_wal, write_second_generation,
+    checkpoint_history, gateway_writer, integrity_ok_conn, lose_sidecars, make_db, pin_wal, require_wal,
+    write_second_generation,
 )
 
 FD_DIRECTORY = "/proc/self/fd" if sys.platform.startswith("linux") else "/dev/fd"
@@ -58,7 +59,7 @@ def _descriptor_contents(fd: int) -> bytes:
 def _wal_only_sentinel(db: StoreHolder, session_id: str) -> str:
     """Checkpoint history, then commit one row that lives only in the WAL."""
     db._conn.execute("PRAGMA wal_autocheckpoint=0")
-    db._try_wal_checkpoint()
+    checkpoint_history(db)
     sentinel = "committed only in the retired WAL " + "x" * 3000
     append_message(db, session_id, role="assistant", content=sentinel)
     return sentinel
