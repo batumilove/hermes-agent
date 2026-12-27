@@ -2089,7 +2089,6 @@ patches:
   - tests/test_gateway_routing_reconcile.py
   - gateway/session_persistence.py
   - tests/gateway/test_legacy_session_owner_backfill.py
-  - tests/persistence_sqlite/conversation_store/test_compression_created_source.py
   - gateway/session_routing_state.py
   - gateway/session_lifecycle.py
   - gateway/session_retained.py
@@ -2105,6 +2104,7 @@ patches:
   - tests/contracts/_reference/gateway/routing.py
   - tests/contracts/gateway/test_routing_delta_delete_contract.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_legacy_session_owner_backfill.py tests/persistence_sqlite/conversation_store/test_compression_created_source.py
   - scripts/run_tests.sh tests/contracts/gateway/test_routing_delta_delete_contract.py tests/persistence_sqlite/gateway/test_routing_replace_delta.py
     tests/persistence_sqlite/gateway/test_routing_delete.py tests/persistence_sqlite/gateway/test_routing_structural_writes.py
   - scripts/run_tests.sh tests/test_gateway_routing_reconcile.py tests/gateway/test_routing_save_fast_path.py
@@ -4384,6 +4384,7 @@ patches:
   - tests/gateway/test_session_cron.py
   - tests/persistence_sqlite/authority/test_model_resumption.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_api_run_if_busy.py tests/gateway/test_session_authority_returned_stop.py tests/gateway/test_prompt_queued_controls.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_model_resumption.py tests/gateway/test_session_authority.py tests/gateway/test_session_cron.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_effects.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py

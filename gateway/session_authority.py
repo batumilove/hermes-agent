@@ -22,14 +22,13 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
+from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_input_cancel, session_queue_hold
+from gateway import session_continuity, session_input_cancel, session_queue_hold, session_resumption
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
-from gateway.session_persistence import (
-    authority_persistence, backfill_legacy_session_owners, backfill_compression_created_sources,
-)
+from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
 from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
@@ -59,12 +58,6 @@ messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('mess
 # The reader doesn't yet know which profile (and hence route epoch) owns a relay frame.
 # Order arrivals and stops on one clock, then compare only against the resolved route.
 route_order = count(1)
-
-
-def _claim_map(authority):
-    """Use the live claim map even when empty. Partial authorities may have none."""
-    claims = getattr(authority, 'claims', None)
-    return {} if claims is None else claims
 
 
 def admission_row(record):
@@ -1308,8 +1301,8 @@ class SessionAuthority:
         if before is not None and before.status == 'unknown':
             # The lost turn's plan advances over its verified evidence before the admission settles: once terminal
             # its plan is held published, and a plan boot's budget deferred would never be resumed otherwise.
-            from gateway.session_continuity import effect_readbacks, resume_admission_plan
-            await asyncio.to_thread(resume_admission_plan, store, self.epoch, admission_id, generation, readbacks_for=effect_readbacks)
+            await asyncio.to_thread(session_continuity.resume_admission_plan, store, self.epoch, admission_id, generation,
+                                    readbacks_for=session_continuity.effect_readbacks)
         prepared = None
         if captured is not None and group:
             from gateway.session_results import prepare_result
@@ -1375,38 +1368,42 @@ class SessionAuthority:
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
-        live, agent = self.sessions[ref.session_id], None
+        live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                if adopted_generation != generation:
-                    # After execution returns, the route's agent may already belong to the next turn.
-                    returned = (live.event_stream.execution.get('execution_generation') == generation
-                                and self.executing.get(ref.session_id) != generation)
+                returned = self._execution_returned(ref, generation)
+                # A returned turn's finished agent is not stopped, only the children it registered
+                # (background reviews, plugin forks), which can outlive its turn.
+                parent = agent if returned and adopted_generation == generation else None
+                if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
                         # An agent adopted later for this exact generation must consume the pending Stop.
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                # Read here: once the lock is released the turn's adoption may consume both latches.
+                stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
-        from agent.interrupt_compat import request_hard_interrupt
+        from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if parent is not None:
+            request_children_hard_interrupt(parent)
         try:
             if on_stopped is not None:
-                on_stopped()  # Arm synchronously before either persistence operation can yield.
+                on_stopped(stopped)  # Report the latch before either persistence operation can yield.
             if handle.execution_state == 'running':
                 from gateway.session_managed_worker import wait_for_hold_stop
                 await wait_for_hold_stop(self, ref.session_id, generation)
         finally:
-            from gateway.session_resumption import prevent_resumption
-            await prevent_resumption(self, ref, generation)
+            await session_resumption.prevent_resumption(self, ref, generation)
         return self._handle(ref)
 
     async def _classic_turn_holds(self, route):
@@ -1437,12 +1434,25 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
+    def _execution_returned(self, ref, generation):
+        """This generation's claim has stored its result (``pending_results``, kept until settlement
+        commits), adopted or not: a Stop or steer has no live turn to reach, and the route's agent may
+        already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
+        awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
+        stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
+        execution = self.sessions[ref.session_id].event_stream.execution
+        return (execution.get('execution_generation') == generation
+                and execution.get('admission_id') in self.pending_results)
+
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
         latched for the agent this generation adopts (adopt_agent, under the same lock):
-        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing."""
+        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
+        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
+        if self._execution_returned(ref, generation):
+            return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
@@ -1687,7 +1697,7 @@ class SessionAuthority:
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
-                _claim_map(self)[ref.session_id] = (row['admission_id'], row['generation'])
+                session_resumption.claim_map(self)[ref.session_id] = (row['admission_id'], row['generation'])
                 from gateway.session_automation import admission_display
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
@@ -1847,7 +1857,7 @@ class SessionAuthority:
             finally:
                 with live.event_stream.lock:
                     self.executing.pop(ref.session_id, None)
-                    _claim_map(self).pop(ref.session_id, None)
+                    session_resumption.claim_map(self).pop(ref.session_id, None)
         except ManagedExecutionUnknown:
             with live.event_stream.lock:
                 live.event_stream.execution = {}
@@ -1954,19 +1964,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await asyncio.to_thread(reconcile_owner_prompts, persistence, epoch)  # no earlier owner's consent survives
     # Hot-serve builds a profile while the loop serves the others: both writes stay off it.
     await persistence.aio.admissions.recover(epoch=epoch)
-    # Every lost turn's plan advances over its verified evidence (completed children become artifacts) before any
-    # admission settles: a person's lost turn stays their barrier either way. Off the loop: one write per step, on a
-    # budget, and a store failure there is logged and never holds up boot.
-    from gateway.session_continuity import continuity_at_boot, effect_readbacks, log_continuity_metrics, resume_recovered_plans, set_dispatch_hook
-    await continuity_at_boot(resume_recovered_plans, persistence, epoch, readbacks_for=effect_readbacks)
-    from gateway.session_resumption import resume_waiting_turns
-    await continuity_at_boot(resume_waiting_turns, persistence, epoch)
-    # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
-    # Calls release_admission_media (file stat/delete), so keep it off the shared store pool.
-    from gateway.session_unattended_unknown import settle_recovered_unattended
-    await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
-    await continuity_at_boot(persistence.checkpoints.prune)  # plans of terminal or retired admissions past retention
-    await continuity_at_boot(log_continuity_metrics, persistence)  # the acceptance counters, once per boot
+    await session_resumption.recover_interrupted_turns(persistence, epoch)
     await persistence.aio.call(backfill_legacy_session_owners, persistence)
     await persistence.aio.call(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts
@@ -1978,7 +1976,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority._loop = asyncio.get_running_loop()
     # A child this owner dispatches under a live claim joins that claim's continuity plan (classic turns; the
     # hook reads the authority's claim map on the dispatch thread and never vetoes a committed delegation).
-    set_dispatch_hook(store_key, persistence, epoch, authority.claims, resolve=authority.logical_owner)
+    session_continuity.set_dispatch_hook(store_key, persistence, epoch, authority.claims, resolve=authority.logical_owner)
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)
