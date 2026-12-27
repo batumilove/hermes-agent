@@ -4605,3 +4605,19 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_auto_update.py tests/hermes_cli/test_plugins_cadence.py tests/hermes_cli/test_plugins_check_updates.py tests/hermes_cli/test_plugins_provenance.py
   retirement: Remove when upstream tracks repository subdirectory installs with equivalent provenance,
     update checks, catalog preservation and attended update guidance.
+- id: pillow-macos-portability
+  kind: operations
+  rationale: Keep Pillow 13 builds portable across PM workers by forwarding build settings and staging static JPEG, WebP and libtiff codecs for macOS desktop bundles.
+  paths:
+  - pm/runtime.py
+  - scripts/bundles/desktop_toolchain.py
+  - scripts/bundles/native.py
+  - scripts/ci/check_pillow_macos_portability.py
+  - scripts/ci/stage_macos_pillow_codecs.py
+  - tests/pm/test_index_bridging.py
+  - tests/scripts/test_check_pillow_macos_portability.py
+  - tests/scripts/test_desktop_toolchain.py
+  - tests/scripts/test_stage_macos_pillow_codecs.py
+  tests:
+  - scripts/run_tests.sh tests/pm/test_index_bridging.py tests/scripts/test_check_pillow_macos_portability.py tests/scripts/test_desktop_toolchain.py tests/scripts/test_stage_macos_pillow_codecs.py
+  retirement: Remove when upstream forwards the same PM build settings and provides equivalent portable macOS Pillow codec staging and desktop bundle coverage.
