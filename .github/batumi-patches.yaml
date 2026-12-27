@@ -4605,3 +4605,29 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_auto_update.py tests/hermes_cli/test_plugins_cadence.py tests/hermes_cli/test_plugins_check_updates.py tests/hermes_cli/test_plugins_provenance.py
   retirement: Remove when upstream tracks repository subdirectory installs with equivalent provenance,
     update checks, catalog preservation and attended update guidance.
+- id: portable-pillow-macos-codecs
+  kind: operations
+  rationale: Stage static JPEG, WebP and TIFF codec archives for macOS Pillow source builds,
+    pass explicit PEP 517 build settings through the PM worker boundary, and verify installed
+    extensions carry only portable load commands. Keep clean macOS installs, desktop payloads
+    and native bundles free of Homebrew dylib dependencies.
+  paths:
+  - .github/actions/setup-pm/README.md
+  - .github/actions/setup-pm/action.yml
+  - pm/environment.py
+  - pm/runtime.py
+  - scripts/bundles/desktop_toolchain.py
+  - scripts/bundles/native.py
+  - scripts/ci/check_pillow_macos_portability.py
+  - scripts/ci/stage_macos_pillow_codecs.py
+  - tests-js/setup-pm-cache.test.mjs
+  - tests/pm/test_index_bridging.py
+  - tests/scripts/test_check_pillow_macos_portability.py
+  - tests/scripts/test_desktop_toolchain.py
+  - tests/scripts/test_stage_macos_pillow_codecs.py
+  tests:
+  - scripts/run_tests.sh tests/scripts/test_check_pillow_macos_portability.py tests/scripts/test_stage_macos_pillow_codecs.py
+  - scripts/run_tests.sh tests/scripts/test_desktop_toolchain.py tests/pm/test_index_bridging.py
+  - pnpm --dir tests-js exec vitest run setup-pm-cache.test.mjs
+  retirement: Remove when upstream builds portable Pillow macOS wheels or stages static codec
+    inputs and verifies extension load commands on clean hosts.
