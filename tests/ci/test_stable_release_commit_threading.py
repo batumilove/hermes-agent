@@ -169,6 +169,7 @@ CONTROLLER_REFERENCES = (
     ("key: visual-baselines-${{ github.ref_name }}", "restores main's baselines and never writes them for a stable run"),
     ("github.ref == 'refs/heads/main'",
      "the Nix store cache saves and purges from main only; a deploy/* push or PR run restores and never writes"),
+    ("GITHUB_SHA=$(git rev-parse HEAD)", "desktop-perf stamps each benchmarked checkout with its own commit"),
     ("inputs.ref == github.sha", "saves candidates only for the triggering commit, so a stable claim never writes"),
     ("(inputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && inputs.controller-sha",
      "smoke tests a staged channel or commit-claim artifact with the controller's scripts"),

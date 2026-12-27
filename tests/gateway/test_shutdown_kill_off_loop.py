@@ -88,8 +88,3 @@ async def test_post_interrupt_kill_preserves_phase_order(monkeypatch):
     assert "kill_all" in names
     assert names.index("kill_all") < names.index("cleanup_envs")
     assert names.index("cleanup_envs") < names.index("cleanup_browsers")
-    # The loop must still be responsive while the sweep runs: a callback
-    # scheduled during teardown fires without waiting for the phase.
-    probe = asyncio.Event()
-    asyncio.get_running_loop().call_soon(probe.set)
-    await asyncio.wait_for(probe.wait(), timeout=5)

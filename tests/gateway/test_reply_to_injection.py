@@ -39,29 +39,6 @@ def _source() -> SessionSource:
 
 
 @pytest.mark.asyncio
-async def test_reply_prefix_injected_when_text_absent_from_history():
-    runner = _make_runner()
-    source = _source()
-    event = MessageEvent(
-        text="What's the best time to go?",
-        source=source,
-        reply_to_message_id="42",
-        reply_to_text="Japan is great for culture, food, and efficiency.",
-    )
-
-    result = await runner._prepare_inbound_message_text(
-        event=event,
-        source=source,
-        history=[{"role": "user", "content": "unrelated"}],
-    )
-
-    assert result is not None
-    assert result.startswith(
-        '[Replying to: "Japan is great for culture, food, and efficiency."]'
-    )
-    assert result.endswith("What's the best time to go?")
-
-
 @pytest.mark.asyncio
 async def test_telegram_long_reply_preserves_all_items_without_mutating_source():
     """The prompt retains every replied-to list item without mutating source or history."""

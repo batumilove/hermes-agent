@@ -122,6 +122,14 @@ def model_wait(agent):
             )
 
 
+def assistant_phase(agent, state, run_phase, run_tool_round, finish_text_response):
+    """Run a tool round under the recovery watchdog's tool-phase budget; a text response runs as-is."""
+    if state.assistant_message.tool_calls:
+        with tool_round(agent, state.assistant_message.tool_calls):
+            return run_phase(run_tool_round, agent, state)
+    return run_phase(finish_text_response, agent, state)
+
+
 @contextmanager
 def tool_round(agent, calls):
     """Classify the whole batch on the owner thread before concurrent workers can start."""

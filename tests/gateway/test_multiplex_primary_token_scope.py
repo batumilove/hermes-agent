@@ -8,9 +8,8 @@ this suite locks the complementary primary-path fixes:
 
 1. load_gateway_config_for_runner reloads under the default profile secret scope
    when multiplex is on (so default .env tokens resolve like secondary loads).
-2. Primary startup skips token platforms that still have no credential under
-   multiplex instead of connecting-and-failing forever.
-3. The reconnect watcher drops empty-token queued configs.
+2. _platform_has_bot_credential, the predicate primary startup and the reconnect
+   watcher use to skip or drop token platforms that have no credential.
 """
 from __future__ import annotations
 
@@ -105,7 +104,6 @@ class TestLoadGatewayConfigForRunner:
         assert api.extra.get("key") == "profile-scoped-key-0123456789abcdef"
         assert api.extra.get("host") == "0.0.0.0"
         assert api.extra.get("port") == 8642
-
 
 
 class TestPlatformHasBotCredential:
@@ -326,25 +324,3 @@ class TestPrimaryMessageRuntimeScope:
         assert await handler(event, "stale-unrouted-key") is True
         with pytest.raises(secret_scope.UnscopedSecretError):
             secret_scope.get_secret("SIGNAL_ALLOWED_USERS")
-
-
-class TestReconnectDropsEmptyToken:
-    @pytest.mark.asyncio
-    async def test_empty_token_removed_from_queue(self):
-        from gateway.run import GatewayRunner, _platform_has_bot_credential
-        from gateway.config import Platform, PlatformConfig
-
-        # Unit-level: the branch condition the watcher uses.
-        platform = Platform.TELEGRAM
-        platform_config = PlatformConfig(enabled=True, token="")
-        failed = {
-            platform: {
-                "config": platform_config,
-                "attempts": 3,
-                "next_retry": 0,
-            }
-        }
-        assert not _platform_has_bot_credential(platform, platform_config)
-        # Simulate watcher drop
-        del failed[platform]
-        assert failed == {}

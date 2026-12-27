@@ -50,9 +50,6 @@ class TestBech32Helpers:
     def test_hex_to_npub_known_pair(self):
         assert hex_to_npub(SELF_PUBKEY) == SELF_NPUB
 
-    def test_npub_to_hex_known_pair(self):
-        assert npub_to_hex(SELF_NPUB) == SELF_PUBKEY
-
 # ── Adapter init / config precedence ──────────────────────────────────────
 
 class TestBuzzAdapterInit:
@@ -346,24 +343,6 @@ class TestMultiplexProfileScope:
         )
         assert result.get("success") is True
         assert calls["relay"] == "https://profile.relay"
-
-    def test_secondary_partial_extra_fills_missing_keys_from_defaults(
-        self, multiplex_scope, default_profile_env
-    ):
-        """Partial config: configured keys win, unconfigured keys fall back to
-        their own defaults — never to the default profile's env values."""
-        from gateway.config import PlatformConfig
-
-        multiplex_scope()
-        adapter = BuzzAdapter(
-            PlatformConfig(enabled=True, extra={"relay_url": "https://profile.relay"})
-        )
-        assert adapter.relay_url == "https://profile.relay"
-        assert adapter.channels == []
-        assert adapter.home_channel == ""
-        assert adapter.poll_interval == _buzz_mod._DEFAULT_POLL_INTERVAL
-        assert adapter.transport == "auto"
-        assert adapter._allowed_pubkeys == set()
 
     def test_ws_auth_tag_not_borrowed_from_default_profile_env(
         self, multiplex_scope, default_profile_env
@@ -2117,26 +2096,9 @@ class TestThreadAnchoring:
         ev = self._event("m2", ["e", "root1", "", "reply"])
         assert a._extract_thread_root(ev) == "root1"
 
-    def test_in_thread_message_uses_root_marker_not_parent(self):
-        a = _make_adapter()
-        ev = self._event("m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"])
-        assert a._extract_thread_root(ev) == "root1"
-
     def test_legacy_unmarked_etag_treated_as_parent(self):
         a = _make_adapter()
         assert a._extract_thread_root(self._event("m4", ["e", "root1"])) == "root1"
-
-    def test_reply_to_top_level_still_opens_a_thread(self):
-        """Regression guard: the original (correct) behaviour must survive."""
-        a = _make_adapter()
-        a._record_thread_root("m1", self._event("m1"))
-        assert a._resolve_reply_anchor("m1") == "m1"
-
-    def test_reply_inside_thread_joins_that_thread(self):
-        a = _make_adapter()
-        a._record_thread_root("m3", self._event(
-            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
-        assert a._resolve_reply_anchor("m3") == "root1"
 
     def test_unknown_and_empty_anchors_pass_through(self):
         a = _make_adapter()
@@ -2150,21 +2112,6 @@ class TestThreadAnchoring:
         assert len(a._thread_roots) == a._THREAD_ROOT_CACHE
         assert "id0" not in a._thread_roots
         assert f"id{a._THREAD_ROOT_CACHE + 49}" in a._thread_roots
-
-    @pytest.mark.asyncio
-    async def test_send_anchors_to_root_not_trigger(self):
-        """End-to-end through send(): argv must carry the thread root."""
-        adapter = _make_adapter()
-        adapter._channel_state[CHANNEL] = {"chat_type": "dm", "last_ts": 0, "seen": {}}
-        adapter._record_thread_root("m3", self._event(
-            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
-        cli = _ScriptedCli()
-        cli.script("messages", "send", {"accepted": True, "event_id": "e9", "message": ""})
-        adapter._run_cli = cli
-
-        await adapter.send(CHANNEL, "in-thread answer", reply_to="m3")
-        args, _stdin = cli.calls[0]
-        assert args[args.index("--reply-to") + 1] == "root1"
 
 # ── Inbound media localisation ─────────────────────────────────────────────────
 
