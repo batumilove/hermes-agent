@@ -63,6 +63,26 @@ def lose_sidecars(db_path: Path, *, rename: bool) -> None:
             side.unlink()
 
 
+def checkpoint_history(db: StoreHolder) -> None:
+    """Synchronously checkpoint seeded history into state.db before sidecars are taken away.
+
+    Production's ``_try_wal_checkpoint`` schedules the PASSIVE checkpoint on a daemon
+    thread and returns immediately.  A test that is about to rename the ``-wal``/``-shm``
+    must wait for that worker: otherwise the second generation can open the database
+    before the seed rows reach the main file (an empty ``sessions`` table), or a late
+    worker checkpoint can race the second generation's write through the path and
+    corrupt the image.  Serialize with any worker, then run one checkpoint in this
+    thread so the call returning means the main file holds the seeded history.
+    """
+    db._try_wal_checkpoint()
+    worker = getattr(db, "_checkpoint_worker", None)
+    if worker is not None:
+        worker.join(timeout=30)
+        if worker.is_alive():
+            raise AssertionError("WAL checkpoint worker did not finish within 30s")
+    db._checkpoint_now()
+
+
 def write_second_generation(db_path: Path, n_rows: int) -> int:
     """From a process that does NOT already hold this db open, mint a fresh WAL generation through the path
     (as any non-hermes opener would), write ``n_rows`` messages and checkpoint them into the main file.
@@ -124,7 +144,13 @@ _GATEWAY_CHILD = textwrap.dedent(
     for sid in ("gw-0", "gw-1", "gw-2", "gw-3"):
         create_session(db, sid, "cli")
         append_message(db, sid, role="user", content="seed")
-    db._try_wal_checkpoint()  # history checkpointed into state.db, like a `sessions optimize` pass
+    db._try_wal_checkpoint()
+    _w = getattr(db, "_checkpoint_worker", None)
+    if _w is not None:
+        _w.join(timeout=30)
+        if _w.is_alive():
+            raise AssertionError("WAL checkpoint worker did not finish")
+    db._checkpoint_now()  # history checkpointed into state.db, like a `sessions optimize` pass
     db._conn.execute("PRAGMA wal_autocheckpoint=0")
     for sid in ("gw-0", "gw-1", "gw-2", "gw-3"):
         append_message(db, sid, role="assistant", content="uncheckpointed " + "x" * 3000)

@@ -1968,9 +1968,12 @@ patches:
   - tests/persistence_sqlite/core/test_database_pragmas.py
   - tests/persistence_sqlite/conversation_store/test_message_search.py
   - tests/persistence_sqlite/conversation_store/test_session_titles.py
+  - tests/persistence_sqlite/core/_wal_generation.py
+  - tests/persistence_sqlite/core/test_retired_wal_generation_capture.py
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_wal_checkpoint_no_writer_lock.py tests/persistence_sqlite/core/test_wal_checkpoint_strategy.py tests/persistence_sqlite/core/test_write_latency_logging.py
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/test_retired_wal_generation_capture.py
   retirement: Remove when upstream checkpoints outside the writer mutex with an equivalent worker/thread-safety
     contract.
 - id: gateway-context-engine-cache-lifecycle
