@@ -46,7 +46,7 @@ def _plan(store, claimed):
 
 
 def _identity(monkeypatch, target):
-    monkeypatch.setattr("agent.turn_explainers._file_mutation_identity", lambda path, task_id: str(target))
+    monkeypatch.setattr("agent.continuity_effects._file_mutation_identity", lambda path, task_id: str(target))
 
 
 def test_a_write_file_is_declared_before_it_runs_from_the_content_it_means_to_leave(seam, monkeypatch, tmp_path):

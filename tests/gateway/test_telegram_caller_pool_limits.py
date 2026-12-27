@@ -1,7 +1,22 @@
 import httpx
 
 import plugins.platforms.telegram.telegram_network as tnet
-from tests.gateway.test_telegram_fallback_pool_release import _factory
+
+
+class _RecordingTransport(httpx.AsyncBaseTransport):
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request, text="ok")
+
+    async def aclose(self) -> None:
+        pass
+
+
+def _factory(kwargs_log: list):
+    def factory(**kwargs):
+        kwargs_log.append(kwargs)
+        return _RecordingTransport()
+
+    return factory
 
 
 def test_caller_limits_win_over_pool_default(monkeypatch):
@@ -19,7 +34,7 @@ def test_caller_limits_win_over_pool_default(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(
-        tnet.httpx, "AsyncHTTPTransport", _factory({}, [], kwargs_log)
+        tnet.httpx, "AsyncHTTPTransport", _factory(kwargs_log)
     )
 
     custom_limits = httpx.Limits(

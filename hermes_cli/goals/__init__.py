@@ -9,6 +9,7 @@
   finishes its card), judged by ``manager``'s judge.
 - ``stall_recovery``: conservative stalled-goal detection (dry-run audit) and safe bounded recovery.
 - ``continuation``: durable pending goal continuation state and CAS persistence helpers.
+- ``rotation``: a judged goal or loop write that raced a rotating compression lands on the continuation.
 """
 from hermes_cli.goals.gates import GoalGate, run_gate
 from hermes_cli.goals.kanban_loop import (

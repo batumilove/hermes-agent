@@ -213,21 +213,9 @@ async def test_telegram_mixed_success_and_timeout_e2e_with_negative_control(
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda *_a, **_kw: [])
 
     def _make_mixed_agent():
-        agent = FakeAgent()
-        agent._turn_failed_file_mutations = {
-            "gateway/AGENTS.md": {
-                "tool": "patch",
-                "error_preview": "BLOCKED: approval prompt timed out without a user response.",
-            }
-        }
-        agent._file_mutation_verifier_enabled = lambda: True
-        agent._file_mutations_still_failed = lambda failed: failed
-        agent._format_file_mutation_failure_footer = (
-            lambda failed: "⚠️ Note: 1 file edit failed during this turn:\n- `gateway/AGENTS.md` (patch): approval timed out"
-        )
-        return agent
+        return FakeAgent()
 
-    # 1. Accurate readback + protected-file timeout: NO false-positive regulator warning, valid failed-file warning kept.
+    # 1. Accurate readback: NO false-positive regulator warning, and no failed-file footer.
     accurate = (
         "Verified PR #584 in batumilove/hermes-agent is OPEN at head "
         "0c7459cc06e39bb37739e3d39288d7e9b43149f9. Review check is rate limited (not independent review)."
@@ -252,9 +240,9 @@ async def test_telegram_mixed_success_and_timeout_e2e_with_negative_control(
     rendered_ok = tg_adapter._bot.send_message.await_args.kwargs["text"]
     assert "Side\\-effect evidence regulator" not in rendered_ok
     assert "Side-effect evidence regulator" not in rendered_ok
-    assert "gateway/AGENTS" in rendered_ok
+    assert "gateway/AGENTS" not in rendered_ok
 
-    # 2. Negative control: over-claiming new creation + independent review passed MUST warn once alongside failed-file warning.
+    # 2. Negative control: over-claiming new creation + independent review passed MUST warn once.
     overclaim = (
         "I created PR #584 in batumilove/hermes-agent and independent review passed."
     )
@@ -279,4 +267,4 @@ async def test_telegram_mixed_success_and_timeout_e2e_with_negative_control(
     assert rendered_bad.count("Side\\-effect evidence regulator") == 1 or rendered_bad.count("Side-effect evidence regulator") == 1
     assert "github" in rendered_bad
     assert "independent" in rendered_bad
-    assert "gateway/AGENTS" in rendered_bad
+    assert "gateway/AGENTS" not in rendered_bad

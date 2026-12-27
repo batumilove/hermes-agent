@@ -115,10 +115,10 @@ def test_windows_uv_cache_is_a_short_junction_into_the_transported_cache(tmp_pat
     link.parent.mkdir()
     assert short_alias(first, link) == link
     (link / "built").write_text("cached", encoding="utf-8")
-    assert (first / "built").read_text(encoding="utf-8") == "cached"
+    assert (first / "built").read_text(encoding="utf-8-sig") == "cached"
     short_alias(second, link)  # Re-preparing re-points the alias; cached bytes stay put.
     assert link.resolve() == second.resolve()
-    assert (first / "wheel").read_text(encoding="utf-8") == "kept"
+    assert (first / "wheel").read_text(encoding="utf-8-sig") == "kept"
 
 
 @pytest.mark.parametrize("exit_code", [0, 7])
@@ -231,6 +231,7 @@ def test_prepare_tools_uses_pm_native_pins_and_separate_cache(tmp_path, monkeypa
     monkeypatch.setattr(pm, "ensure", ensure)
     monkeypatch.setattr(pm, "installed_package", lambda name: SimpleNamespace(binary=bins[name]))
     monkeypatch.setattr(pm, "env_for", lambda *names, base_env: {**base_env, "PATH": "pm-tools"})
+    monkeypatch.setattr(desktop_toolchain, "_configure_macos_pillow", lambda value, _cache: value)
     monkeypatch.setattr(native_build, "prepare_windows_environment", native)
     monkeypatch.setattr(desktop_toolchain, "native_cache_path", lambda cache, env: cache / "python/runtime/native-identity",
                         raising=False)
@@ -252,6 +253,48 @@ def test_prepare_tools_uses_pm_native_pins_and_separate_cache(tmp_path, monkeypa
         assert prepared["OPENSSL_DIR"] == str(cache / "native/openssl")
     else:
         assert native_calls == []
+
+
+def test_configure_macos_pillow_stages_static_codecs(tmp_path, monkeypatch):
+    import pm
+    from scripts.bundles import desktop_toolchain
+    from scripts.ci import stage_macos_pillow_codecs as codecs
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    env = {"PATH": os.defpath, "CPPFLAGS": "-DKEEP", "LDFLAGS": "-Lkeep"}
+    monkeypatch.setattr(pm, "current_target", lambda: "darwin-arm64")
+    monkeypatch.setattr(desktop_toolchain.shutil, "which", lambda name, path: "/opt/homebrew/bin/brew")
+    monkeypatch.setattr(
+        desktop_toolchain.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=str(tmp_path / "sdk")),
+    )
+    prefixes = {formula: tmp_path / formula for formula in ("jpeg-turbo", "webp", "libtiff")}
+    monkeypatch.setattr(codecs, "brew_prefix", lambda formula: prefixes[formula])
+    optional_prefixes = {"libtiff": prefixes["libtiff"]}
+    monkeypatch.setattr(codecs, "portable_dependency_prefixes", lambda: optional_prefixes)
+    staged = []
+    monkeypatch.setattr(
+        codecs,
+        "stage",
+        lambda **kwargs: staged.append(kwargs) or kwargs["out"],
+    )
+
+    prepared = desktop_toolchain._configure_macos_pillow(env, cache)
+
+    assert staged == [{"jpeg_prefix": prefixes["jpeg-turbo"],
+                      "webp_prefix": prefixes["webp"],
+                      "out": cache / "macos-pillow-codecs",
+                      "optional_prefixes": optional_prefixes}]
+    assert prepared["SDKROOT"] == str(tmp_path / "sdk")
+    assert prepared["CPPFLAGS"] == f"-I{cache / 'macos-pillow-codecs/include'} -I{tmp_path / 'sdk/usr/include'} -DKEEP"
+    assert prepared["LDFLAGS"] == f"-L{cache / 'macos-pillow-codecs/lib'} -L{tmp_path / 'sdk/usr/lib'} -Lkeep"
+    assert prepared["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] == (
+        "pillow:platform-guessing=disable,pillow:xcb=disable,"
+        "pillow:freetype=disable,pillow:lcms=disable,pillow:raqm=disable,"
+        "pillow:jpeg2000=disable,pillow:imagequant=disable,pillow:avif=disable"
+    )
 
 
 @pytest.mark.platforms("linux", "macos", "windows")
