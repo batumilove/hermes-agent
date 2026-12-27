@@ -32,7 +32,7 @@ def runtime_environment() -> dict[str, str]:
     # invokes uv, but the PM worker must receive them first.  Otherwise a caller that
     # launches the worker (rather than running in the PM runtime) loses the explicit
     # PEP 517 settings before ``managed_environment`` can append them to uv.
-    build_settings = os.environ.get("HERMES_UV_CONFIG_SETTINGS_PACKAGE")
+    build_settings = os.environ.get("HERMES_UV_CONFIG_SETTINGS_PACKAGE")  # health: allow HX002 -- build-only uv PEP 517 settings forwarded across the PM worker boundary
     if build_settings:
         env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] = build_settings
     env["HERMES_HOME"] = str(get_hermes_home())
