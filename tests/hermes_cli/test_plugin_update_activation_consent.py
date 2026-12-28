@@ -72,6 +72,40 @@ def _version(target: Path) -> str:
                 if line.startswith("version:"))
 
 
+def _enable(world) -> None:
+    """The plugin is enabled by the user (``plugins.enabled``), as a real installed plugin is."""
+    from tests.pm.test_plugin_survival_contract import _write_enabled
+
+    _write_enabled(world.home, ["quiet"])
+
+
+def _publish_local_wheel(world, name: str) -> None:
+    """Make a wheel of *name* version 1 resolvable offline: the fixture's core gets a no-index
+    find-links, so PM can actually prepare the plugin's declared dependency."""
+    import json
+    import shutil
+
+    from tests.pm import _fixtures
+
+    core = world.home.parent / "core"
+    wheels = world.home.parent / "wheels"
+    wheels.mkdir(exist_ok=True)
+    _fixtures._wheel(wheels, name, "1")
+    manifest = core / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + f'\n[tool.uv]\nno-index = true\nfind-links = [{json.dumps(wheels.as_posix())}]\n',
+                        encoding="utf-8")
+    subprocess.run([shutil.which("uv"), "lock"], cwd=core, check=True, capture_output=True, timeout=120)
+
+
+def _no_terminal(monkeypatch) -> list[str]:
+    """No terminal attached: no question may be asked or answered; returns what was written."""
+    written: list[str] = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: "\n"))
+    monkeypatch.setattr("sys.stdout", SimpleNamespace(isatty=lambda: False, write=written.append, flush=lambda: None))
+    return written
+
+
 def _terminal(monkeypatch, answer: str) -> list[str]:
     """A terminal that answers every question with *answer*; returns what was written to it."""
     written: list[str] = []
@@ -213,6 +247,63 @@ def test_interactive_reclone_asks_only_for_dependency_preparation(world, monkeyp
     output = "".join(written)
     assert output.count("[y/N]") == 1 and "Prepare these" in output
     assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["subdir"], indirect=True)
+def test_noninteractive_reclone_with_yes_deps_publishes_and_never_reads_the_terminal(world, monkeypatch):
+    """``hermes plugins update <name> --yes-deps`` is the user's own answer to the dependency
+    question, so an unattended update of an enabled plugin that declares dependencies finishes in
+    one run instead of being declined."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update import update_one
+
+    _enable(world)
+    _write_version(world.tree, "2", None, world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    _publish_local_wheel(world, "kind_switch_dep")
+    written = _terminal(monkeypatch, "n")
+
+    assert update_one("quiet", world.target, plugins_cmd._console(), interactive=False, yes_deps=True) is True
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "2"
+
+
+@pytest.mark.parametrize("world", ["subdir"], indirect=True)
+def test_noninteractive_reclone_without_yes_deps_is_declined(world, monkeypatch):
+    """Without the user's answer the unattended re-clone of an enabled plugin that declares
+    dependencies is declined with nothing changed: PM must prepare them before publication."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update import update_one
+
+    _enable(world)
+    _write_version(world.tree, "2", None, world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _no_terminal(monkeypatch)  # an unattended run: nobody can answer
+
+    with pytest.raises(plugins_cmd.PluginOperationError, match="declined"):
+        update_one("quiet", world.target, plugins_cmd._console(), interactive=False)
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "1"
+
+
+def test_update_parser_and_dispatch_pass_yes_deps(monkeypatch):
+    import argparse
+
+    from hermes_cli import plugins_cmd
+    from hermes_cli.subcommands.plugins import build_plugins_parser
+
+    parser = argparse.ArgumentParser()
+    build_plugins_parser(parser.add_subparsers(), cmd_plugins=lambda *a, **k: None)
+    args = parser.parse_args(["plugins", "update", "quiet", "--yes-deps", "--force"])
+    assert args.yes_deps is True and args.force is True and args.name == "quiet"
+    seen = {}
+    monkeypatch.setattr(plugins_cmd, "cmd_update", lambda name, **kwargs: seen.update(name=name, **kwargs))
+    plugins_cmd._action_update(args)
+    assert seen == {"name": "quiet", "force": True, "yes_deps": True}
 
 
 @pytest.mark.parametrize("world", ["subdir"], indirect=True)

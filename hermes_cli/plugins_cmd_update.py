@@ -23,14 +23,18 @@ def _pc():
 
 
 def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None, *, interactive: bool = False,
-                        force: bool = False, scan_decision_cb=None, surface_gate=None) -> str:
+                        force: bool = False, scan_decision_cb=None, surface_gate=None,
+                        assume_deps_consent: bool = False) -> str:
     """Shared ``update`` core: refuse pinned checkouts, ``git pull`` (or re-install from the
     recorded source when the tree carries no ``.git`` — subdirectory installs), record the new
     revision. Returns the pull output; raises :class:`PluginOperationError` on any refusal.
     *pinned_msg(install_record)* / *not_git_msg()* build the caller-specific error text. Both paths
     scan the candidate tree the same way: *force* or a truthy *scan_decision_cb* accepts a caution
     verdict, nothing accepts a dangerous one. *surface_gate(manifest, tree)* may refuse the candidate
-    before publication (unattended updates: :func:`~hermes_cli.plugins_auto_update.unattended_gate`)."""
+    before publication (unattended updates: :func:`~hermes_cli.plugins_auto_update.unattended_gate`).
+    *assume_deps_consent* (``--yes-deps``) is the user's own answer to the Python dependency
+    consent a re-clone or a pull that adds dependencies asks for; without it a non-interactive
+    update is declined, nothing changed."""
     metadata = _pc()._read_install_metadata()
     install_record = metadata.get(target.name, {})
     if install_record.get("pinned") is True:
@@ -47,18 +51,20 @@ def _pull_plugin_update(target: Path, pinned_msg, not_git_msg, before_pull=None,
             before_pull()
         return _reclone_plugin_update(target, source, install_record.get("revision"), interactive=interactive,
                                       force=force, scan_decision_cb=scan_decision_cb, surface_gate=surface_gate,
-                                      allow_removed=install_record.get("allow_removed") is True)
+                                      allow_removed=install_record.get("allow_removed") is True,
+                                      assume_deps_consent=assume_deps_consent)
     if before_pull is not None:
         before_pull()
     from hermes_cli.plugins_transaction import update_plugin
 
     return update_plugin(target, interactive=interactive, force=force, scan_decision_cb=scan_decision_cb,
+                         assume_deps_consent=assume_deps_consent,
                          **({"surface_gate": surface_gate} if surface_gate else {}))
 
 
 def _reclone_plugin_update(target: Path, source: str, previous_revision: object, *, interactive: bool = False,
                            force: bool = False, scan_decision_cb=None, surface_gate=None,
-                           allow_removed: bool = False) -> str:
+                           allow_removed: bool = False, assume_deps_consent: bool = False) -> str:
     """Update a subdirectory install by re-cloning its source and atomically replacing the tree.
 
     These installs carry no local ``.git``, so the staged replacement also carries user-owned
@@ -67,6 +73,8 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     decision (*force* / *scan_decision_cb*), the same as the git-pull path. *allow_removed* is the
     install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
     A re-clone that would turn the installed plugin on asks as a pull does (*interactive*).
+    *assume_deps_consent* is the CLI's ``--yes-deps``: the publication consent gate takes it as the
+    user's answer where a non-interactive update would otherwise be declined.
     """
     from hermes_cli.plugins_cmd_catalog import _carry_user_files
     from hermes_cli.plugins_transaction import consent_turning_on
@@ -90,6 +98,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
         scan_decision_cb=scan_decision_cb,
         allow_removed=allow_removed,
         before_swap=_before_swap,
+        assume_deps_consent=assume_deps_consent,
     )
     revision = str(_pc()._read_install_metadata().get(new_target.name, {}).get("revision") or "")
     previous = previous_revision if isinstance(previous_revision, str) else ""
@@ -99,7 +108,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
 
 
 def update_one(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
-               unattended: bool = False) -> bool:
+               unattended: bool = False, yes_deps: bool = False) -> bool:
     """:func:`_update_one_locked` under the plugin's one-updater lock (a terminal update, the gateway's
     auto-apply and a Desktop click never pull the same plugin at once; the loser changes nothing).
     *unattended* (the auto-apply tick) applies :func:`~hermes_cli.plugins_auto_update.unattended_gate`
@@ -107,11 +116,12 @@ def update_one(name: str, target: Path, console, *, interactive: bool = True, fo
     from hermes_cli.plugins_auto_update import plugin_update_lock, unattended_gate
     with plugin_update_lock(target):
         gate = unattended_gate(name, target) if unattended else None
-        return _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate)
+        return _update_one_locked(name, target, console, interactive=interactive, force=force, surface_gate=gate,
+                                  yes_deps=yes_deps)
 
 
 def _update_one_locked(name: str, target: Path, console, *, interactive: bool = True, force: bool = False,
-                       surface_gate=None) -> bool:
+                       surface_gate=None, yes_deps: bool = False) -> bool:
     """Update one installed plugin, printing progress and consent prompts; True when it moved.
 
     Every update is scanned. A caution verdict on a git update asks ``Update anyway? [y/N]`` when
@@ -137,7 +147,8 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
         interactive=interactive,
         force=force,
         scan_decision_cb=interactive_scan_decision(console, "Update") if interactive else None,
-        surface_gate=surface_gate)
+        surface_gate=surface_gate,
+        assume_deps_consent=yes_deps)
     _post_pull_housekeeping(target, console)
 
     # Update-time re-consent (#64228): if the new version declares
@@ -166,15 +177,16 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
 
 
 @refresh_catalog_once()
-def cmd_update(name: str, *, interactive: bool = True, force: bool = False) -> None:
-    """``hermes plugins update <name> [--force]``: :func:`update_one`, exit 1 on a refusal."""
+def cmd_update(name: str, *, interactive: bool = True, force: bool = False, yes_deps: bool = False) -> None:
+    """``hermes plugins update <name> [--force] [--yes-deps]``: :func:`update_one`, exit 1 on a refusal.
+    *yes_deps* (``--yes-deps``) answers the dependency consent for a non-interactive update."""
     from rich.markup import escape
 
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
     console = _pc()._console()
     target = _pc()._require_installed_plugin(name, _pc()._plugins_dir(), console)
     try:
-        if update_one(name, target, console, interactive=interactive, force=force):
+        if update_one(name, target, console, interactive=interactive, force=force, yes_deps=yes_deps):
             # Like install/enable: load it in the running gateway and say what is live (#153300).
             from hermes_cli.plugins_activation import report_activation
             report_activation(console, target.name)
