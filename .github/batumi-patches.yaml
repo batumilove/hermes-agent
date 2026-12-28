@@ -4608,6 +4608,20 @@ patches:
   - scripts/run_tests.sh tests/hermes_cli/test_plugins_auto_update.py tests/hermes_cli/test_plugins_cadence.py tests/hermes_cli/test_plugins_check_updates.py tests/hermes_cli/test_plugins_provenance.py
   retirement: Remove when upstream tracks repository subdirectory installs with equivalent provenance,
     update checks, catalog preservation and attended update guidance.
+- id: plugins-update-yes-deps
+  kind: compatibility
+  rationale: Accept --yes-deps on `hermes plugins update <name>` and thread it as the user's answer
+    to the Python dependency consent through both update paths (the threading itself lives in the
+    paths owned by plugin-subdirectory-provenance), so an unattended update of an active plugin
+    that declares dependencies finishes in one run; an inactive plugin turning on keeps its consent.
+  paths:
+  - hermes_cli/plugins_cmd.py
+  - hermes_cli/subcommands/plugins.py
+  - tests/hermes_cli/test_plugin_update_activation_consent.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_plugin_update_activation_consent.py
+  retirement: Remove when upstream lets an unattended named plugin update answer the Python
+    dependency consent explicitly.
 - id: portable-pillow-macos-codecs
   kind: operations
   rationale: Stage static JPEG, WebP and TIFF codec archives for macOS Pillow source builds,
