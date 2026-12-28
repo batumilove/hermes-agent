@@ -130,7 +130,8 @@ def test_failed_web_build_does_not_skip_the_tui(tmp_path, monkeypatch, capsys):
     assert "npm run build exited 1" in str(failure.value)
 
 
-def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("proof_missing", [False, True])
+def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, monkeypatch, capsys, proof_missing):
     from hermes_cli import update_cmd, update_cmd_maint as maint
 
     calls = []
@@ -142,6 +143,19 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
         monkeypatch.setattr(maint, name, lambda name=name: calls.append(name))
     monkeypatch.setattr("hermes_cli.gitlock.fetch_full_commit_graph", lambda *a, **kw: False)
     monkeypatch.setattr("hermes_cli.model_catalog.seed_cache_from_checkout", lambda root: False)
+
+    monkeypatch.setattr(update_cmd._m(), "PROJECT_ROOT", tmp_path)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/upstream-sync-provenance.json").write_text("{}")
+
+    def retain(root, head):
+        calls.append(("proof", root, head))
+        if proof_missing:
+            raise ValueError("missing source")
+
+    monkeypatch.setattr("hermes_cli.version_provenance.retain_import_proof", retain)
+    expected = ["config_migration"]
 
     def broken_graph_refresh(root):
         calls.append(("commit_graph", root))
@@ -160,13 +174,16 @@ def test_failed_config_migration_is_owed_and_later_maintenance_runs(tmp_path, mo
     assert maint._run_post_update_maintenance(
         assume_yes=True, gateway_mode=False, pre_update_snapshot_id=None,
         had_desktop_app_before_update=False, pre_update_version=None, followups=owed) is True
-    assert [step for step, _ in owed] == ["config_migration"]
+    assert [step for step, _ in owed] == expected
+    assert ("proof", tmp_path, "HEAD") in calls
     assert calls[0] == "repair_windows_home_acl"
     assert ("commit_graph", update_cmd._m().PROJECT_ROOT) in calls
     assert calls[-2:] == ["verdict", "notices"]
-    assert "⚠ Update follow-up 'config_migration'" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "⚠ Update follow-up 'config_migration'" in output
+    assert ("Could not retain imported release evidence" in output) == proof_missing
     update_receipt.finalize_update_receipt("success")
-    assert [f["step"] for f in _latest(tmp_path)["followups"]] == ["config_migration"]
+    assert [f["step"] for f in _latest(tmp_path)["followups"]] == expected
 
 
 def test_owed_restart_names_its_gateways_so_a_dead_fleet_cannot_discharge_it(tmp_path, monkeypatch):

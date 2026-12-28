@@ -13,6 +13,12 @@ Companion to `hermes_cli/AGENTS.md` (the rules) — this page holds the longer e
 User-facing behaviour (receipts, `--plan`, snapshot modes) is in
 [Updating](../getting-started/updating.md); `hermes_cli/AGENTS.md` carries the short form of the rules.
 
+For squashed fork imports, update maintenance verifies the recorded import tree and pinned
+upstream release before writing the install stamp. Git keeps the source and annotated tag under
+`refs/hermes/imports/` and `refs/hermes/releases/` so garbage collection preserves them.
+If verification fails, restore access to the fork and upstream release, then rerun
+`hermes update`. Version reads stay offline.
+
 Fleet-update campaign #91277 (Aug 2026). A PR that weakens a stage must answer for the failure class
 it guards. `plan → snapshot → apply → restart-per-kind → verify → report`
 

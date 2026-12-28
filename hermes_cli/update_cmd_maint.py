@@ -1317,6 +1317,21 @@ def _run_post_update_maintenance(
     except (OSError, subprocess.SubprocessError) as exc:
         detail = (getattr(exc, "stderr", None) or str(exc)).strip().splitlines()[-1:] or [type(exc).__name__]
         print(f"  ⚠ Could not refresh release history ({detail[0]}); the version label may be stale or unknown until the next update")
+    # A squash import's source and annotated release tag are outside main's
+    # ancestry. Acquire them in the selected checkout before stamping it.
+    root = Path(_m().PROJECT_ROOT)
+    if (root / ".git").exists() and (root / ".github/upstream-sync-provenance.json").is_file():
+        from hermes_cli.version_provenance import retain_import_proof
+
+        try:
+            retain_import_proof(root, "HEAD")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            # A missing proof must never re-arm the build on every launch.
+            # Keep raw git diagnostics (which can contain credentials) private.
+            reason = getattr(exc, "public_reason", None) or type(exc).__name__
+            print(f"  ⚠ Could not retain imported release evidence ({reason}). "
+                  "Version checks may fall back to local history. Retry hermes update.")
+
     # Keeps every later version lookup off a full history walk; detached, so it never delays this run.
     with _best_effort('Commit-graph refresh failed to start: %s'):
         from hermes_cli.git_commit_graph import spawn_commit_graph_refresh
