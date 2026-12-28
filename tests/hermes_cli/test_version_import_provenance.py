@@ -175,3 +175,38 @@ def test_git_utf8_text_and_binary_roundtrip_under_ascii_locale(tmp_path, monkeyp
         binary_oid = provenance.git(tmp_path, "hash-object", "-w", "--stdin", binary=True, input_data=raw)
         assert isinstance(binary_oid, bytes)
         assert provenance.git(tmp_path, "cat-file", "blob", binary_oid.strip().decode("ascii"), binary=True) == raw
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_retain_proof_after_squash_and_gc(imported, tmp_path_factory, partial):
+    from hermes_cli.version_provenance import IMPORTED_RELEASE, imported_release_version, retain_import_proof
+
+    origin, proof = imported
+    _, tag, _ = IMPORTED_RELEASE
+    git(origin, "update-ref", "refs/heads/import", proof["source_head"])
+    git(origin, "update-ref", "refs/tags/v0.22.5", tag)
+    clone = tmp_path_factory.mktemp("fork")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    options = ["--filter=blob:none"] if partial else []
+    git(clone, "clone", "--single-branch", "--no-tags", *options, origin.as_uri(), ".")
+    git(clone, "config", f"url.{origin}.insteadOf", "https://github.com/NousResearch/hermes-agent.git")
+    assert imported_release_version(clone) is None
+    retain_import_proof(clone, git(clone, "rev-parse", "HEAD"))
+    assert git(clone, "remote") == "origin"
+    assert ("remote.origin.promisor=true" in git(clone, "config", "--local", "--list")) == partial
+    git(clone, "remote", "remove", "origin")
+    git(clone, "gc", "--prune=now")
+    assert imported_release_version(clone) == ("0.22.5", 2)
+    retain_import_proof(clone, git(clone, "rev-parse", "HEAD"))
+
+
+def test_invalid_import_cannot_create_refs(imported):
+    from hermes_cli.version_provenance import retain_import_proof
+
+    repo, proof = imported
+    proof["import_tree"] = "0" * 40
+    (repo / provenance.PROVENANCE_PATH).write_text(json.dumps(proof))
+    git(repo, "commit", "-qam", "bad proof")
+    with pytest.raises(provenance.ProvenanceError):
+        retain_import_proof(repo, git(repo, "rev-parse", "HEAD"))
+    assert not git(repo, "for-each-ref", "refs/hermes")
