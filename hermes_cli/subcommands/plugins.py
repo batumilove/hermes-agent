@@ -87,6 +87,12 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         "--force", "-f", action="store_true",
         help="Apply the update even when the security scan returns a caution verdict (a dangerous verdict "
              "still blocks). Without it, a terminal asks first")
+    plugins_update.add_argument(
+        "--yes-deps", action="store_true",
+        help="With a name: answer the Python dependency consent question yourself for a Git install, so a "
+             "non-interactive update (SSH automation, CI) of an active plugin that declares dependencies "
+             "finishes in one run instead of being declined. An update that turns a plugin on is still "
+             "refused unattended; a catalog re-pin has its own review")
 
     plugins_auto = plugins_subparsers.add_parser(
         "auto-update", aliases=["autoupdate"],
