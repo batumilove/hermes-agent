@@ -27,7 +27,7 @@ components:
 - id: hermes-ops
   repository: batumilove/hermes-ops
   url: https://github.com/batumilove/hermes-ops.git
-  commit: 9e5ccdabc047d5b46e5a12ca9e41fdacd9bce3b8
+  commit: 87e078e829ce2c0c6f7edbf1091dfac85ce633e0
   kind: operations
   plugins: []
 - id: honcho
