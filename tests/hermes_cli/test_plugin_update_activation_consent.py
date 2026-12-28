@@ -250,6 +250,26 @@ def test_interactive_reclone_asks_only_for_dependency_preparation(world, monkeyp
 
 
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_yes_deps_does_not_answer_for_an_inactive_plugin_turning_on(world, monkeypatch):
+    """``--yes-deps`` answers the dependency question of an active install only: an inactive plugin
+    turning itself on (``kind: model-provider``) still asks once, on the pull and the re-clone path."""
+    from hermes_cli.plugins_cmd_update import cmd_update
+
+    _write_version(world.tree, "2", "model-provider", world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _terminal(monkeypatch, "n")
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_update("quiet", yes_deps=True)
+    assert exc.value.code == 1
+    output = "".join(written)
+    assert output.count("[y/N]") == 1 and "Prepare these" in output
+    assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
 def test_noninteractive_update_with_yes_deps_publishes_and_never_reads_the_terminal(world, monkeypatch):
     """``hermes plugins update <name> --yes-deps`` is the user's own answer to the dependency
     question, so an unattended update of an enabled plugin that declares dependencies finishes in

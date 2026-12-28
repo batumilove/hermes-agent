@@ -135,10 +135,14 @@ def _refresh_declared_dependencies(
     if assume_deps_consent and was_active:
         return
     if not interactive:
+        # --yes-deps is a remedy only for an active install; an inactive plugin turning itself on
+        # keeps its consent whatever the flag says.
+        remedy = f"run `hermes plugins update {target.name}` in a terminal to review them."
+        if was_active:
+            remedy += " Or pass `--yes-deps` to answer the question yourself."
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
-            f"run `hermes plugins update {target.name}` in a terminal to review them, or pass "
-            f"`--yes-deps` to answer the question yourself.",
+            f"{remedy}",
             failure_class="deps_declined")
     consented, reason = pc._consent_python_deps(manifest.get("name", target.name), added, pc._console())
     if not consented:
