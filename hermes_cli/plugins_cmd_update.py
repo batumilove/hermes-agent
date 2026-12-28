@@ -74,10 +74,12 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     install record's saved ``--allow-removed`` exemption; the core re-records it on publication.
     A re-clone that would turn the installed plugin on asks as a pull does (*interactive*).
     *assume_deps_consent* is the CLI's ``--yes-deps``: the publication consent gate takes it as the
-    user's answer where a non-interactive update would otherwise be declined.
+    user's answer where a non-interactive update would otherwise be declined. Like the pull path,
+    it is honoured only for an install that is already active; an inactive one keeps its consent.
     """
     from hermes_cli.plugins_cmd_catalog import _carry_user_files
     from hermes_cli.plugins_transaction import consent_turning_on
+    from pm.workspace import staged_plugin_active
 
     def _before_swap(manifest, tree):
         if surface_gate is not None:
@@ -98,7 +100,7 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
         scan_decision_cb=scan_decision_cb,
         allow_removed=allow_removed,
         before_swap=_before_swap,
-        assume_deps_consent=assume_deps_consent,
+        assume_deps_consent=assume_deps_consent and staged_plugin_active(target, target),
     )
     revision = str(_pc()._read_install_metadata().get(new_target.name, {}).get("revision") or "")
     previous = previous_revision if isinstance(previous_revision, str) else ""

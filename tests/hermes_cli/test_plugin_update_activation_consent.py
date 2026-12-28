@@ -249,11 +249,11 @@ def test_interactive_reclone_asks_only_for_dependency_preparation(world, monkeyp
     assert _version(world.target) == "1"
 
 
-@pytest.mark.parametrize("world", ["subdir"], indirect=True)
-def test_noninteractive_reclone_with_yes_deps_publishes_and_never_reads_the_terminal(world, monkeypatch):
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_noninteractive_update_with_yes_deps_publishes_and_never_reads_the_terminal(world, monkeypatch):
     """``hermes plugins update <name> --yes-deps`` is the user's own answer to the dependency
     question, so an unattended update of an enabled plugin that declares dependencies finishes in
-    one run instead of being declined."""
+    one run instead of being declined, on the git-pull and the re-clone path alike."""
     from hermes_cli import plugins_cmd
     from hermes_cli.plugins_cmd_update import update_one
 
@@ -270,10 +270,11 @@ def test_noninteractive_reclone_with_yes_deps_publishes_and_never_reads_the_term
     assert _version(world.target) == "2"
 
 
-@pytest.mark.parametrize("world", ["subdir"], indirect=True)
-def test_noninteractive_reclone_without_yes_deps_is_declined(world, monkeypatch):
-    """Without the user's answer the unattended re-clone of an enabled plugin that declares
-    dependencies is declined with nothing changed: PM must prepare them before publication."""
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_noninteractive_update_without_yes_deps_is_declined(world, monkeypatch):
+    """Without the user's answer the unattended update of an enabled plugin that declares
+    dependencies is declined with nothing changed, on both paths: PM must prepare them before
+    publication (the pull path refuses with ``deps_declined``, the re-clone with its closed class)."""
     from hermes_cli import plugins_cmd
     from hermes_cli.plugins_cmd_update import update_one
 
@@ -284,8 +285,9 @@ def test_noninteractive_reclone_without_yes_deps_is_declined(world, monkeypatch)
     _commit(world.origin, "v2")
     written = _no_terminal(monkeypatch)  # an unattended run: nobody can answer
 
-    with pytest.raises(plugins_cmd.PluginOperationError, match="declined"):
+    with pytest.raises(plugins_cmd.PluginOperationError) as exc:
         update_one("quiet", world.target, plugins_cmd._console(), interactive=False)
+    assert exc.value.failure_class in {"non_interactive", "deps_declined"}, exc.value.failure_class
     assert not any("[y/N]" in text for text in written), written
     assert _version(world.target) == "1"
 
