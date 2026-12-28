@@ -39,9 +39,12 @@ names the verification still owed and is intentional: do not enable auto-merge, 
 not supersede the batch with a newer import, and do not treat an open draft across
 runs as stale. Record the verification evidence in the PR body and lift the hold
 there before normal required checks and review decide landing. Worked example:
-[#717](https://github.com/batumilove/hermes-agent/pull/717) holds the reconciliation
+[#717](https://github.com/batumilove/hermes-agent/pull/717) held the reconciliation
 through `c73b0bd33bd9` pending portable Pillow-fix verification
-(`GHSA-rr9w-vmjp-9cg9`), macOS ARM64/offline rebuild and browser integration checks.
+(`GHSA-rr9w-vmjp-9cg9`) and cross-architecture native bundle proof; after all four
+PM Bundle targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) passed
+and the hold was cleared in the PR body, it was squash-landed as `d21744893` on
+2026-12-27.
 
 ## Daily sync and conflict recovery
 
@@ -163,29 +166,6 @@ reuse a manifest sealed for the old module with the new executable.
 The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
-
-# Upstream reconciliation through 2cd152806c37
-
-This batch covers 20 upstream commits after `c73b0bd33bd9`. The following
-commit, `8868ca718caa`, removes tests that the fork also changed. Review
-their assertions separately before dropping any fork coverage.
-
-A Stop observes the current generation under the event stream lock. Once a
-turn has stored its result, Stop can still reach that turn's children.
-It must leave the next agent alone and report the finished turn accurately.
-A Stop that did reach a live claim must prevent unattended resumption even
-if the queue hold fails or is cancelled. On recovery, advance verified
-plans and eligible model waits before settling unattended turns.
-
-Use upstream's `gateway.session_backfills.legacy_rows` for both legacy
-repairs. The owner-stamp log follows that module. Check that repeated
-startup preserves owners and known compression sources.
-
-```sh
-scripts/run_tests.sh tests/gateway/test_api_run_if_busy.py tests/gateway/test_session_authority_returned_stop.py tests/gateway/test_bot_dm_cancel_by_delivery_id.py tests/gateway/test_prompt_queued_controls.py
-scripts/run_tests.sh tests/persistence_sqlite/authority/test_model_resumption.py tests/gateway/test_session_continuity_boot.py tests/gateway/test_legacy_session_owner_backfill.py tests/persistence_sqlite/conversation_store/test_compression_created_source.py
-scripts/run_tests.sh tests/hermes_cli/test_migrate_xai.py tests/hermes_cli/test_xai_retirement.py tests/hermes_cli/test_config_write_permissions.py tests/gateway/test_whatsapp_connect.py
-```
 
 # Upstream reconciliation through c73b0bd33bd9, 2026-12-22
 
