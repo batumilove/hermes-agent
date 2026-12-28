@@ -1286,10 +1286,13 @@ def _action_update(args):
     if args.name:
         if getattr(args, "yes", False):
             _fail(_console(), "[red]Error:[/red] --yes only applies to `hermes plugins update` with no name.")
-        cmd_update(args.name, force=getattr(args, "force", False))
+        cmd_update(args.name, force=getattr(args, "force", False), yes_deps=getattr(args, "yes_deps", False))
         return
     if getattr(args, "force", False):
         _fail(_console(), "[red]Error:[/red] --force applies to one named plugin: `hermes plugins update <name> --force`.")
+    if getattr(args, "yes_deps", False):
+        _fail(_console(), "[red]Error:[/red] --yes-deps applies to one named plugin: "
+                          "`hermes plugins update <name> --yes-deps`; update-all keeps each plugin's consent.")
     from hermes_cli.plugins_cmd_update_all import cmd_update_all
     cmd_update_all(yes=getattr(args, "yes", False))
 
