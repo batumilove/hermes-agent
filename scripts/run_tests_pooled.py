@@ -1,8 +1,10 @@
 """Pooled persistent-worker batching for ``scripts/run_tests_parallel.py``.
 
 Groups unit-test files into bounded multi-file pytest subprocesses so Python
-startup and conftest imports are amortized across ~25-30 files while keeping
-isolation guarantees intact:
+startup and conftest imports are amortized across ~25-30 files. A pooled batch
+shares one Python process across its files, so process-wide state can leak
+between files; tests must reset or scope it (see ``tests/AGENTS.md``). The
+runner preserves file-level isolation only where explicitly quarantined:
 
 * **Pytest 9.1.1 CLI-order fix:** Every batch sorts its CLI paths deepest-first
   (``(-rel.count("/"), rel)``), so a shallower or root ``tests/test_*.py`` path

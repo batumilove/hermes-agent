@@ -87,8 +87,11 @@ run_conversation():
 ### Testing
 
 Use `scripts/run_tests.sh` for CI parity. It clears credentials, sets
-`TZ=UTC`, and runs each test file in a separate subprocess through
-`scripts/run_tests_parallel.py` on every platform. It does not use xdist.
+`TZ=UTC`, and runs tests through `scripts/run_tests_parallel.py` on every
+platform (no xdist). Local runs use per-file subprocesses by default; CI sets
+`HERMES_TEST_POOLED=1` and batches eligible unit files into shared persistent
+pytest workers, so tests must reset or scope process-wide state (see
+`tests/AGENTS.md`).
 
 ```bash
 scripts/run_tests.sh                          # full suite
