@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import gzip
 import http.server
-import json
 import os
 from pathlib import Path
 import shlex
@@ -177,29 +176,16 @@ def test_fallback_refuses_a_tag_that_moved_between_the_two_clones(tmp_path, blob
 
 @pytest.mark.live_system_guard_bypass
 @pytest.mark.skipif(POWERSHELL is None, reason="needs PowerShell")
-def test_ps1_refused_partial_checkout_publishes_an_unfiltered_clone(tmp_path, blob_refusing_origin):
-    url, origin, refused = blob_refusing_origin
-    expected = _git(origin, "rev-parse", "v0.1.0^{commit}")
-    env = dict(os.environ, HOME=tmp_path.as_posix(), HERMES_HOME=(tmp_path / "home").as_posix(),
-               HERMES_REPO_URL=url, GIT_TERMINAL_PROMPT="0")
-    if os.name != "nt":
-        # pwsh on POSIX cannot run the Windows-only pinned Git: seed its PM store slot with host git.
-        version = json.loads((ROOT / "pm" / "lock.json").read_text(encoding="utf-8-sig"))["packages"]["git"]["version"]
-        cmd = tmp_path / "tools" / f"git-{version}-win32-x64" / "cmd"
-        cmd.mkdir(parents=True)
-        for name in ("git.exe", "git"):
-            (cmd / name).symlink_to(shutil.which("git"))
-        env.update(HERMES_RUNTIME_DIR=str(tmp_path / "tools"), PATH=str(cmd) + os.pathsep + env["PATH"])
+def test_ps1_refuses_before_creating_a_checkout(tmp_path):
     install = tmp_path / "install"
     result = subprocess.run([POWERSHELL, "-NoProfile", "-File", str(ROOT / "scripts" / "install.ps1"),
-                             "-Stage", "repository", "-NonInteractive", "-Commit", expected,
+                             "-Stage", "repository", "-NonInteractive",
                              "-InstallDir", str(install), "-HermesHome", str(tmp_path / "home")],
-                            env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                             timeout=240, check=False)
-    assert refused, "the fixture never refused a blob fetch: the partial clone path was not exercised"
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _git(install, "rev-parse", "HEAD") == expected
-    assert (install / "README").read_text() == "release"
-    assert _git(install, "status", "--porcelain") == ""
-    _assert_ordinary_full_clone(install)
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert all(fragment in output for fragment in ("Windows", "unsupported", "WSL2")), output
+    assert not install.exists()
+    assert not (tmp_path / "home").exists()
     assert not list(tmp_path.glob(".hermes-clone-*"))
