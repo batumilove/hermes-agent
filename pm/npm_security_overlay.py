@@ -22,7 +22,8 @@ _RECEIPT = ".npm-security-overlay.json"
 _REVIEWED_BUNDLES = {"5.0.9", "5.0.10", "5.0.11", "5.0.12"}
 UNDICI_FLOOR = "6.29.1"
 UNDICI_OVERLAY_URL = f"https://registry.npmjs.org/undici/-/undici-{UNDICI_FLOOR}.tgz"
-TAR_OVERLAY_URL = "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"
+TAR_FLOOR = "8.2.2"
+TAR_OVERLAY_URL = f"https://registry.npmjs.org/tar/-/tar-{TAR_FLOOR}.tgz"
 
 
 @dataclass(frozen=True)
@@ -50,8 +51,8 @@ _OVERLAYS = (
 )
 
 
-_TAR = _Overlay("tar", "8.0.2", TAR_OVERLAY_URL, frozenset({"7.5.22"}),
-                ("dist/commonjs/server/index.min.js",))
+_TAR = _Overlay("tar", TAR_FLOOR, TAR_OVERLAY_URL, frozenset({"7.5.22"}),
+                ("dist/commonjs/index.min.js",))
 _TAR_ADAPTER = Path(__file__).with_name("npm-tar.cjs")
 
 
