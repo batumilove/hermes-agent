@@ -84,11 +84,14 @@ def test_spawned_child_owner_at_bind_is_its_owner_during_the_turn() -> None:
     home = Path(os.environ["HERMES_HOME"])
     engines, load_patch = _probe_engines()
     children: list = []
+    engines_of_children: dict[int, _OwnerProbe] = {}
     real_build = spawn._build_child_agent
 
     def keep_child(*args, **kwargs):
-        children.append(real_build(*args, **kwargs))
-        return children[-1]
+        child = real_build(*args, **kwargs)
+        children.append(child)
+        engines_of_children[id(child)] = _engine_of(child, engines)
+        return child
 
     with FakeLLMServer([]) as srv, load_patch:
         write_hermes_home(home, srv.base_url, extra_config=_PROBE_CONFIG)
@@ -101,7 +104,7 @@ def test_spawned_child_owner_at_bind_is_its_owner_during_the_turn() -> None:
         parent.close()
 
     (child,) = children
-    reads = _engine_of(child, engines).reads
+    reads = engines_of_children[id(child)].reads
     expected = ContextOwner(child.session_id, "parent", OwnerRole.SUBAGENT, 1)
     assert reads == {"bind": expected, "session_start": expected, "turn": expected}
     assert child._delegate_role == "leaf" and child._subagent_id.startswith("sa-0-")
@@ -120,6 +123,7 @@ def test_cache_parity_fork_owner_at_bind_is_its_owner_during_the_turn() -> None:
         parent = _parent(srv)
         fork, _rt, routed = build_cache_parity_fork(parent, {}, max_iterations=1)
         assert routed is False
+        engine = _engine_of(fork, engines)
         srv.push(Text("reviewed"))
         try:
             fork.run_conversation(user_message="review this")
@@ -127,7 +131,7 @@ def test_cache_parity_fork_owner_at_bind_is_its_owner_during_the_turn() -> None:
             release_cache_parity_fork(parent, fork, task="background_review")
             parent.close()
 
-    reads = _engine_of(fork, engines).reads
+    reads = engine.reads
     assert set(reads) == {"bind", "session_start", "turn"}
     # The fork adopts its parent's session id after the build (prefix parity); who it is never changes.
     assert {(o.parent_session_id, o.role, o.delegate_depth) for o in reads.values()} == {

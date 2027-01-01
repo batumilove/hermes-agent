@@ -1874,6 +1874,23 @@ def _call_spawn_fn(spawn_fn, task: Task, workspace: str, board: Optional[str]) -
     return spawn_fn(task, workspace)
 
 
+def _spawn_claimed_worker(conn, claimed, workspace, board, spawn_fn) -> Optional[int]:
+    """Spawn ``claimed`` and announce it only after durable PID ownership."""
+    from hermes_cli import kanban_worker_log as _kwl
+    pre_log_size = _kwl.worker_log_size(claimed.id, board=board)
+    pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
+    persisted_run_id = claimed.current_run_id
+    if pid:
+        persisted_run_id = _set_worker_pid(
+            conn, claimed.id, int(pid), run_id=persisted_run_id, claim_lock=claimed.claim_lock,
+            log_offset=_kwl.consume_spawn_log_offset(claimed.id, board, fallback=pre_log_size),
+        )
+    if not pid or persisted_run_id is not None:
+        _kb._fire_worker_spawned_hook(
+            conn, claimed, str(workspace), pid, board=board, persisted_run_id=persisted_run_id)
+    return pid
+
+
 def _note_busy(result: DispatchResult, task_id: str, busy: bool) -> bool:
     if busy:
         result.respawn_guarded.append((task_id, "workspace_busy"))
@@ -1983,21 +2000,7 @@ def _dispatch_lane_task(
         # worker's system prompt via KANBAN_GUIDANCE.
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
     try:
-        from hermes_cli import kanban_worker_log as _kwl
-        pre_log_size = _kwl.worker_log_size(claimed.id, board=board)
-        pid = _call_spawn_fn(spawn_fn if spawn_fn is not None else _default_spawn, claimed, str(workspace), board)
-        if pid:
-            persisted_run_id = _set_worker_pid(
-                conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
-                log_offset=_kwl.consume_spawn_log_offset(claimed.id, board, fallback=pre_log_size),
-            )
-        else:
-            persisted_run_id = claimed.current_run_id
-        if not pid or persisted_run_id is not None:
-            _kb._fire_worker_spawned_hook(
-                conn, claimed, str(workspace), pid, board=board,
-                persisted_run_id=persisted_run_id,
-            )
+        _spawn_claimed_worker(conn, claimed, workspace, board, spawn_fn)
         # consecutive_failures is deliberately NOT reset here: resetting on
         # spawn would let a task that keeps timing out loop forever. Cleared
         # only on successful completion (complete_task).

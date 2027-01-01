@@ -529,7 +529,8 @@ def mint_launcher(
                 candidate = next((Path(p) for p in make(Path(staging))
                                   if Path(p).suffix.lower() == ".exe"), None)
             except Exception:
-                candidate = None
+                logging.getLogger(__name__).exception("native launcher generation failed for %s", name)
+                return None
             if candidate is not None:
                 # Publish atomically from the staged exe: rename directly when
                 # idle, or retire a mapped executable to a PID-unique .deleteme

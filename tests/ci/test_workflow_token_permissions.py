@@ -43,7 +43,7 @@ def test_app_token_is_limited_to_what_the_job_uses(workflow, job, expected):
 
 
 @pytest.mark.parametrize("workflow, may_write", [
-    ("ci.yaml", {}),
+    ("ci.yaml", {"osv-scanner": {"security-events"}}),
     ("skills-index.yml", {"trigger-deploy": {"actions"}}),
     ("deploy-site.yml", {"deploy-docs": {"pages", "id-token"}}),
 ])

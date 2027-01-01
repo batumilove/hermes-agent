@@ -47,10 +47,9 @@ from hermes_cli.web_routers.chat_image_decode import (
 )
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
-    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _confine_managed_path, _file_url_path,
-    _fs_path, _hosted_fs_read_guard, _is_unmapped_container_path, _managed_file_entry,
-    _managed_files_policy, _managed_fs_input, _managed_response_meta, _resolve_managed_path,
-    _session_workspace, save_in_place,
+    SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _confine_managed_path, _file_url_path, _fs_path,
+    _hosted_fs_read_guard, _is_unmapped_container_path, _managed_file_entry, _managed_files_policy,
+    _managed_fs_input, _managed_response_meta, _resolve_managed_path, _session_workspace, save_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
@@ -476,8 +475,7 @@ def _fs_backend(profile: Optional[str] = None):
 
     _fs_profile_home(profile)  # 409 for a profile a plugin runs elsewhere, before its config names a machine to dial
     profile_key, terminal = resolve_ssh_terminal_config(profile)
-    if (str(terminal.get("backend") or "").strip().lower() == "ssh"
-            and _managed_files_policy(None, create_root=False).locked_root is not None):
+    if str(terminal.get("backend") or "").strip().lower() == "ssh" and _managed_files_policy(None, create_root=False).locked_root is not None:
         raise HTTPException(status_code=403, detail="Path outside managed files root")
     try:
         return get_ssh_workspace_fs(profile_key, terminal)

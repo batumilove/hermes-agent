@@ -1865,10 +1865,7 @@ class TestResolveGatewayLiveness:
 
 
 class TestRuntimeStatusWriteLockBounded:
-    """Atomic r28 blocker 2: a stalled status write holding
-    _runtime_status_write_lock must not permanently poison later
-    serial-daemon status transitions (each blocked worker holds one of the
-    finite serial-job slots until its deadline)."""
+    """Stalled status writes must not poison later serial-daemon transitions."""
 
     def test_superseded_sequence_skipped_without_acquiring_lock(self, tmp_path, monkeypatch):
         from gateway import status_sequence
@@ -1884,9 +1881,7 @@ class TestRuntimeStatusWriteLockBounded:
             def release(self):
                 pass
 
-        monkeypatch.setattr(
-            status_sequence, "_runtime_status_write_lock", _LockWithExplodingAcquire()
-        )
+        monkeypatch.setattr(status_sequence, "_runtime_status_write_lock", _LockWithExplodingAcquire())
         try:
             status_sequence._latest_serial_status_sequence = 99
             monkeypatch.setattr(
@@ -1894,11 +1889,9 @@ class TestRuntimeStatusWriteLockBounded:
                 "current_serial_daemon_sequence",
                 lambda: 50,
             )
-            # A skipped update is settled without enqueueing or touching the lock.
             assert status.write_runtime_status(gateway_state="x") is True
             assert status.publish_runtime_status(gateway_state="x") == 0
         finally:
-            # restore the real lock method object for later tests
             status_sequence._latest_serial_status_sequence = 0
 
     def test_stalled_writer_lock_times_out_instead_of_blocking(self, tmp_path, monkeypatch):

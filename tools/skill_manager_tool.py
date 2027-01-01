@@ -911,17 +911,21 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
         with _write_fence.replay_binding(payload):
-            with _skill_mutation_locks(sorted({pin["name"] for pin in payload.get("replaces") or ()})):
-                if changed := changed_since_staged(payload):
-                    return tool_error(
-                        f"Not applied: {', '.join(changed)} changed after this write was proposed, and approving it "
-                        "would discard the newer edit. It stays pending: reject it, or ask for the change again.",
-                        success=False)
-                follow = later_writes_follow(payload)
-                result = _skill_manage_from(payload)
-                if json.loads(result).get("success"):
-                    follow()
-                return result
+            try:
+                with _write_fence.guard_entry(payload.get("name", ""), payload.get("operations")):
+                    with _skill_mutation_locks(sorted({pin["name"] for pin in payload.get("replaces") or ()})):
+                        if changed := changed_since_staged(payload):
+                            return tool_error(
+                                f"Not applied: {', '.join(changed)} changed after this write was proposed, and approving it "
+                                "would discard the newer edit. It stays pending: reject it, or ask for the change again.",
+                                success=False)
+                        follow = later_writes_follow(payload)
+                        result = _skill_manage_from(payload)
+                        if json.loads(result).get("success"):
+                            follow()
+                        return result
+            except _write_fence.FenceError as exc:
+                return json.dumps({"success": False, "error": str(exc), "skill_write_fenced": True})
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)

@@ -131,6 +131,7 @@ it.each([
       getRouteToken: () => 'r2-route',
       handleSkinCommand: () => '',
       openMemoryGraph: () => undefined,
+      openPickedSession: () => undefined,
       refreshSessions: noop,
       requestGateway,
       resumeStoredSession: noop,

@@ -844,7 +844,6 @@ def test_cap_synthesis_state_resets_at_start_of_new_user_turn():
     agent = _make_agent("web_search", max_iterations=5)
     agent._cap_synthesis_mode = True
     agent._cap_synthesis_consumed = True
-    agent._budget_grace_call = True
     agent.client.chat.completions.create.return_value = _mock_response(
         content="fresh turn", finish_reason="stop", tool_calls=None
     )

@@ -23,7 +23,7 @@ afterEach(() => {
 function windowsResources(variant) {
   vi.stubEnv('HERMES_DESKTOP_VARIANT', variant)
   forget()
-  return require(CONFIG[0]).win.extraResources.map((/** @type {{ to: string }} */ entry) => entry.to)
+  return require(CONFIG[0]).win.fileOptions.extraResources.map((/** @type {{ to: string }} */ entry) => entry.to)
 }
 
 test('only Light for Windows ships Git, and never a missing or different package', () => {

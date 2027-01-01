@@ -31,7 +31,6 @@ import sqlite3
 import shutil
 import threading
 import time
-import json
 import os
 from datetime import UTC, datetime
 from pathlib import Path

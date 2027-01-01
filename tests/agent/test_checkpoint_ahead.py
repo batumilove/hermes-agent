@@ -252,8 +252,8 @@ def test_a_closed_chat_leaves_its_checkpoint_to_the_next_agent_and_keeps_nothing
     first = _agent(tmp_path, monkeypatch, server, persistence=db, session_id="S-CKPT")
     _near_trigger(first, rows).join(5)
     pc.note_main_request(first, {"input": []}, 1)
-    first.release_clients()
     state = first.context_compressor.prepared_compaction
+    first.release_clients()
     assert state._entry is None and state._pending is None and state._sent is None
 
     second = _agent(tmp_path, monkeypatch, server, persistence=db, session_id="S-CKPT")

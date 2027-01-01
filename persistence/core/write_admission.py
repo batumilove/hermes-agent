@@ -34,6 +34,9 @@ _SESSION_DB_WRITE_ADMISSIONS_LOCK = threading.Lock()
 _SESSION_DB_ADMISSION_DEFAULT_CAPACITY = 1
 _SESSION_DB_ADMISSION_DEFAULT_QUEUE_LIMIT = 64
 _SESSION_DB_ADMISSION_RETRY_AFTER_S = 1.0
+# A waiter woken this long after its deadline did not wait: the whole machine stood still
+# (SIGSTOP, sleep, memory stall). Matches persistence.sqlite._state.write._STALL_S.
+_ADMISSION_STALL_S = 1.0
 
 
 class SessionDBWriteAdmissionFullError(sqlite3.OperationalError):
@@ -158,6 +161,8 @@ class _AdmissionToken:
         if self._passthrough or self._ticket is None:
             return self
         ticket = self._ticket
+        patience = None if deadline is None else max(0.0, deadline - time.monotonic())
+        stalled = False
         while not ticket.granted:
             if ticket.cancelled or self._controller._closed:
                 raise SessionDBWriteAdmissionClosedError(
@@ -165,6 +170,15 @@ class _AdmissionToken:
                 )
             remaining = None if deadline is None else deadline - time.monotonic()
             if remaining is not None and remaining <= 0:
+                late = -remaining
+                # A wake this far past the deadline means the machine stood still (e.g. SIGSTOP or
+                # sleep), not that the grant was withheld: allow one more bounded wait, as the
+                # writer mutex's _acquire_by does, but never more than the original patience.
+                if not stalled and late >= _ADMISSION_STALL_S:
+                    stalled = True
+                    wait = late if patience is None else min(late, patience)
+                    ticket.event.wait(timeout=wait)
+                    continue
                 raise _AdmissionTimeout("write admission exceeded its caller's deadline")
             ticket.event.wait(timeout=0.5 if remaining is None else min(0.5, remaining))
         local = self._controller._thread_depth

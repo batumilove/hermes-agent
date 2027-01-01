@@ -783,7 +783,7 @@ def test_protected_write_still_gated_when_preview_cannot_be_built(tmp_path, monk
     monkeypatch.setattr(file_tools_write_guards, "_protected_instruction_preview", boom)
     shown = _denied_prompt(monkeypatch, tmp_path,
                            lambda: write_file_tool(str(agents), "rules\n", task_id="tprev"))
-    assert shown == "<write to AGENTS.md>"  # falls back to the label; never skips the prompt
+    assert shown == f"<write to {agents}>"  # falls back to the fork's target label; never skips the prompt
     assert not agents.exists()
 
 

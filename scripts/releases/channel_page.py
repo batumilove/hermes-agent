@@ -32,12 +32,14 @@ _STATE_RE = re.compile(r'<script type="application/json" id="hermes-page">(.*?)<
 # (system, architectures) in the order the page lists them: name, oldest supported system, processor.
 _SYSTEMS: dict[tuple[str, tuple[str, ...]], tuple[str, str, str]] = {
     ("mac", ("arm64",)): ("macOS", "macOS 13 or later", "Apple Silicon"),
+    ("mac", ("x64",)): ("macOS", "macOS 13 or later", "Intel"),
     ("win", ("x64", "arm64")): ("Windows", "Windows 11 22H2 or later", "x64 and ARM64"),
     ("linux", ("x64",)): ("Linux", "Ubuntu 22.04, Debian 12 or later", "x64"),
     ("linux", ("arm64",)): ("Linux", "Ubuntu 24.04, Debian 13 or later", "ARM64"),
 }
 _SMOKE_JOBS = {
     ("mac", "arm64"): "smoke-darwin-arm64",
+    ("mac", "x64"): "smoke-darwin-x64",
     ("win", "x64"): "smoke-win32-x64",
     ("win", "arm64"): "smoke-win32-arm64",
 }

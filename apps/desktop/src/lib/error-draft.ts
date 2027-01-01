@@ -18,14 +18,15 @@ const SECRET_VALUE = String.raw`\\+"[^\r\n]*?(?:\\+"|$)|"(?:\\[^\r\n]|[^"\\\r\n]
 
 // Shapes the shared log rules leave alone. They stay here: those rules also decide what the logs keep and which
 // sent messages the message box offers again. Each starts at one certain place, so a long text stays quick.
-const SECRET_RES: [RegExp, string][] = [
+const SECRET_RES: [RegExp, string, string?][] = [
   // Cut off before its end, a key runs to the end of its text.
   [new RegExp(String.raw`-----BEGIN ${PRIVATE_KEY}[\s\S]*?(?:-----END ${PRIVATE_KEY}|$)`, 'g'), HIDDEN],
   // The whole login of any URL scheme (`postgres://me:pw@db`, `https://token@host`). A password may hold a slash;
   // `host:8080/@user` is an address.
   [
     /(?<![a-z0-9+.-])([a-z0-9+.-]+:(?:\\?\/){2})(?:[^\s/\\"'<>]+@|[^\s/:@"'<>]*:(?:(?!\d+\/)[^\s"'<>]{0,500}|[^\s"'<>]{0,500}[^\s/"'<>])@)/gi,
-    `$1${HIDDEN}@`
+    `$1${HIDDEN}@`,
+    '@'
   ],
   // V8 quotes the text it could not read, which can start in the middle of a key.
   [/^([^"\r\n]*?)(?:\.\.\.)?"[^\r\n]*"(?:\.\.\.)?(?= is not valid JSON)/gm, `$1${HIDDEN}`],
@@ -101,7 +102,11 @@ const COMMAND_RE = /(^|\s)(\/[a-z][\w-]*)(?=\s|$)/gim
 
 /** `text` with credentials, sign-ins, email addresses and home folders taken out. */
 export function withoutPrivateData(text: string): string {
-  const known = SECRET_RES.reduce((result, [secret, shown]) => result.replace(secret, shown), text)
+  const known = SECRET_RES.reduce(
+    (result, [secret, shown, requires]) =>
+      requires && !result.includes(requires) ? result : result.replace(secret, shown),
+    text
+  )
   const hidden = redactBrowserLogText(known.replace(URL_RE, plainUrl))
 
   return HOME_RES.reduce((result, home) => result.replace(home, '~'), hidden)

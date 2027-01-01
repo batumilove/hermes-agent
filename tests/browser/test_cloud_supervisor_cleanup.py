@@ -58,6 +58,7 @@ def test_release_preserves_other_home_and_replacement(cloud, monkeypatch):
     registry, key, provider, stopped, endpoint = cloud
     replacement = registry.get_or_start("task", "wss://browser.invalid/new")
     monkeypatch.setattr("hermes_constants.hermes_home_key", lambda: "other")
+    monkeypatch.setattr(supervisor, "hermes_home_key", lambda: "other")
     other = registry.get_or_start("other-task", endpoint)
     session_lifecycle.cleanup_single_session(key)
     provider.close_session.assert_called_once_with("cloud")

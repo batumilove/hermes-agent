@@ -519,9 +519,14 @@ class PluginManager(PluginRoleManagerMixin, PluginLoaderMixin, PluginDispatchMix
             # whole sweep, so return where the locked re-entry used to. Every other caller still waits.
             return
         with self._discovery_lock, _plugin_home_scope(self.owner_home):
-            if self._role_transitioned_to_claiming:
+            role_transition = self._role_transitioned_to_claiming
+            if role_transition:
                 self._role_transitioned_to_claiming = False
                 force = True
+            # A role-transition rescan refreshes the plugins discovered from disk; manifest-only records
+            # a host placed in ``_plugins`` directly (tests, injected plugins) have no tree to rescan.
+            synthetic = ({k: p for k, p in self._plugins.items()
+                          if p.module is None and p.manifest.path is None} if role_transition else {})
             with self._callbacks_kept_during_sweep(force):
                 if self._discovered and not force:
                     return
@@ -556,6 +561,8 @@ class PluginManager(PluginRoleManagerMixin, PluginLoaderMixin, PluginDispatchMix
                     # Plugin secret sources register during discover; the initial load_hermes_dotenv() already
                     # ran at import time. Re-pull so the first process sees plugin backends (tracking #64177).
                     self._refresh_secret_sources_after_discovery()
+                    for key, plugin in synthetic.items():
+                        self._plugins.setdefault(key, plugin)
                     if force:
                         # config.yaml shell hooks / outbound webhooks live in ``_hooks`` but are
                         # config-owned; unload() wiped them and cannot restore them.

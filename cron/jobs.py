@@ -2259,34 +2259,7 @@ def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dic
     if not job:
         return None
     def apply(jobs, i, record):
-        from cron.executions import create_execution, get_execution
-        if is_terminal_job(record):
-            name = record.get("name", job_id)
-            raise ValueError(
-                f"Cannot run: job '{name}' is {record.get('state')} (terminal). "
-                f"Create a new occurrence with 'hermes cron resume {name} --run-now' or '--at <ISO-8601>'."
-            )
-        pending = record.get("pending_trigger")
-        if isinstance(pending, dict):
-            existing = get_execution(str(pending.get("execution_id") or ""))
-            if (existing and existing["job_id"] == record["id"]
-                    and existing["trigger_origin"] == "manual"
-                    and existing["status"] in {"claimed", "running"}):
-                record["manual_run_prompt"] = extra_prompt or None
-                jobs[i] = record
-                save_jobs(jobs)
-                return _normalize_job_record(record)
-        at = _hermes_now().isoformat()
-        execution = create_execution(record["id"], source="manual", trigger_origin="manual", triggered_at=at)
-        updated = dict(record, enabled=True, state="scheduled", paused_at=None, paused_reason=None,
-                       next_run_at=at, manual_run_at=at, manual_run_prompt=extra_prompt or None,
-                       pending_trigger={"origin": "manual", "at": at, "execution_id": execution["id"]},
-                       **{extra_fire.RESTORE_KEY: extra_fire.restore_target(record)})
-        updated.pop("pending_slot", None)
-        updated.pop(SKIP_MISSED_ON_RESUME, None)
-        jobs[i] = updated
-        save_jobs(jobs)
-        return _normalize_job_record(updated)
+        return manual_trigger_apply(jobs, i, record, job_id=job_id, extra_prompt=extra_prompt)
     return _with_job(job["id"], apply)
 
 
@@ -3272,16 +3245,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
 
     # Only the dispatch snapshot carries this field; never infer it from a later stamp.
     job["_scheduled_instant"] = None if manual_run else scheduled_instant(job.get("next_run_at"))
-    pending = job.get("pending_trigger")
-    if isinstance(pending, dict) and pending.get("origin") == "manual":
-        job["_execution_trigger_origin"] = "manual"
-        job["_execution_triggered_at"] = pending.get("at")
-        job["_execution_scheduled_for"] = None
-        job["_execution_id"] = pending.get("execution_id")
-    else:
-        job["_execution_trigger_origin"] = "unknown" if pending is not None else "scheduled"
-        job["_execution_triggered_at"] = now.isoformat()
-        job["_execution_scheduled_for"] = job.get("next_run_at")
+    apply_execution_trigger_fields(job, now)
 
     if not manual_run and kind == "cron" and _reanchor_stale_cron(d):
         return False
@@ -3494,4 +3458,4 @@ def rewrite_skill_refs(
             logger.info("Curator rewrote skill references in %d cron job(s)", len(rewrites))
         return {"rewrites": rewrites, "jobs_updated": len(rewrites), "jobs_scanned": len(jobs)}
 
-from cron.jobs_fire_claims import _validate_schedule_repeat_invariant, clear_pending_trigger, release_fire_claim
+from cron.jobs_fire_claims import _validate_schedule_repeat_invariant, apply_execution_trigger_fields, clear_pending_trigger, manual_trigger_apply, release_fire_claim

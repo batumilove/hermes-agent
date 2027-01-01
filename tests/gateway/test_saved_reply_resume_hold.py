@@ -118,7 +118,7 @@ async def test_only_the_turn_a_held_reply_answers_is_not_resumed(tmp_path, monke
     # Without that clear (a store that could not write it) the owed reply itself still decides.
     entry.resume_pending, entry.resume_reason = True, "restart_interrupted"
     entry.resume_turn_started_at = entry.active_turn_started_at
-    assert runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == (0 if answers else 1)
+    assert await runner._schedule_resume_pending_sessions(platform=Platform.TELEGRAM) == (0 if answers else 1)
 
 
 def test_owed_reply_probe_creates_nothing():

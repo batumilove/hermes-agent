@@ -78,6 +78,15 @@ def settled_outcome(value: Any, *, default: SettledOutcome = "completed") -> Set
     """How the turn that returned *value* ended, as settlement commits it: a straight projection of
     ``classify_turn_outcome``. *default* is the caller's own verdict (a worker that already knows
     the turn failed) and replaces only ``completed``, never an outcome the result itself names."""
+    # The completion verifier keeps its task verdict in ``completion_verification`` and clears
+    # ``completed`` without failing the turn (agent/completion_verifier.py): the admitted turn ran
+    # to its end and committed a warning frame, while cron and CLI surfaces still judge the result
+    # as not completed. Other surfaces project ``classify_turn_outcome`` unchanged.
+    if isinstance(value, dict) and not (value.get("interrupted") or value.get("failed")
+                                        or value.get("error") or value.get("partial")):
+        verification = value.get("completion_verification")
+        if isinstance(verification, dict) and verification.get("status") == "unverified":
+            return "completed"
     settled = _SETTLED[classify_turn_outcome(value)]
     return default if settled == "completed" else settled
 
