@@ -256,6 +256,42 @@ async def test_failed_turn_with_tool_activity_does_not_recommend_blind_retry(
     assert "Send it again" not in response
 
 
+@pytest.mark.asyncio
+async def test_unpersisted_failed_turn_queues_its_user_row_and_boundary_together(
+    monkeypatch, tmp_path
+):
+    """An early failure whose agent wrote no user row queues both the row and its failed-turn
+    boundary in the deferred final plan. The durable tail is still closed when the row is
+    queued, so checking only the durable tail drops the boundary and leaves a user-only tail
+    that alternation repair merges into the next user message."""
+    runner = _bootstrap(monkeypatch, tmp_path)
+    runner._session_db = None  # no agent flush: the gateway owns the user row
+    runner.session_store.transcript_tail_role.return_value = "assistant"
+    runner._run_agent = AsyncMock(
+        return_value={
+            "failed": True,
+            "final_response": "Hermes is not connected to any AI provider yet.",
+            "error": "Hermes is not connected to any AI provider yet.",
+            "messages": [{"role": "user", "content": _event().text}],
+            "history_offset": 0,
+            "last_prompt_tokens": 0,
+        }
+    )
+
+    response = await runner._handle_message_with_agent(
+        _event(), _source(), "agent:main:telegram:group:-1001:12345", 1
+    )
+
+    rows = [
+        action["payload"]["message"]
+        for action in response.actions_for_text(str(response))
+        if action["action_kind"] == "append_to_transcript"
+    ]
+    assert [row["role"] for row in rows] == ["session_meta", "user", "assistant"]
+    assert rows[-1]["content"] == FAILED_TURN_NOTICE
+    runner.session_store.append_to_transcript.assert_not_called()
+
+
 # ── Test 2: agent_failed_early with no _session_db → skip_db not True ─
 
 

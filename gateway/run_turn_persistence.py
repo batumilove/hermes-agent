@@ -412,7 +412,8 @@ class GatewayTurnPersistenceMixin:
             return failed_turn_notice(messages[start:])
         return failed_turn_notice(_current_turn_messages(messages, agent_result.get("history_offset", 0)))
 
-    async def _hmwa_close_failed_turn(self, session_id, notice, result=None, *, deferred_actions=None):
+    async def _hmwa_close_failed_turn(self, session_id, notice, result=None, *, deferred_actions=None,
+                                      tail_open: bool | None = None):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
         tool row of a call that ran before the failure).
 
@@ -422,8 +423,12 @@ class GatewayTurnPersistenceMixin:
         second assistant row.
 
         A failed *result* leaves its reason on the row, as the core closer does: a turn refused before
-        its agent existed has no other writer, and a reopened chat redraws the error card from it."""
-        if await self.async_session_store.transcript_tail_role(session_id) not in OPEN_TURN_TAIL_ROLES:
+        its agent existed has no other writer, and a reopened chat redraws the error card from it.
+        *tail_open* says the caller has already queued the open user row into ``deferred_actions``;
+        the boundary queued beside it then keeps the same order the immediate path has."""
+        if tail_open is None:
+            tail_open = await self.async_session_store.transcript_tail_role(session_id) in OPEN_TURN_TAIL_ROLES
+        if not tail_open:
             return
         row = {
             "role": "assistant", "content": notice, "timestamp": time.time(), "display_kind": FAILED_TURN_DISPLAY_KIND,
@@ -824,6 +829,7 @@ class GatewayTurnPersistenceMixin:
                 # Transient failure / hidden-reasoning incomplete: persist only the user message (the
                 # assistant error text is a gateway hint, not model output). Dedupe on platform
                 # message_id (Telegram retries after transient failures).
+                deferred_user_row = False
                 if event.message_id and await store.has_platform_message_id(sid, str(event.message_id)):
                     logger.info(
                         "Skipping duplicate user turn (message_id=%s) in session %s",
@@ -831,6 +837,7 @@ class GatewayTurnPersistenceMixin:
                     )
                 else:
                     # A held local-pick row must be in the transcript before ``_hmwa_show_only`` locates it.
+                    deferred_user_row = deferred_actions is not None and not held_for_local and not agent_persisted
                     await _append(sid, _user_row, skip_db=agent_persisted, immediate=held_for_local)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
@@ -838,7 +845,8 @@ class GatewayTurnPersistenceMixin:
                 if not (held_for_local and await self._hmwa_show_only(sid, owner, agent_result["error"])):
                     await self._hmwa_close_failed_turn(
                         sid, self._hmwa_failed_turn_notice(agent_result), agent_result,
-                        deferred_actions=None if held_for_local else deferred_actions)
+                        deferred_actions=None if held_for_local else deferred_actions,
+                        tail_open=True if deferred_user_row else None)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.
