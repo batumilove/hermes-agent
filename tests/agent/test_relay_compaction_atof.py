@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from agent.compaction.host_defaults import CompactionHostDefaults
 from tests.agent.test_relay_llm import relay_turn as _relay_turn
 
 relay_turn = _relay_turn
@@ -29,7 +30,7 @@ class _TodoStore:
         return ""
 
 
-class _Agent:
+class _Agent(CompactionHostDefaults):
     def __init__(self, compressor):
         self.context_compressor = compressor
         self.session_id = SESSION_ID
@@ -38,11 +39,18 @@ class _Agent:
         self.provider = "test-provider"
         self.tools = []
         self._compression_feasibility_checked = True
+        self._compression_feasibility_route = None
         self.compression_in_place = True
         self._memory_manager = None
         self._session_db = None
         self._todo_store = _TodoStore()
         self._cached_system_prompt = None
+        self.api_mode = "chat_completions"
+        # Always set on a real AIAgent (agent_init); the rest come from CompactionHostDefaults like AIAgent's.
+        self._hard_interrupt_requested = threading.Event()
+        self.compression_checkpoint_required = False
+        self._persist_disabled = False
+        self._persist_user_message_idx = None
 
     def _emit_status(self, _message):
         pass
@@ -56,7 +64,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 
@@ -121,8 +129,8 @@ def _run_turn_with_compaction(tmp_path, monkeypatch, summary, *, exercise_overla
         pytest.skip("NeMo Relay native binding is unavailable on this platform")
 
     from agent import relay_runtime
-    from agent.context_compressor import ContextCompressor
-    from agent.conversation_compression import compress_context
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.conversation_compression import compress_context
 
     hermes_home, atof_dir = tmp_path / "hermes-home", tmp_path / "atof"
     hermes_home.mkdir()
@@ -131,7 +139,7 @@ def _run_turn_with_compaction(tmp_path, monkeypatch, summary, *, exercise_overla
     monkeypatch.setenv(relay_runtime.RELAY_PLUGINS_CONFIG_ENV, str(_write_plugins_toml(tmp_path, atof_dir)))
     relay_runtime._reset_for_tests()
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
             config_context_length=100_000, abort_on_summary_failure=summary is ABORT,
@@ -243,7 +251,8 @@ def test_native_freshness_isolated_between_overlapping_calls_roles_and_turns(tmp
 
 
 def test_compaction_refresh_survives_an_unmarked_overlapping_call_finishing_first(tmp_path, monkeypatch):
-    from agent import relay_compaction, relay_llm
+    from agent.compaction.ui import display as relay_compaction
+    from agent import relay_llm
 
     def overlap(coordinator, turn):
         transcript = _transcript()
@@ -266,7 +275,8 @@ def test_compaction_refresh_survives_an_unmarked_overlapping_call_finishing_firs
 
 
 def test_native_mark_worker_finishes_after_timeout_and_turn_close_without_touching_sibling(relay_turn, monkeypatch):
-    from agent import relay_compaction, relay_llm, relay_runtime
+    from agent.compaction.ui import display as relay_compaction
+    from agent import relay_llm, relay_runtime
     from hermes_constants import get_hermes_home, get_hermes_home_override, reset_hermes_home_override, set_hermes_home_override
 
     relay, turn = relay_turn

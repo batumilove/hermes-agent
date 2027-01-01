@@ -8,6 +8,7 @@ overrides:
   micromatch>braces: file:vendor/npm/braces-3.0.3-hermes.1.tgz
   chokidar@3.6.0>braces: file:vendor/npm/braces-3.0.3-hermes.1.tgz
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  electron>@electron-internal/extract-zip: 1.0.8
   app-builder-lib>semver@~7.7.3: 7.8.6
   electron-updater>semver@~7.7.3: 7.8.6
   lodash: 4.18.1
@@ -46,6 +47,7 @@ overrides:
   semver: 7.8.6
 
 patchedDependencies:
+  '@novnc/novnc@1.7.0': a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1
   plist@5.0.1: 6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596
 
 importers:
@@ -183,6 +185,9 @@ importers:
       '@assistant-ui/react-streamdown':
         specifier: 0.3.23
         version: 0.3.23(@assistant-ui/react@0.14.29(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1)))(@streamdown/code@1.1.1(react@19.3.1))(@streamdown/math@1.0.4(react@19.3.1)(supports-color@11.0.0))(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)
+      '@assistant-ui/tap':
+        specifier: 0.9.8
+        version: 0.9.8(@types/react@19.3.3)(react@19.3.1)
       '@audiowave/react':
         specifier: 0.6.2
         version: 0.6.2(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -227,7 +232,7 @@ importers:
         version: 1.1.0(nanostores@1.4.2)(react@19.3.1)
       '@novnc/novnc':
         specifier: 1.7.0
-        version: 1.7.0
+        version: 1.7.0(patch_hash=a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1)
       '@pierre/highlights':
         specifier: 0.2.0
         version: 0.2.0
@@ -343,8 +348,8 @@ importers:
         specifier: 1.4.2
         version: 1.4.2
       node-pty:
-        specifier: 1.1.0
-        version: 1.1.0
+        specifier: 1.2.0-beta.10
+        version: 1.2.0-beta.10
       pele:
         specifier: 1.13.0
         version: 1.13.0
@@ -591,8 +596,8 @@ importers:
         specifier: 4.0.8
         version: 4.0.8
       node-pty:
-        specifier: 1.1.0
-        version: 1.1.0
+        specifier: 1.2.0-beta.10
+        version: 1.2.0-beta.10
       plist:
         specifier: 5.0.1
         version: 5.0.1(patch_hash=6f894c59ad499cd2825a00693d19878eb8e55faec918738d382281a55f3cb596)
@@ -1275,8 +1280,8 @@ packages:
     peerDependencies:
       react: '>=16.8.0'
 
-  '@electron-internal/extract-zip@1.0.11':
-    resolution: {integrity: sha512-CJnEAEpghOV29cBCQCLUptZOwW4ttzFuSvGsRHwSbbSb03C/mo5crmt8Q3dpS1AC2L/KtYS3I1R+DSAHaUzZjA==}
+  '@electron-internal/extract-zip@1.0.8':
+    resolution: {integrity: sha512-8iajeLFbzNwM0m3AsQZSZgYREWglAImyGvvFSWU34FgMW8sHlzdwj9QKvv9dgN7jMP591EFUF/sLOC3Jl9YIjQ==}
     engines: {node: '>=22.12.0'}
 
   '@electron/asar@4.3.4':
@@ -4755,8 +4760,8 @@ packages:
   hast-util-parse-selector@4.0.0:
     resolution: {integrity: sha512-wkQCkSYoOGCRKERFWcxMVMOcYE2K1AaNLU8DXS9arxnLOUEWbOXKXiJUNzEpqZ3JOKpnha3jkFrumEjVliDe7A==}
 
-  hast-util-raw@9.1.0:
-    resolution: {integrity: sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==}
+  hast-util-raw@9.2.2:
+    resolution: {integrity: sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==}
 
   hast-util-sanitize@5.0.2:
     resolution: {integrity: sha512-3yTWghByc50aGS7JlGhk61SPenfE/p1oaFeNwkOOyrscaOkMGrcW9+Cy/QAIOBpZxP1yqDIzFMR0+Np0i0+usg==}
@@ -5536,8 +5541,8 @@ packages:
   node-int64@0.4.0:
     resolution: {integrity: sha512-O5lz91xSOeoXP6DulyHfllpq+Eg00MWitZIbtPfoSEvqIHdl5gfcY6hYzDWnj0qD5tz52PI08u9qUvSVeUBeHw==}
 
-  node-pty@1.1.0:
-    resolution: {integrity: sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==}
+  node-pty@1.2.0-beta.10:
+    resolution: {integrity: sha512-vONwSCtAiOVNxeaP/lzDdRw733Q6uB/ELOCFM8DUfKMw6rTFovwFCuvqr9usya7JXV2pfaers3EwuzZfv0QtwA==}
 
   node-releases@2.0.67:
     resolution: {integrity: sha512-qgSZT38oj+YV4qyFmdPQEGRFQRP1l8a0wccOECrcrdGl9KldZlCXrEz7uOviThiOWR1KyqiQYeLrf7M9xRi1bg==}
@@ -7497,7 +7502,7 @@ snapshots:
       react: 19.3.1
       tslib: 2.9.1
 
-  '@electron-internal/extract-zip@1.0.11': {}
+  '@electron-internal/extract-zip@1.0.8': {}
 
   '@electron/asar@4.3.4':
     dependencies:
@@ -7925,7 +7930,7 @@ snapshots:
       - '@types/react'
       - '@types/react-dom'
 
-  '@novnc/novnc@1.7.0': {}
+  '@novnc/novnc@1.7.0(patch_hash=a3aa13ecad3f4c358ba6ca8a7dbe521f7575bb86845ff80c6b6aabfef73d6ee1)': {}
 
   '@observablehq/plot@0.6.19':
     dependencies:
@@ -10538,7 +10543,7 @@ snapshots:
 
   electron@44.12.1(supports-color@11.0.0):
     dependencies:
-      '@electron-internal/extract-zip': 1.0.11
+      '@electron-internal/extract-zip': 1.0.8
       '@electron/get': 5.1.0(supports-color@11.0.0)
       '@types/node': 24.19.4
     transitivePeerDependencies:
@@ -10947,7 +10952,7 @@ snapshots:
     dependencies:
       '@types/hast': 3.0.5
 
-  hast-util-raw@9.1.0:
+  hast-util-raw@9.2.2:
     dependencies:
       '@types/hast': 3.0.5
       '@types/unist': 3.0.3
@@ -10958,7 +10963,7 @@ snapshots:
       mdast-util-to-hast: 13.2.2
       parse5: 8.1.1
       unist-util-position: 5.0.0
-      unist-util-visit: 5.1.0
+      unist-util-visit: 5.2.0
       vfile: 6.0.3
       web-namespaces: 2.0.1
       zwitch: 2.0.4
@@ -11989,7 +11994,7 @@ snapshots:
 
   node-int64@0.4.0: {}
 
-  node-pty@1.1.0:
+  node-pty@1.2.0-beta.10:
     dependencies:
       node-addon-api: 7.1.1
 
@@ -12513,7 +12518,7 @@ snapshots:
   rehype-raw@7.0.0:
     dependencies:
       '@types/hast': 3.0.5
-      hast-util-raw: 9.1.0
+      hast-util-raw: 9.2.2
       vfile: 6.0.3
 
   rehype-sanitize@6.0.0:

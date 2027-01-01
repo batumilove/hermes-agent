@@ -242,6 +242,7 @@ let
       (repoRoot + "/pnpm-workspace.yaml")
       (lib.fileset.maybeMissing (repoRoot + "/patches/plist@5.0.1.patch"))
       (lib.fileset.maybeMissing (repoRoot + "/vendor/npm"))
+      (repoRoot + "/apps/desktop/scripts/novnc-1.7.0.patch")
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs
   );

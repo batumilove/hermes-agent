@@ -133,7 +133,8 @@ def test_scheduler_standalone_carries_topic_strictness(monkeypatch, thread_id):
     monkeypatch.setattr(d, '_get_standalone_send_timeout', lambda: 60)
     target = NS(job={'id': 'synthetic'}, platform=Platform.TELEGRAM, pconfig=NS(),
                 chat_id='-100123', thread_id=thread_id, notify_delivery=True,
-                force_document=False, where='synthetic', standalone_in_flight=False)
+                force_document=False, where='synthetic', standalone_in_flight=False,
+                run_session_id=None)
     result, error = d._standalone_send(target, 'alert', [])
     assert error is None and result['success'] is True
     assert sender.await_args.kwargs['thread_id'] == thread_id

@@ -17,7 +17,6 @@ import os
 import signal
 import time
 from contextlib import nullcontext, suppress
-from contextvars import copy_context
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
@@ -25,12 +24,15 @@ from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
+from gateway.telegram_identity import conversation_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
     resolve_systemd_timeout_stop_sec,
 )
+from gateway.run_first_login import note_first_login_owed, send_start_warnings
 from gateway.run_shutdown import _log_suppressed, _send_error
+from gateway.run_startup_warmup import GatewayStartupWarmupMixin
 from hermes_cli.observability.shared_metrics_busy import note_running_chat_owner
 from gateway.shutdown_watchdog import (
     DEFAULT_HEARTBEAT_INTERVAL_S, loop_heartbeat_forever,
@@ -54,7 +56,7 @@ def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[st
     runtime scope (its config, secrets and allow_lazy_installs); once per process per home and settings
     fingerprint. Returns the installed plugin names. Blocking: call it off the event loop."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.catalog_platforms import recover_in
+    from gateway.run_catalog_recovery import recover_in
     from hermes_cli.left_core_migration import defer_startup_notice, recover_at_startup
     with _profile_runtime_scope(Path(home), hydrate_secrets=hydrate_secrets):
         return recover_at_startup(gateway_start=True) + recover_in(Path(home), report=defer_startup_notice)
@@ -96,10 +98,8 @@ def _own_policy_envs(platform) -> Optional[tuple]:
     return (*own, authz_field(platform.value, "allow_all_env", entry))
 
 
-class GatewayStartupMixin(GatewayRecoveryMixin):
+class GatewayStartupMixin(GatewayStartupWarmupMixin, GatewayRecoveryMixin):
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
-
-    _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
         _restart_drain_timeout: float
@@ -111,6 +111,9 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         def _retain_background_task(self, task: asyncio.Task) -> asyncio.Task: ...
         def _start_loop_heartbeat_supervised(self) -> None: ...
         async def _suspend_stuck_loop_sessions_async(self) -> int: ...
+
+    # Contacts' messages of the start, a list until this process owns the rows held for them.
+    _early_peer_writes: Optional[list[tuple]] = None
 
     @staticmethod
     def _log_agent_budget() -> None:
@@ -219,70 +222,6 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
             drained += 1
         return drained
 
-    def _start_startup_warmup(self) -> None:
-        """Kick off the boot turn-machinery warm-up so it overlaps the network-bound platform
-        connects; ``_finish_startup_restore`` awaits it (bounded)."""
-        from gateway.run import _startup_warmup_timeout_secs
-        if _startup_warmup_timeout_secs() <= 0:
-            self._startup_warmup_task = None
-            return
-        self._startup_warmup_task = asyncio.ensure_future(self._warm_turn_prerequisites())
-
-    async def _run_boot_probe_in_launch_scope(self, fn):
-        """Run a boot probe on the default executor, under the LAUNCH profile's scope when multiplexing (the
-        ``_discover_gateway_mcp_tools`` shape): probes read profile-scoped secrets, which fail closed unscoped.
-        ``copy_context`` carries the contextvars across the hop. A SystemExit (remote config) skips the probe."""
-        loop = asyncio.get_running_loop()
-        try:
-            if getattr(self.config, "multiplex_profiles", False):
-                from gateway.run import _async_profile_runtime_scope
-                from hermes_constants import get_hermes_home
-                try:
-                    async with _async_profile_runtime_scope(get_hermes_home()):
-                        return await loop.run_in_executor(None, copy_context().run, fn)
-                except Exception:  # as load_gateway_config_for_runner: no scope, so the probe runs unscoped
-                    logger.debug("multiplex launch-scope entry failed for boot probe %s; running unscoped",
-                                 getattr(fn, "__name__", fn), exc_info=True)
-            return await loop.run_in_executor(None, copy_context().run, fn)
-        except SystemExit as exc:  # a warm-up must never end the event loop
-            logger.warning("Boot probe %s skipped: config read exited (%s)", getattr(fn, "__name__", fn), exc)
-
-    async def _warm_turn_prerequisites(self) -> None:
-        """Initialize turn machinery on an executor thread before the gate opens. Never raises: a
-        failed warm-up degrades to lazy init and must not block startup."""
-        from gateway.run import _warm_turn_machinery_sync
-        with _log_suppressed(
-            logging.WARNING, "Turn-machinery warm-up failed; first inbound turn will initialize lazily",
-            exc_info=True,
-        ):
-            t0 = time.monotonic()
-            tool_count = await self._run_boot_probe_in_launch_scope(_warm_turn_machinery_sync)
-            logger.info(
-                "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
-                time.monotonic() - t0, tool_count or 0,
-            )
-        # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
-        # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
-        from agent.turn_preload import finish_boot_warmup
-        self._sdk_warmup_task = asyncio.ensure_future(self._run_boot_probe_in_launch_scope(finish_boot_warmup))
-
-    async def _await_startup_warmup(self) -> None:
-        """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks
-        prompt completeness for a WEDGED init); the warm-up continues and a late failure is logged."""
-        from gateway.run import _startup_warmup_timeout_secs
-        task = getattr(self, "_startup_warmup_task", None)
-        if task is None or task.done():
-            return
-        timeout = _startup_warmup_timeout_secs()
-        if timeout <= 0:
-            return
-        await self._wait_bounded_or_release(
-            {task}, timeout,
-            "Turn-machinery warm-up still running after %.0fs; opening inbound gate anyway — the "
-            "first turn may see lazily initialized machinery (#99373). Warm-up continues in the background.",
-            "boot turn-machinery warm-up failed after gate release", level=logging.DEBUG,
-        )
-
     async def _wait_bounded_or_release(
         self, tasks: set, timeout: float, warn_fmt: str, late_msg: str, *,
         level: int = logging.WARNING, track: bool = False,
@@ -309,9 +248,9 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         """Wait (BOUNDED by ``_startup_restore_drain_timeout_secs``) for startup auto-resume, then
         release + drain inbound. On timeout the gate opens and resume turns finish in the background
         (NOT cancelled) — safe because ``_schedule_resume_pending_sessions`` claims each
-        ``_running_agents`` slot SYNCHRONOUSLY first, so drained inbound queues behind."""
+        ``_running_agents`` slot SYNCHRONOUSLY first, so drained inbound queues behind.
+        A warm-up still running keeps only the gate shut: the rest of the start, READY included, goes on."""
         from gateway.run import _startup_restore_drain_timeout_secs
-        drained = 0
         try:
             tasks = list(getattr(self, "_startup_restore_tasks", []) or [])
             if tasks:
@@ -327,6 +266,21 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                 for task in done:
                     report(task)
             self._startup_restore_tasks = []
+        except BaseException:
+            self._startup_restore_in_progress = False
+            raise
+        warmup = self._startup_warmup_task
+        if warmup is None or warmup.done():
+            await self._open_inbound_gate()
+            return
+        gate = self._retain_background_task(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            asyncio.create_task(self._open_inbound_gate(), name="startup-inbound-gate"))
+        gate.add_done_callback(self._late_failure_callback("opening the inbound gate after the warm-up failed"))
+
+    async def _open_inbound_gate(self) -> None:
+        """Replay the queued inbound once the turn machinery is warm (bounded), then let new messages through."""
+        drained = 0
+        try:
             # Warm the turn machinery BEFORE the queue drains: inbound turns must not build skeleton prompts.
             await self._await_startup_warmup()
             drained = await self._drain_startup_restore_queue()
@@ -351,6 +305,79 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                 logger.log(level, message, exc_info=(type(exc), exc, exc.__traceback__))
         return _report
 
+    async def _await_startup_boot_sends(self, *, planned_restart_notification_pending: bool, settle: bool = False) -> None:
+        """Run boot-path sends without letting them pin the inbound restore gate (one Telegram
+        flood-control sleep must not freeze inbound on every platform): same bounded wait as the
+        resume gate, sends finish in the background on timeout. The ledger claim + ``resume_pending``
+        clear run INLINE before the send task exists — deferring it let a hung notification expire the
+        gate with zero rows claimed, so answered turns were replayed AND redelivered.
+
+        ``_send_restart_notification`` and ``_redeliver_pending_obligations`` used to be awaited inline
+        *before* ``_finish_startup_restore`` released the gate. See #91969.
+        """
+        from gateway.run import _startup_restore_drain_timeout_secs
+        if settle:
+            from gateway.run_restored_delivery import boot_owes_a_message
+            if planned_restart_notification_pending or await boot_owes_a_message(self):
+                await asyncio.sleep(1.0)  # let fresh adapters settle first (helps Discord thread deliveries)
+
+        claim_ready = asyncio.Event()
+
+        async def _boot_sends() -> None:
+            claimed: list[dict] = []
+            early: list[tuple] = []
+            try:
+                claimed = await self._claim_pending_obligations()
+                early, self._early_peer_writes = self._early_peer_writes or [], None
+                # The resume scheduler may run only after claims are durable and
+                # their resume flags have been cleared.
+                claim_ready.set()
+                await self._send_restart_notification()
+                if planned_restart_notification_pending:
+                    await self._replay_pending_planned_restart_notification()
+                await self._redeliver_claimed_obligations(claimed)
+                for adapter, chat_id, text in early:  # wrote before the rows held for them were this process's
+                    await adapter.redeliver_after_peer_wrote(chat_id, text)
+            except asyncio.CancelledError:
+                if claimed:
+                    await self._rollback_delivery_claims(claimed)
+                raise
+            finally:
+                # Shutdown may cancel this worker while its claim awaits.
+                # Never strand the startup scheduler on claim_ready.wait().
+                claim_ready.set()
+
+        boot_task = asyncio.create_task(_boot_sends())
+        tasks = getattr(self, "_background_tasks", None)
+        if tasks is None:
+            self._background_tasks = set()
+            tasks = self._background_tasks
+        tasks.add(boot_task)
+        boot_task.add_done_callback(tasks.discard)
+        # A task cancelled before its coroutine's first instruction never runs
+        # _boot_sends()'s finally block. The done callback closes that narrow
+        # pre-start cancellation window so startup cannot wait forever.
+        boot_task.add_done_callback(lambda _done: claim_ready.set())
+        boot_task.add_done_callback(self._late_failure_callback("background boot-path send failed", level=logging.DEBUG))
+
+        # Shield the worker-owned claim/send workflow from caller
+        # cancellation. If startup is cancelled while SQLite is still
+        # sweeping, the task continues to clear resume flags and redeliver the
+        # claimed response instead of abandoning a half-completed claim.
+        await asyncio.shield(claim_ready.wait())
+        timeout = _startup_restore_drain_timeout_secs()
+        if timeout > 0:
+            _done, pending = await asyncio.wait({boot_task}, timeout=timeout)
+            if pending:
+                logger.warning(
+                    "Boot-path sends still running after %.0fs; releasing "
+                    "inbound gate so other platforms are not frozen. "
+                    "Restart notification / obligation redelivery continue "
+                    "in the background.",
+                    timeout,
+                )
+        else:
+            await asyncio.shield(boot_task)
 
     async def _clear_resume_pending_for_claimed_obligations(
         self, claimed: list, *, require_success: bool = False
@@ -358,11 +385,15 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         """Clear resume flags and return rows safe to redeliver. Startup recovery is best-effort;
         runtime reconnect recovery (``require_success``) is stricter: if the session-store write
         fails the response must not be sent, or the turn could be resumed too."""
+        from gateway.run_restored_delivery import answers_interrupted_turn
         sendable = []
         for row in claimed:
             session_key = row.get("session_key") or ""
             if not session_key:
                 sendable.append(row)
+                continue
+            if not answers_interrupted_turn(self.session_store, session_key, row.get("held_since")):
+                sendable.append(row)  # an older reply that waited for its contact: a newer turn still resumes
                 continue
             try:
                 await self.async_session_store.clear_resume_pending(session_key)
@@ -373,6 +404,74 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
             sendable.append(row)
         return sendable
 
+    async def _claim_pending_obligations(self, only=None) -> list:
+        """Claim recoverable delivery-ledger rows and clear their ``resume_pending`` flags (pure DB
+        work, no sends). Runs inline before ``_schedule_resume_pending_sessions`` and before the
+        abandonable boot-send task: these sessions already produced their answer, so the resume path
+        must not re-run (re-pay for) the turn however long the sends take. *only*: claim nothing but
+        what that adapter serves (a claim spends an attempt)."""
+        claimed = []
+        _sweep_future = None
+        try:
+            from gateway.delivery_ledger import ledger_enabled
+            from gateway.relay.obligation_replay import relay_fronted_platforms, relay_obligation_adapter
+
+            if not await run_sync_in_detached_daemon_thread(ledger_enabled):
+                return []
+            _mine = lambda adapters: {p: a for p, a in (adapters or {}).items() if only is None or a is only}
+            profile_adapters = getattr(self, "_profile_adapters", None) or {}
+            connected_adapters = _mine(getattr(self, "adapters", None))
+            platform_value = lambda platform: getattr(platform, "value", str(platform))
+            targets: set[tuple[str, str | None]] = {
+                (platform_value(platform), "default") for platform in connected_adapters
+            }
+            # A relay-fronted platform has no adapter of its own: its rows are
+            # owed only while a relay transport advertises it.
+            relay_targets = {
+                str(platform.value)
+                for platform in relay_fronted_platforms(connected_adapters.get(Platform.RELAY))
+                if relay_obligation_adapter(self, platform) is not None
+            }
+            targets.update((platform, "default") for platform in relay_targets)
+            if not profile_adapters:
+                targets.update((platform_value(platform), None) for platform in connected_adapters)
+                targets.update((platform, None) for platform in relay_targets)
+            for profile, adapters in profile_adapters.items():
+                targets.update((platform_value(platform), profile) for platform in _mine(adapters))
+            _deliverable = {platform for platform, _ in targets}
+            # Shield the thread future so orderly task cancellation can first
+            # recover its committed result and roll the claims back. A plain
+            # cancellable await loses that result if cancellation lands after
+            # SQLite commit but before the await resumes.
+            _sweep_future = asyncio.ensure_future(
+                self._sweep_delivery_databases(_deliverable, targets)
+            )
+            claimed = await asyncio.shield(_sweep_future)
+            if not claimed:
+                return []
+            # Clear resume_pending for every claimed row before any send: the
+            # answer is in the ledger. An older held reply leaves a newer
+            # interrupted turn's flag alone (answers_interrupted_turn).
+            await self._clear_resume_pending_for_claimed_obligations(claimed)
+            return claimed
+        except asyncio.CancelledError:
+            # If cancellation raced the thread's commit, retrieve the exact
+            # rows it claimed and restore their pre-claim state/attempt count.
+            # No network send has started while this method is running.
+            if not claimed and _sweep_future is not None:
+                try:
+                    claimed = await asyncio.shield(_sweep_future)
+                except Exception:
+                    logger.debug("delivery ledger sweep failed during cancellation", exc_info=True)
+            if claimed:
+                try:
+                    await asyncio.shield(self._rollback_delivery_claims(claimed))
+                except Exception:
+                    logger.error("Failed to roll back cancelled delivery-ledger claims", exc_info=True)
+            raise
+        except Exception:
+            logger.debug("delivery ledger sweep failed", exc_info=True)
+            return []
 
     async def _release_runtime_claim_quiet(
         self, obligation_id, log_fmt: str, error: str = "send_path_degraded", *, db_path=None,
@@ -452,20 +551,33 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
 
     async def _redeliver_failed_obligations_for_platform(
-        self, platform: Platform, *, profile: Optional[str] = None, db_path=None, relay_adapter=None,
+        self, platform: Platform, *, profile: Optional[str] = None, db_path=None, relay_adapter=None, claim_rows=None,
     ) -> int:
         """Replay one adapter identity's transient failures after reconnect: the startup sweep cannot
         claim live-owner rows, so ``send_path_degraded`` responses would otherwise stay failed until
-        the next restart. Best-effort; reuses the startup redelivery contract."""
-        if db_path is None and callable(getattr(
+        the next restart. Best-effort; reuses the startup redelivery contract. ``claim_rows`` replaces
+        the sweep (``redeliver_after_peer_wrote``)."""
+        if claim_rows is None and db_path is None and callable(getattr(
                 getattr(self, "_post_response_controller", None), "_round_robin_db_paths", None)):
             return await self._redeliver_registered_databases(platform, profile, relay_adapter=relay_adapter)
         try:
             from gateway.delivery_ledger import ledger_enabled
             if not await run_sync_in_detached_daemon_thread(ledger_enabled):
                 return 0
-            claimed = await self._claim_runtime_delivery_rows(
-                platform, profile, db_path, relay_reconnected=relay_adapter is not None)
+            if claim_rows is not None:
+                claim = asyncio.create_task(self._run_delivery_ledger_sync(claim_rows))
+                try:
+                    claimed = await asyncio.shield(claim)
+                except asyncio.CancelledError:
+                    async def _restore_committed_claim():
+                        await asyncio.wait({claim})
+                        if not claim.cancelled() and claim.exception() is None and claim.result():
+                            await self._rollback_delivery_claims(claim.result())
+                    await self._finish_runtime_claim_cleanup(_restore_committed_claim())
+                    raise
+            else:
+                claimed = await self._claim_runtime_delivery_rows(
+                    platform, profile, db_path, relay_reconnected=relay_adapter is not None)
         except Exception:
             logger.debug(
                 "runtime delivery ledger sweep failed after %s reconnect", platform.value, exc_info=True,
@@ -597,6 +709,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
     def _startup_retry_entry(self, platform, adapter, platform_config, *, queued: bool = True) -> dict:
         """``_failed_platforms`` entry for a platform that failed at startup (first retry in 30s)."""
+        note_first_login_owed(self, None, platform)
         return self._reconnect_queue_entry(platform, adapter, platform_config, attempts=1, delay=30, queued=queued)
 
     async def _abort_startup_if_shutdown_requested(
@@ -791,8 +904,8 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
 
     async def _ensure_hosted_room_worker(self):
         if getattr(self, 'session_authority', None) is not None:
-            from gateway.session_hosted_service import ensure_hosted_service
-            return await ensure_hosted_service(self)
+            from gateway.room_link_listener import ensure_room_runtime
+            return await ensure_room_runtime(self)
         return await asyncio.to_thread(self._start_hosted_room_worker_sync)
 
     async def _hosted_room_worker_watcher(self, interval: float = 1.0) -> None:
@@ -975,7 +1088,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
     # Builtin platforms whose ``<P>_ALLOWED_USERS`` / ``<P>_ALLOW_ALL_USERS`` env vars count as an
     # allowlist / open-access opt-in; plugin platforms are appended at check time.
     _ALLOWLIST_ENV_PLATFORMS = (
-        "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL", "SMS",
+        "TELEGRAM", "DISCORD", "WHATSAPP", "WHATSAPP_CLOUD", "SLACK", "SIGNAL", "EMAIL",
         "MATTERMOST", "MATRIX",
         "BLUEBUBBLES",
     )
@@ -1002,11 +1115,15 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                 if e.source == "plugin"]
             allowed_vars += [e.allowed_users_env for e in entries if e.allowed_users_env]
             allow_all_vars += [e.allow_all_env for e in entries if e.allow_all_env]
-        # An API-server/webhook/local-only gateway has no messaging sender to gate, so the
-        # reminder would be unactionable monitoring noise (#115439).
-        non_messaging = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK}
+        # Surfaces that need no local env allowlist: an API-server/webhook/local-only gateway has
+        # no messaging sender to gate (#115439), and relay-delivered chats are authorized by the
+        # connector before delivery (``RelayAdapter.authorization_is_upstream``), so a relay-only
+        # gateway has no sender this reminder could gate. Any enabled direct messaging platform
+        # alongside them still counts and still warns.
+        not_locally_gated = {Platform.LOCAL, Platform.API_SERVER, Platform.WEBHOOK, Platform.RELAY}
         has_messaging = any(
-            cfg.enabled and platform not in non_messaging for platform, cfg in self.config.platforms.items()
+            cfg.enabled and platform not in not_locally_gated
+            for platform, cfg in self.config.platforms.items()
         )
         if has_messaging and not any(os.getenv(v) for v in allowed_vars) and not any(
             os.getenv(v, "").lower() in {"true", "1", "yes"} for v in allow_all_vars
@@ -1520,9 +1637,6 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         await self._start_post_connect_services(connected_count)
         from hermes_cli.mem_trim import freeze_boot_heap  # later idle full collections skip the boot heap (#153727)
         freeze_boot_heap(reason="gateway boot")
-        # Let fresh adapters settle before lifecycle sends (helps Discord thread deliveries).
-        if connected_count > 0:
-            await asyncio.sleep(1.0)
         # Before _send_restart_notification() unlinks the marker: did we boot from a chat /restart?
         # One-shot signal for _is_stale_restart_redelivery.
         if _restart_notification_pending():
@@ -1532,13 +1646,15 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         # Restart notification, home-channel startup notice, and obligation redelivery all call
         # adapter.send(). Bound them the same way _finish_startup_restore bounds resume turns. See #91969.
         await self._await_startup_boot_sends(
-            planned_restart_notification_pending=_planned_restart_notification_pending(),
+            planned_restart_notification_pending=_planned_restart_notification_pending(), settle=connected_count > 0,
         )
         # Replay the previous run's pending spool before resume turns and queued inbound write live
         # rows: only this pass tells the store which sessions have spooled rows, and a live row
         # written first would get a lower row id than them for good.
         with _log_suppressed(logging.WARNING, "Pending-message recovery failed: %s"):
             recover_gateway_pending(self)
+        from gateway.early_attach import replayed
+        replayed(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
         await self._schedule_resume_pending_sessions()
@@ -1547,9 +1663,7 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         await recover_gateway_native_sessions(self)
         # Surface state.db init failures to messaging platforms before the user loses data.
         # See #88235.
-        await self._send_session_db_warning_notifications()
-        from gateway.cron_store_notices import install_cron_store_notices
-        install_cron_store_notices(self, asyncio.get_running_loop())
+        await send_start_warnings(self)
         # Resume recovered process watchers. Detach the batch atomically (fresh list, not clear(): a
         # concurrent append during the yield must not be lost); yield every 100 to keep the loop live.
         with _log_suppressed(logging.ERROR, "Recovered watcher setup error: %s"):
@@ -1676,13 +1790,16 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
         self._startup_restore_in_progress = True
         self._startup_restore_queue = []
         self._startup_restore_tasks = []
+        self._early_peer_writes = []
         # Fresh boot: the gate opens while the turn machinery is still cold (skeleton prompts). Warm NOW
-        # to overlap the connects; _finish_startup_restore awaits it (bounded).
+        # to overlap the connects; the inbound gate awaits it (bounded), the rest of the start does not.
         self._start_startup_warmup()
         startup_nonretryable_errors: list[str] = []
         startup_retryable_errors: list[str] = []
         self._startup_parked_platforms = False  # fresh boot: no platform has failed yet
         self._startup_ownership_conflict = self._startup_secondary_retry_queued = False
+        from gateway.early_attach import open_window
+        open_window(self)
         (
             _aborted, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
         ) = await self._start_prefilter_platforms()
@@ -1872,12 +1989,11 @@ class GatewayStartupMixin(GatewayRecoveryMixin):
                 logger.debug("Handoff: could not resolve profile namespace", exc_info=True)
         from gateway.session_dm_threads import dm_thread_key_source, session_db_for_source
         store = getattr(self.async_session_store, "_store", self.async_session_store)
-        return build_session_key(
-            dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
-            group_sessions_per_user=self.config.group_sessions_per_user,
-            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
-        )
+        keyed = dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source))
+        # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+        return conversation_key(keyed, getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile))
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):
         """Point the destination route at the handed-off conversation; ``switch_session`` ends the

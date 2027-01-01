@@ -40,7 +40,7 @@ from ..conversation._store.write_guards import _guarded_ids, _write_guards_rejec
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from ..gateway._hosted_rooms_common import table_exists
 from .post_response import SessionPostResponseMixin
-from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
+from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, ensure_subagent_indexes, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
 
@@ -223,30 +223,26 @@ class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationV
         if conn is holder._conn and step in done:
             return
         deadline = time.monotonic() + max(0.0, patience_s)
-        # Both locks are taken against the ledgers' lock wait, as every write takes the writer lock: a long write
-        # elsewhere refuses the setup with ``StoreContention`` instead of holding every ledger verb behind it.
-        if not _setup_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-            raise StoreContention("database is locked (ledger setup waited past the ledgers' lock wait)")
-        try:
-            while True:
-                try:
-                    with translated(), writer_mutex_until(holder._lock, deadline, db=holder, site=write_site(step)):
-                        holder._raise_if_db_replaced()
-                        if holder._conn is None:
-                            holder._reopen_after_close_locked(context="write")
+        # The store's own writer lock keeps its setup to one thread, taken against the ledgers' lock wait as every
+        # write takes it. Nothing here is shared between stores: one profile's slow step must not refuse another's.
+        while True:
+            try:
+                with translated(), writer_mutex_until(holder._lock, deadline, db=holder, site=write_site(step)):
+                    holder._raise_if_db_replaced()
+                    if holder._conn is None:
+                        holder._reopen_after_close_locked(context="write")
+                    with _setup_lock:
                         conn, done = _setup_done.get(holder, (None, set()))
                         if conn is not holder._conn:
                             conn, done = holder._conn, set()
                             _setup_done[holder] = (conn, done)
-                        if step not in done:
-                            step(conn)
-                            done.add(step)
-                    return
-                except StoreContention:
-                    if not holder._sleep_before_write_retry(deadline, patience_s):
-                        raise
-        finally:
-            _setup_lock.release()
+                    if step not in done:
+                        step(conn)
+                        done.add(step)
+                return
+            except StoreContention:
+                if not holder._sleep_before_write_retry(deadline, patience_s):
+                    raise
 
     def _write_sql_logged(self, op: str, session_id: str, sql: str, params) -> None:
         """``_write_sql`` that logs a store failure instead of raising."""
@@ -558,7 +554,8 @@ class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationV
         (``KEEP_PROTECTED_ROUTES_SQL``)."""
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         keep = KEEP_PROTECTED_ROUTES_SQL
-        settled = "state!='running' AND delivery_state!='pending'" + keep
+        # Two ranges, not ``!=``: they read the state from idx_async_delegations_delivery, not past each row's reports.
+        settled = "state!='running' AND (delivery_state<'pending' OR delivery_state>'pending')" + keep
         def _do(conn):
             conn.execute(
                 "DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at < ?" + keep, (cutoff,))
@@ -570,6 +567,7 @@ class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationV
                                   updated_at ASC LIMIT ?
                        )""", (settled_count - DELEGATION_MAX_RETAINED_TERMINAL,))
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             self._ledger_write(_do)
 
     # The finished state, event and result; a ``pending`` completion then waits for delivery, a ``delivered`` one
@@ -629,6 +627,7 @@ class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationV
                 recovered += cursor.rowcount
             return recovered
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             return self._ledger_write(_do)
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
@@ -789,9 +788,11 @@ class SQLiteCoordinationRepository(SessionPostResponseMixin, DeliveryObligationV
     # A session's delegations finished inside the failure window, newest first; the caller expands failed
     # tasks.
     def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '',
-                                  limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
+                                  limit: int = 20, now: Optional[float] = None,
+                                  parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        parents = sorted({parent_session_id, *parent_session_ids} - {''})
         selectors = [(col, val) for col, val in (
-            ("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if val]
+            ("origin_ui_session_id", origin_ui_session_id), *(("parent_session_id", p) for p in parents)) if val]
         if not selectors:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS

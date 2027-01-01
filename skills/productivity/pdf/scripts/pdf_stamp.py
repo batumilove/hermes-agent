@@ -102,6 +102,7 @@ def main() -> int:
 
     try:
         from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject
     except ImportError:
         print("Missing dependency: 'pypdf reportlab' is not importable here; rerun with the documents interpreter $PY from the pdf skill's Prerequisites setup block",
               file=sys.stderr)
@@ -120,9 +121,17 @@ def main() -> int:
 
     writer = PdfWriter()
     overlay_cache: dict[tuple[float, float], object] = {}
-    for idx, source_page in enumerate(reader.pages, start=1):
-        # pypdf 7 requires a writer-owned page before merging content.
-        page = writer.add_page(source_page)
+    for idx, source in enumerate(reader.pages, start=1):
+        if idx in pages:
+            # Merging rewrites the content object a page points to, and pages may share
+            # one: give a stamped page its own copy so the others stay untouched.
+            contents = source.get_contents()
+            if contents is not None:
+                source[NameObject("/Contents")] = contents
+            else:
+                source.pop("/Contents", None)  # pages may share a null object too
+        # pypdf 7 only merges into pages that belong to a writer.
+        page = writer.add_page(source)
         if idx in pages:
             size = (float(page.mediabox.width), float(page.mediabox.height))
             if size not in overlay_cache:

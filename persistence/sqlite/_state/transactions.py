@@ -66,6 +66,7 @@ class SessionWriteMixin:
         operation: Optional[str] = None,
         items: Optional[int] = None,
         reason: Optional[str] = None,
+        on_rolled_back: Optional[Callable[[], None]] = None,
     ) -> T:
         """Execute a write transaction with BEGIN IMMEDIATE and jitter retry.
 
@@ -90,7 +91,13 @@ class SessionWriteMixin:
         been held longer than ``_WRITE_RETRY_SLOW_AFTER_S``.
 
         Returns whatever *fn* returns.
+
+        *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
+        when it failed, also at COMMIT, and the rollback succeeded.
         """
+        joined = self._joined_write
+        if joined is not None and joined[0] == threading.get_ident():
+            return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
         check_storage_io("write")
         self._log_reopen_notice("write")
         if patience_s is None:
@@ -148,6 +155,7 @@ class SessionWriteMixin:
                     call_started,
                     admission_diag,
                     site,
+                    on_rolled_back,
                 )
         except _AdmissionTimeout as exc:
             _log_writer_owner(self, site)
@@ -173,6 +181,7 @@ class SessionWriteMixin:
         call_started,
         admission_diag,
         site,
+        on_rolled_back=None,
     ):
         deadline = call_started + patience_s
         # Set on the first compression-busy collision so the short wait is
@@ -253,10 +262,14 @@ class SessionWriteMixin:
                             self._write_count % self._FTS_MERGE_EVERY_N_WRITES == 0
                         )
                     except BaseException:
+                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
+                        still_open = on_rolled_back is not None and conn.in_transaction
                         try:
                             conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            pass
+                            still_open = False
+                        if on_rolled_back is not None and still_open:
+                            on_rolled_back()
                         raise
                 total_time = time.monotonic() - write_started
                 elapsed_total = time.monotonic() - call_started

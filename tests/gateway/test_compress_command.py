@@ -122,16 +122,22 @@ async def test_compress_command_surfaces_aux_model_failure_even_when_recovered(t
         {"role": "assistant", "content": "summary via main model"},
         history[-1],
     ]
+    from agent.compaction.context_compressor import ContextCompressor
+
     runner = _make_runner(history)
     agent_instance = MagicMock()
     agent_instance.shutdown_memory_provider = MagicMock()
     agent_instance.close = MagicMock()
     agent_instance._cached_system_prompt = ""
     agent_instance.tools = None
+    agent_instance.context_compressor = MagicMock(spec=ContextCompressor)
+    agent_instance.context_compressor.compression_count = 1
     agent_instance.context_compressor.has_content_to_compress.return_value = True
     # Fallback placeholder was NOT used — recovery succeeded.
     agent_instance.context_compressor._last_compress_aborted = False
+    agent_instance.context_compressor._last_compress_refused_would_grow = False
     agent_instance.context_compressor._last_summary_fallback_used = False
+    agent_instance.context_compressor._last_feasibility_skip = False
     agent_instance.context_compressor._last_summary_dropped_count = 0
     agent_instance.context_compressor._last_summary_error = None
     # But the configured aux model DID fail before the retry succeeded.
@@ -631,7 +637,7 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 ):
     """Regression for #166359: background cache_expiry / idle compaction must pass
     ``touch_activity=False`` to ``SessionStore.update_session`` so ``entry.updated_at`` is not bumped."""
-    from agent.conversation_compression_manual import CompressRequest
+    from agent.compaction.modes.manual import CompressRequest
 
     history = _make_history()
     compressed = [history[0], {"role": "assistant", "content": "compressed summary"}, history[-1]]
@@ -664,7 +670,7 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
     """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
     stays off durable recency, while manual /compress (no trigger) keeps its semantics."""
-    from agent.conversation_compression_manual import CompressRequest
+    from agent.compaction.modes.manual import CompressRequest
 
     history = _make_history()
     runner = _make_runner(history)

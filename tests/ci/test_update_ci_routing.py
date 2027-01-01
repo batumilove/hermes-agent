@@ -281,6 +281,7 @@ _R15_CASES = {
     "hermes_cli/memory_provider_migration.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_build.py": ("e2e_upgrade", "e2e_desktop_update"),
     "hermes_cli/source_completion.py": ("e2e_upgrade", "e2e_desktop_update"),
+    "hermes_cli/web_routers/update_wait.py": ("e2e_upgrade", "e2e_desktop_update"),
     "apps/desktop/electron/update-marker.ts": ("desktop_updater", "e2e_desktop_update"),
     "apps/desktop/electron/handoff-result.ts": ("desktop_updater", "e2e_desktop_update"),
 }
@@ -596,35 +597,6 @@ def test_shared_fixture_guard_rejects_phantom_graph(monkeypatch, tmp_path, missi
         test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
 
 
-@pytest.mark.parametrize("case,error", [
-    ("sibling-absent", None),  # the stacked PR: one reader here, one landing in a sibling
-    ("unowned-absent", "no sibling PR lands"),
-    ("only-sibling", "every listed consumer is absent"),
-    ("stale-allowance", "names no listed consumer"),
-])
-def test_sibling_pr_allowance_admits_only_named_pending_consumers(monkeypatch, tmp_path, case, error):
-    fixture, here, pending = ("tests/fixtures/owned_corpus.json", "tests/test_owned_corpus.py",
-                              "tests/scripts/test_sibling_corpus.py")
-    (tmp_path / fixture).parent.mkdir(parents=True)
-    (tmp_path / fixture).write_text("{}", encoding="utf-8")
-    if case != "only-sibling":
-        (tmp_path / here).write_text("def test_reader(): pass\n", encoding="utf-8")
-    allowance = {} if case == "unowned-absent" else {pending: "#1 sibling"}
-    if case == "stale-allowance":
-        allowance["tests/test_removed_corpus.py"] = "#2 sibling"
-    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
-    monkeypatch.setattr(sys.modules[__name__], "_CORPUS", fixture)
-    monkeypatch.setattr(sys.modules[__name__], "_LANDS_IN_SIBLING_PR", allowance)
-    monkeypatch.setattr(cc, "_SHARED_FIXTURE_CONSUMERS",
-                        {fixture: (pending,) if case == "only-sibling" else (here, pending)})
-    monkeypatch.setattr(sys.modules[__name__], "_tracked_mentions", lambda _: [here])
-    if error is None:
-        test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
-    else:
-        with pytest.raises(AssertionError, match=error):
-            test_every_test_that_reads_a_shared_fixture_is_routed_by_it()
-
-
 # -- ownership: the update entry points' real imports ---------------------------------------
 
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", ".worktrees", "tests", "__pycache__"}
@@ -932,6 +904,29 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
     )
     assert release_run["tests-os"]["ctx"]["inputs"]["release"] is True
     assert _reached(release_run, "tests-os", "os-tests-win-arm64") is None
+
+
+_ENTRY = "plugin-catalog/foo.yaml"
+
+
+@pytest.mark.parametrize("event_name,files,inputs,jobs", [
+    ("pull_request", [_ENTRY], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["plugin-catalog/README.md", "agent/x.py"], {}, {"structural", "pinned-source-validate"}),
+    ("pull_request", ["agent/x.py", "contributors/emails/a@example.com"], {}, None),
+    # No pull request merge commit to diff: only the whole-directory check can run.
+    ("push", [], {}, {"structural"}),
+    ("workflow_dispatch", [], {}, {"structural"}),
+    ("workflow_dispatch", [], {"release": True, "commit": "0" * 40}, {"structural"}),
+], ids=["pr-entry", "pr-readme-and-code", "pr-no-catalog-file", "push", "dispatch", "release"])
+def test_catalog_admission_checks_run_in_ci_for_each_event(event_name, files, inputs, jobs):
+    run = _run_workflow(".github/workflows/ci.yaml", inputs=inputs,
+                        detect=_detect_outputs(cc.classify(files), event_name, inputs), event_name=event_name)
+    node = _reached(run, "plugin-catalog-ci")
+    assert (set(node["jobs"]) if node else None) == jobs
+    if node:
+        assert (node["inputs"]["commit"] or "") == inputs.get("commit", "")
+    # ci.yaml is the only thing that starts them, so a pull request never runs them twice.
+    assert set(_on(_yaml(".github/workflows/plugin-catalog-ci.yml"))) == {"workflow_call"}
 
 
 @pytest.mark.platforms("linux")

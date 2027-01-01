@@ -1,5 +1,6 @@
 """The state.db DDL text, the SQL fragments it is built from, and the FTS layout checks that compare a database's stored tables with it."""
 
+import functools
 import logging
 import re
 import sqlite3
@@ -127,6 +128,14 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
 SCHEMA_VERSION = 35
 
+# Columns a read-only open may find missing (a store its gateway, still on the previous release, has not
+# reconciled). ``turn_started_at`` only says when a running turn started, so a reader answers NULL instead of
+# failing; ``compression_count`` (#146153) is a counter every reader coerces from NULL to 0.
+READER_OPTIONAL_COLUMNS = {
+    "sessions": frozenset({"turn_started_at", "compression_count"}),
+    "session_admissions": frozenset({"started_at"}),
+}
+
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
 # freely on open (so future migrations always land); the FTS *layout* only
@@ -179,10 +188,6 @@ def local_policy_target_expr(value_col: str = 'value') -> str:
     """Routed target of a local-policy receipt; idx_state_meta_local_policy_target is built from it."""
     return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
 
-
-# Keep the index predicate and hourly mark query identical, including the
-# literal steering outcome. A bound parameter can prevent partial index use.
-UNSETTLED_ADMISSION_SQL = f"status!='terminal' OR outcome={_sql_literal(STEERING)}"
 
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -240,6 +245,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_at REAL,
     last_activity_description TEXT,
     last_activity_provenance TEXT,
+    -- When the running turn started; NULL while idle (conversation/_store/turn_clock.py).
+    turn_started_at REAL,
     api_call_count INTEGER DEFAULT 0,
     handoff_state TEXT,
     handoff_platform TEXT,
@@ -250,6 +257,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     compression_ineffective_count INTEGER NOT NULL DEFAULT 0,
     compression_recovery_deadline REAL,
     compression_overload_streak INTEGER NOT NULL DEFAULT 0,
+    -- Committed compactions of this session (#146153): the compressor restores it on bind.
+    compression_count INTEGER NOT NULL DEFAULT 0,
     profile_name TEXT,
     transport_profile TEXT,
     rewind_count INTEGER NOT NULL DEFAULT 0,
@@ -351,11 +360,11 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
     -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
     transcript_mark INTEGER,
+    -- Epoch seconds of the claim that made the row ``started``; NULL for a row claimed before the column existed.
+    started_at REAL,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS session_admissions_unsettled
-    ON session_admissions(seq) WHERE {UNSETTLED_ADMISSION_SQL};
 CREATE INDEX IF NOT EXISTS session_admissions_pending
     ON session_admissions(target_session_id, status, seq);
 -- Cron run history finds a job's unified-runtime runs by the scheduler principal's request ids
@@ -366,6 +375,14 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Settled rows stay for good, so the lookups below scanned a table that only grows. Open rows are a handful:
+-- a query meets the partial index only when it repeats ``status != 'terminal'`` itself.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_open
+    ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
+    ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,
@@ -380,6 +397,8 @@ CREATE TABLE IF NOT EXISTS worker_executions (
 -- inside the write transaction; without this each probe scanned the whole (only-growing) table.
 CREATE INDEX IF NOT EXISTS idx_worker_executions_session_status
     ON worker_executions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_worker_executions_open
+    ON worker_executions(status, owner_epoch) WHERE status != 'terminal';
 CREATE TABLE IF NOT EXISTS worker_receipts (
     execution_id TEXT NOT NULL REFERENCES worker_executions(execution_id) ON DELETE RESTRICT,
     sequence INTEGER NOT NULL CHECK (sequence > 0),
@@ -620,7 +639,11 @@ def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
         cursor.execute(sql)
     # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
     from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
-    create_uid_index_if_empty(cursor)
+    from persistence.sqlite.conversation._store.rare_rows import create_rare_rows
+    from persistence.sqlite.conversation._store.reply_hold_rows import create_reply_holds
+    if create_uid_index_if_empty(cursor):
+        create_rare_rows(cursor)
+        create_reply_holds(cursor)
 
 _LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
 
@@ -665,6 +688,14 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+DROP TRIGGER IF EXISTS sessions_turn_clock_end;
+CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
+AFTER UPDATE OF ended_at ON sessions
+WHEN new.ended_at IS NOT NULL AND new.turn_started_at IS NOT NULL
+BEGIN
+    -- An ended session runs no turn, whichever of the end paths closed it.
+    UPDATE sessions SET turn_started_at = NULL WHERE id = new.id;
+END;
 DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard;
 CREATE TRIGGER IF NOT EXISTS sessions_runtime_ledger_delete_guard
 BEFORE DELETE ON sessions
@@ -1265,3 +1296,35 @@ def _drop_orphan_fts_shadow_tables(cursor: sqlite3.Cursor, families: Sequence[st
         )
         repaired.append(family)
     return repaired
+
+
+def execute_schema_columns(schema_sql: str) -> dict[str, dict[str, str]]:
+    """Execute the DDL in an in-memory database and read PRAGMA table_info (no regex)."""
+    ref = sqlite3.connect(":memory:")
+    try:
+        ref.executescript(schema_sql)
+        table_columns: dict[str, dict[str, str]] = {}
+        for (tbl,) in ref.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall():
+            cols: dict[str, str] = {}
+            info = ref.execute(f'PRAGMA table_info("{tbl}")').fetchall()
+            for _cid, col_name, col_type, notnull, default, pk in info:
+                # Reconstruct the type expression for ALTER TABLE ADD COLUMN
+                parts = [col_type] if col_type else []
+                if notnull and not pk:
+                    parts.append("NOT NULL")
+                if default is not None:
+                    parts.append(f"DEFAULT {default}")
+                cols[col_name] = " ".join(parts)
+            table_columns[tbl] = cols
+    finally:
+        ref.close()
+    return table_columns
+
+
+@functools.cache
+def declared_columns() -> dict[str, tuple[str, ...]]:
+    """SCHEMA_SQL's column names per table, one answer for every store this process opens. Never read from a
+    profile's ``schema_columns.json``: one wrong file would then judge every other profile's store."""
+    return {table: tuple(cols) for table, cols in execute_schema_columns(SCHEMA_SQL).items()}

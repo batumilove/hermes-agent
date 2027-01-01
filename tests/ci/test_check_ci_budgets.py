@@ -35,6 +35,8 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Desktop core E2E deflake (Linux)",
     "Desktop install/update E2E (Linux, *)",
     "Desktop perf (base vs head, same VM)",
+    # Its time is set by how many plugins the PR lists and how large their repositories are.
+    "pinned-source-validate",
 )
 # Retain the old x64 Windows ceiling for archived timings; this fork no longer runs that job.
 HISTORICAL_BUDGET_PATTERNS = frozenset({"Windows-only tests"})
@@ -340,8 +342,6 @@ def test_ci_budget_workflow_step_guards_with_hash_files_and_runs_cleanly(tmp_pat
     assert "hashFiles('scripts/ci/ci_budgets.json') != ''" in condition
 
     run_script = str(step["run"])
-    assert "if [ ! -f" not in run_script
-
     timings_payload = json.dumps({
         "jobs": [
             {

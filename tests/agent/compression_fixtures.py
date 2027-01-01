@@ -56,12 +56,8 @@ def _build_agent_with_db(
     # token exchanges over the network on some dev machines). That makes the
     # first _compress_context call in a test nondeterministically slow (>2s)
     # and flakes event-based timing assertions. Mark it done: these tests
-    # exercise locking/fencing/rotation, never aux-model feasibility.
+    # exercise locking/fencing/teardown, never aux-model feasibility.
     agent._compression_feasibility_checked = True
-    # These tests cover the ROTATION fallback path (forking, child sessions,
-    # lock contention) — pin in_place=False so they keep exercising it
-    # regardless of the global default (which flipped to True in #38763).
-    agent.compression_in_place = False
     return agent
 
 
@@ -70,4 +66,4 @@ def _build_agent_with_db(
 def _fixed_context_window(monkeypatch):
     """Compression locking tests use a fixed model window without live catalogs."""
     monkeypatch.setattr("agent.model_metadata.get_model_context_length", lambda *_a, **_kw: 128_000)
-    monkeypatch.setattr("agent.context_compressor.get_model_context_length", lambda *_a, **_kw: 128_000)
+    monkeypatch.setattr("agent.compaction.context_compressor.get_model_context_length", lambda *_a, **_kw: 128_000)

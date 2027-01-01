@@ -161,7 +161,7 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     """A non-forced update never stops live work. Both gateways took the drain and are
     still busy when the wait runs out: neither is stopped, SIGKILLed or relaunched beside itself by
     recovery, and the source update refuses naming what each is still running."""
-    from hermes_cli import update_cmd_posix_pause as m
+    from hermes_cli import update_cmd_posix_pause as m, update_pause_record as pause_record
     gateways = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
                 for _ in range(2)]
     home = tmp_path / "home"
@@ -172,13 +172,22 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
     unit = {"kind": "systemd", "scope": "user", "unit": "hermes-gateway-p2probe.service", "pid": gateways[0].pid,
             "cgroup": None, "home": str(home)}
     bare = {"pid": gateways[1].pid, "argv": ["hermes", "gateway", "run"], "home": str(home)}
-    touched = []
+    touched, reachable = [], []
     monkeypatch.setattr(m, "_discover_systemd", lambda: [dict(unit)])
     monkeypatch.setattr(m, "_discover_launchd", list)
     monkeypatch.setattr(m, "_left_running", lambda units, jobs: (units, jobs, []))
     monkeypatch.setattr(m, "_discover_bare", lambda service_pids: ([dict(bare)], []))
     monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
     monkeypatch.setattr(m, "_drain_budget", lambda: 0.5)
+    monkeypatch.setattr("hermes_cli.update_cmd_drain_report.drain_progress_reporter",
+                        lambda *a, **k: lambda: reachable.append(pause_record.waiting_for_gateway(home)))
+    real_resume = m.resume_paused_set
+
+    def resume(token):  # a rollback restarts stopped siblings here, with the busy gateway still up
+        reachable.append(("rollback", pause_record.waiting_for_gateway(home)))
+        real_resume(token)
+
+    monkeypatch.setattr(m, "resume_paused_set", resume)
     for name in ("_stop_unit", "_stop_job", "_start_unit", "_start_job", "_relaunch_bare"):
         monkeypatch.setattr(m, name, lambda *a, _n=name, **k: touched.append(_n) or 0)
     try:
@@ -188,6 +197,9 @@ def test_a_gateway_still_working_past_the_wait_is_left_running_with_its_restart_
         assert {pid for pid, _ct in token["left_pending"]} >= {g.pid for g in gateways}
         assert token["posix_units"] == [] and token["unmapped"] == []
         assert [g.poll() for g in gateways] == [None, None], "a busy gateway was killed"
+        assert reachable[0] is True, "new clients were refused while the update waited"
+        assert pause_record.waiting_for_gateway(home) is False, "new clients could attach after the wait ended"
+        assert not any(isinstance(r, tuple) for r in reachable), "a refusing pause restarted a gateway in-process"
     finally:
         for g in gateways:
             g.kill()
@@ -270,6 +282,38 @@ def test_refusal_does_not_cancel_a_replacement_gateways_restart(tmp_path, monkey
     token = m._empty_token()
     m._leave_running(token, [entry])
     assert token["left_pending"] == [[100, 123]]
+
+def test_a_wait_cut_short_by_an_error_stops_admitting_clients_at_once(tmp_path, monkeypatch):
+    """One gateway exits and stopping its unit fails, long before the deadline: the update goes on
+    without the pause, so the sibling that still runs takes no new clients from there."""
+    from hermes_cli import update_cmd_posix_pause as m, update_pause_record as pause_record
+    done, busy = (subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL)
+                  for _ in range(2))
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    entries = [{"pid": p.pid, "home": str(home), "ct": None} for p in (done, busy)]
+    token = pause_record.record_pause({**m._empty_token(), "resume_needed": True, "identities": {
+        str(p.pid): pause_record.identity(p.pid)["ct"] for p in (done, busy)}}, None, [])
+    seen = []
+
+    def fail(entry):
+        seen.append(pause_record.waiting_for_gateway(home))
+        raise RuntimeError("unit stop failed")
+
+    monkeypatch.setattr(m, "_ask_to_drain", lambda entry: True)
+    monkeypatch.setattr(m, "_drain_budget", lambda: 60.0)
+    monkeypatch.setattr(m, "_alive", lambda pid, ct=None: pid != done.pid)
+    monkeypatch.setattr(m, "_disarm", fail)
+    try:
+        with pytest.raises(RuntimeError, match="unit stop failed"):
+            m._stop_gateways(token, entries)
+        assert seen == [True]
+        assert not pause_record.waiting_for_gateway(home)
+    finally:
+        for g in (done, busy):
+            g.kill()
+            g.wait(timeout=10)
 
 
 @pytest.mark.platforms("posix")
@@ -1844,6 +1888,7 @@ def test_leave_running_preserves_prior_isolated_entry_on_recycled_pid(tmp_path, 
     monkeypatch.setattr(record, "record_pause", lambda *a, **kw: None)
     monkeypatch.setattr(record, "mark_stop_requested", lambda *a, **kw: None)
     monkeypatch.setattr(record, "mark_stop_sent", lambda *a, **kw: None)
+    monkeypatch.setattr(record, "mark_waiting", lambda *a, **kw: None)
     monkeypatch.setattr(record, "sync", lambda _t: None)
     monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda *a, **kw: "alive")
     monkeypatch.setattr(drain_report, "report_restart_left_pending", lambda *a, **kw: None)
@@ -1874,3 +1919,29 @@ def test_leave_running_preserves_prior_isolated_entry_on_recycled_pid(tmp_path, 
     assert legacy_token["unmapped"] == [unrelated]
     assert legacy_token["posix_units"] == []
     assert legacy_token["unmapped_pids"] == [52999]
+
+
+@pytest.mark.platforms("linux")
+def test_a_checkout_that_is_not_whole_still_names_the_isolated_gateway_left_running(tmp_path, monkeypatch, capsys):
+    """The tree gate ends the resume early. The gateway kept running through a listener-only update is
+    not one of the stopped ones that notice describes, and no later launch reports it either."""
+    from gateway.status import get_process_start_time
+    from hermes_cli import update_cmd_windows as win, update_pause_record as record
+
+    root = tmp_path / "checkout"
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".git" / "hermes-update-pull").write_text("pid\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(record, "install_root", lambda: root)
+    kept = {"pid": os.getpid(), "ct": get_process_start_time(os.getpid()), "home": str(tmp_path / "w"), "profile": "work"}
+    token = record.record_pause(
+        {"platform": "posix", "resume_needed": True, "posix_units": [dict(_UNIT)], "unmapped": []}, None, [])
+    token["kept_isolated_owners"] = [kept]
+
+    win._resume_windows_gateways_after_update(token)
+
+    out = capsys.readouterr().out
+    assert "Paused gateway(s) left stopped" in out
+    assert f"profile 'work' (gateway PID {os.getpid()})" in out and "mid-pull" in out.split("profile 'work'")[1]
+    assert "hermes -p work gateway restart --listener-only" in out
+    assert record.read()["token"]["posix_units"] == [_UNIT]

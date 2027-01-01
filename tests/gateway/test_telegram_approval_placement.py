@@ -152,6 +152,9 @@ def test_rejection_never_drops_last_route_or_reposts_text(adapter, monkeypatch, 
 
 @pytest.mark.parametrize("editable", [True, False])
 def test_timeout_disarms_card_and_index_even_if_edit_fails(adapter, monkeypatch, editable):
+    # The fake poll returns "timeout" immediately; keep the configured window at zero so this
+    # exercises a timeout that elapsed rather than the early-expiry (MCP form) wording branch.
+    monkeypatch.setattr("approval.context._get_approval_timeout", lambda: 0)
     if not editable:
         adapter._bot.edit_message_text.side_effect = BadRequest("Message to edit not found")
     decision = wait(adapter, monkeypatch)

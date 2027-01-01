@@ -25,7 +25,7 @@ def test_core_and_optional_speech_dependencies():
     assert "packaging" in core  # Runtime code imports it directly, not transitively.
     assert "faster-whisper" not in core
     assert "faster-whisper" in {
-        Requirement(dep).name for dep in project["optional-dependencies"]["stt-whisper"]
+        Requirement(dep).name for dep in project["optional-dependencies"]["whisper"]
     }
 
 
@@ -194,3 +194,17 @@ def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
     lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = [Version(row["version"]) for row in lock["package"] if row["name"] == "tornado"]
     assert versions and all(version >= floor and version in requirement.specifier for version in versions)
+
+
+def test_core_multipart_range_and_lock_exclude_releases_with_known_advisories():
+    # 0.0.31 is the first python-multipart release clear of GHSA-5rvq-cxj2-64vf and
+    # GHSA-v9pg-7xvm-68hf. The core range must refuse older releases by itself, without
+    # relying on today's lock or on the exact pin in the `web` extra.
+    metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    core = [req for req in map(Requirement, metadata["project"]["dependencies"])
+            if req.name == "python-multipart"]
+    assert len(core) == 1
+    assert "0.0.30" not in core[0].specifier
+    versions = [row["version"] for row in lock["package"] if row["name"] == "python-multipart"]
+    assert versions and all(version in core[0].specifier for version in versions)

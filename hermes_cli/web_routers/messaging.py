@@ -17,11 +17,12 @@ import time
 import urllib.parse
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 
+from gateway import config as gateway_config_module
 from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS as _LISTENER_MIRRORS
 from gateway.status import resolve_gateway_liveness, retained_gateway_state
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -43,6 +44,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_write_allowed_or_409, env_write_allowed_or_409,
     http_failure, is_redacted_credential_preview, redacted_credential_preview,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.web_models import (
     MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
     WhatsAppOnboardingApply, WhatsAppOnboardingStart,
@@ -159,19 +161,43 @@ def _require_platform(platform_id: str) -> dict[str, Any]:
 _GATEWAY_CONFIG_LOAD_FAILED = object()
 
 
+def _shared_config_reader(loader: Callable[[], Any]) -> Callable[[], Any]:
+    """One request's config read: one attempt whether it succeeds or fails, so a successful read is
+    shared by every card and broken configuration is not reparsed by each one."""
+    state: dict[str, Any] = {}
+
+    def read() -> Any:
+        if "value" in state:
+            value = state["value"]
+            if value is _GATEWAY_CONFIG_LOAD_FAILED:
+                raise RuntimeError("gateway configuration unavailable")
+            return value
+        try:
+            value = loader()
+        except Exception:
+            state["value"] = _GATEWAY_CONFIG_LOAD_FAILED
+            logger.debug("Gateway configuration unavailable for messaging cards", exc_info=True)
+            raise
+        state["value"] = value
+        return value
+
+    return read
+
+
 def _platform_enablement(
     platform_id: str, entry: dict[str, Any], env_on_disk: dict[str, str], scoped: bool,
+    source_keys: Collection[str] = (), read_config: Optional[Callable[[], Any]] = None,
     gateway_config=None,
-    source_keys: Collection[str] = (),
 ) -> tuple[bool, bool, dict | None]:
     """(enabled, configured, home_channel). Profile-scoped: the profile's config.yaml, .env and
-    enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``)."""
+    enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``).
+    *read_config*: the response's shared read of that config (``_platform_payloads``)."""
     required = entry["required_env"]
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
         try:
-            config = load_config()
+            config = (read_config or load_config)()
             plat_cfg = (config.get("platforms") or {}).get(platform_id)
             plat_cfg = plat_cfg if isinstance(plat_cfg, dict) else {}
             hc = plat_cfg.get("home_channel")
@@ -188,15 +214,19 @@ def _platform_enablement(
             enabled, home_channel = False, None
         return enabled, configured, home_channel
     try:
-        from gateway.config import Platform, load_gateway_config
+        from gateway.config import Platform, _discovered_registry_entry
+        from gateway.config_env import seeded_platform_config
 
+        if gateway_config is None:
+            gateway_config = (read_config or gateway_config_module.load_gateway_config)()
         if gateway_config is _GATEWAY_CONFIG_LOAD_FAILED:
             raise RuntimeError("gateway configuration unavailable")
-        if gateway_config is None:
-            gateway_config = load_gateway_config()
         platform = Platform(platform_id)
         platform_config = gateway_config.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)
+        if not enabled and (registered := _discovered_registry_entry(platform)) is not None \
+                and registered.is_connected_reads_config:
+            platform_config = seeded_platform_config(registered, platform_config)  # the load seeds only enabled ones
         configured = bool(platform_config and gateway_config._is_platform_connected(platform, platform_config))
         home_channel = platform_config.home_channel.to_dict() if platform_config and platform_config.home_channel else None
     except Exception:
@@ -205,29 +235,69 @@ def _platform_enablement(
     return enabled, configured, home_channel
 
 
-def _relay_disabled_platform_ids(scoped: bool, gateway_config=None) -> frozenset[str]:
+def _relay_disabled_platform_ids(
+    read_config: Optional[Callable[[], Any]] | bool = None, gateway_config=None,
+) -> frozenset[str]:
     """Platforms the GATEWAY_RELAY_URL relay-exclusive rule switches off at gateway load
     (#141175), read from the same load_gateway_config() the unscoped enablement arm uses, so the
     page can say "Team Gateway" instead of a bare "Disabled" that reverts every restart.
     Unscoped arm only: profile-scoped status is judged per profile (``_platform_enablement``)."""
-    if scoped:
+    if isinstance(read_config, bool):  # old ``(scoped, gateway_config=None)`` call shape
+        if read_config:
+            return frozenset()
+        read_config = None
+    if gateway_config is _GATEWAY_CONFIG_LOAD_FAILED:
         return frozenset()
     try:
-        from gateway.config import load_gateway_config
-
-        if gateway_config is _GATEWAY_CONFIG_LOAD_FAILED:
+        config = gateway_config if gateway_config is not None else (
+            read_config or gateway_config_module.load_gateway_config)()
+        if config is _GATEWAY_CONFIG_LOAD_FAILED:
             return frozenset()
-        platforms = (gateway_config if gateway_config is not None else load_gateway_config()).platforms
+        platforms = config.platforms
         return frozenset(p.value for p, cfg in platforms.items() if cfg.disabled_by_relay)
     except Exception:  # health: allow BLE001 -- advisory label; an unreadable config keeps the plain state
         logger.debug("relay-disabled platform lookup failed", exc_info=True)
         return frozenset()
 
 
+# Fixed sentences for ``plugin_load_failed``, which the clients word in the user's language: the exception itself
+# is the plugin's text and never leaves the gateway log.
+_PLUGIN_NEEDS_PACKAGE = ("This plugin needs the Python package {module}, which is not installed. "
+                         "Update or reinstall the plugin, then restart the gateway.")
+_PLUGIN_NOT_LOADED = "This plugin could not be loaded. See the gateway log for the cause."
+
+
+def _reported_state(runtime: dict[str, Any], reported: dict[str, Any]) -> Optional[str]:
+    """The state in a platform's entry when the gateway that owns *runtime* wrote it: entries survive a restart."""
+    writer = tuple(reported.get(f"writer_{key}", runtime.get(key)) for key in ("pid", "start_time"))
+    return reported.get("state") if writer == (runtime.get("pid"), runtime.get("start_time")) else None
+
+
+def _unloaded_platform_status(
+    entry: dict[str, Any], runtime: dict[str, Any], reported: dict[str, Any], *, credentials: bool, by_relay: bool,
+) -> dict[str, Any]:
+    """What the card says of a plugin nothing registered for in this process: off when the user switched it off, else
+    what the running gateway, a process of its own, *reported* for it, else the load failure."""
+    from gateway.config_loader import platform_blocks
+    from hermes_constants import get_hermes_home
+    pid, missing = entry["id"], entry["missing_module"]
+    saved = platform_blocks(Path(get_hermes_home()), also=frozenset({pid})).get(pid) or {}
+    # Bundled platforms load for everyone, so a failure there concerns only who set the platform up.
+    default = not entry["bundled"] or credentials
+    if by_relay or not gateway_config_module._gateway_bool(saved.get("enabled"), default):
+        return {"enabled": False, "state": "disabled", "error_code": None, "error_message": None}
+    if (state := _reported_state(runtime, reported)) not in (None, "disabled"):
+        return {"enabled": True, "configured": True, "state": state}
+    return {"enabled": True, "state": "fatal", "error_code": "plugin_load_failed", "missing_module": missing or None,
+            "error_message": _PLUGIN_NEEDS_PACKAGE.format(module=missing) if missing else _PLUGIN_NOT_LOADED}
+
+
 def _messaging_platform_payload(
     entry: dict[str, Any], env_on_disk: dict[str, str], runtime: dict | None,
-    scoped: bool = False, profile_home: Optional[Path] = None, gateway_config=None, source_keys: Collection[str] = (),
+    scoped: bool = False, profile_home: Optional[Path] = None, gateway_config=None,
+    source_keys: Collection[str] = (),
     relay_disabled: frozenset[str] = frozenset(), relay_view: tuple[frozenset[str], bool] = (frozenset(), False),
+    *, gateway_running: Optional[bool] = None, read_config: Optional[Callable[[], Any]] = None,
 ) -> dict[str, Any]:
     platform_id = entry["id"]
     rt = runtime if isinstance(runtime, dict) else {}
@@ -235,17 +305,13 @@ def _messaging_platform_payload(
     runtime_platform = runtime_platforms.get(platform_id, {}) if isinstance(runtime_platforms, dict) else {}
     if not isinstance(runtime_platform, dict):
         runtime_platform = {}
-    # Same shared liveness ladder /api/status uses, so the sidebar strip and the
-    # Channels page can never disagree on one page load. profile_home is passed when
-    # scoped to a named profile: gateway/status readers resolve process-level paths
-    # and do NOT follow the HERMES_HOME contextvar override, so without it messaging
-    # silently reports another profile's gateway.
-    gateway_running = resolve_gateway_liveness(
-        profile_dir=profile_home, runtime=runtime,
-        health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
-        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
-        runtime_pid_probe=get_runtime_status_running_pid,
-    ).running
+    if gateway_running is None:
+        gateway_running = resolve_gateway_liveness(
+            profile_dir=profile_home, runtime=runtime,
+            health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
+            pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+            runtime_pid_probe=get_runtime_status_running_pid,
+        ).running
     if not gateway_running:
         # gateway_state.json outlives its writer and keeps per-platform entries across
         # restarts, so a stopped gateway that once ran WITHOUT credentials still says
@@ -267,7 +333,10 @@ def _messaging_platform_payload(
             "value": value if info["is_list"] else None, **info,
         })
 
-    enabled, configured, home_channel = _platform_enablement(platform_id, entry, env_on_disk, scoped, gateway_config, source_keys)
+    enabled, configured, home_channel = _platform_enablement(
+        platform_id, entry, env_on_disk, scoped,
+        source_keys=source_keys, read_config=read_config, gateway_config=gateway_config,
+    )
     if gateway_running and runtime_platform.get("mirrored_from") and platform_id in _LISTENER_MIRRORS:
         # Served secondary: the default's shared listener already answers this platform at
         # /p/<profile>/... (enabling it locally 409s), so the secondary's own empty config
@@ -276,6 +345,8 @@ def _messaging_platform_payload(
         enabled, configured = True, True
     elif runtime_platform.get("mirrored_from") and not (enabled and configured):
         runtime_platform = {}  # the default's Relay is not this profile's channel: none of its errors either
+    elif enabled and not entry["required_env"] and _reported_state(rt, runtime_platform) == "connected":
+        configured = True  # no declared credentials to judge by: the running gateway's word counts
 
     state = runtime_platform.get("state")
     if not enabled:
@@ -299,7 +370,8 @@ def _messaging_platform_payload(
         "id": platform_id, "name": entry["name"], "description": entry["description"],
         "docs_url": entry["docs_url"], "enabled": enabled, "configured": configured,
         "gateway_running": gateway_running, "state": state, "error_code": error_code,
-        "error_message": error_message, "updated_at": runtime_platform.get("updated_at"),
+        "error_message": error_message, "missing_module": None,
+        "updated_at": runtime_platform.get("updated_at"),
         "home_channel": home_channel, "env_vars": env_vars,
         "disabled_by_relay": not enabled and platform_id in relay_disabled,
         # Team Gateway's shared bot carries this platform: setup is linking an account to it, and a
@@ -309,6 +381,11 @@ def _messaging_platform_payload(
         # Multiplex secondary served on the default's shared listener: the vendor callback URL.
         "ingress_url": runtime_platform.get("ingress_url") if gateway_running else None,
     }
+    if "missing_module" in entry:  # only on the row of a plugin that did not load
+        payload.update(_unloaded_platform_status(
+            entry, rt, runtime_platform, credentials=any(var["is_set"] for var in env_vars),
+            by_relay=platform_id in relay_disabled))
+        payload["disabled_by_relay"] = platform_id in relay_disabled
     if platform_id == "whatsapp":
         whatsapp_mode = env_value("WHATSAPP_MODE").strip()
         payload["whatsapp_setup"] = {
@@ -322,6 +399,8 @@ def _messaging_platform_payload(
 def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, Any]]:
     """Payloads for ``entries``; call inside ``_profile_scope`` (load_env honors the
     HERMES_HOME contextvar; the gateway status readers do not, hence the explicit path)."""
+    if not entries:
+        return []  # nothing to describe: no gateway, config or liveness read
     env_on_disk = load_env()
     runtime = read_runtime_status(path=scoped_dir / "gateway_state.json") if scoped_dir is not None else read_runtime_status()
     # A profile served by the multiplexer writes no live record of its own; its adapters live in the
@@ -332,26 +411,30 @@ def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, An
     # ``hermes --profile X serve``).
     own_home = scoped_dir if scoped_dir is not None else get_process_hermes_home()
     runtime = served_profile_runtime(own_home, runtime) or runtime
-    gateway_config = None
-    if scoped_dir is None:
-        from gateway.config import load_gateway_config
-
-        try:
-            gateway_config = load_gateway_config()
-        except Exception:
-            logger.debug("Gateway configuration unavailable for messaging cards", exc_info=True)
-            # Fail-soft cards must not reparse the same broken configuration.
-            gateway_config = _GATEWAY_CONFIG_LOAD_FAILED
     # Credentials a secret manager supplies have no .env line; only values the profile's enabled
     # sources resolved (into its secret scope, by ``_profile_scope``) count, and an empty one is unset.
     scoped = scoped_dir is not None
     source_values = get_secret_source_values(scoped_dir) if scoped else {}
     source_keys = frozenset(key for key, value in source_values.items() if str(value).strip())
-    relay_disabled = _relay_disabled_platform_ids(scoped, gateway_config)
+    # One response must agree on liveness and relay policy, even during a restart.
+    # The reader is scoped to this request and the bound profile: a successful config read is shared
+    # by every card, and a failed one stays fail-soft for the rest of the response (as the fork's
+    # fail-soft cards require) without being reparsed per card, while the next request reads afresh.
+    # Liveness is the ladder /api/status uses, so the sidebar strip and the Channels page agree; it takes
+    # ``scoped_dir`` because gateway/status readers do NOT follow the HERMES_HOME contextvar override.
+    read_config = _shared_config_reader(load_config if scoped else gateway_config_module.load_gateway_config)
+    relay_disabled = frozenset() if scoped else _relay_disabled_platform_ids(read_config)
+    gateway_running = resolve_gateway_liveness(
+        profile_dir=scoped_dir, runtime=runtime,
+        health_probe=_probe_gateway_health if _GATEWAY_HEALTH_URL else None,
+        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+        runtime_pid_probe=get_runtime_status_running_pid,
+    ).running
     relay_view = _relay_channel_view(own_home)
-    return [_messaging_platform_payload(entry, env_on_disk, runtime, scoped=scoped_dir is not None,
-                                        profile_home=scoped_dir, source_keys=source_keys, gateway_config=gateway_config,
-                                        relay_disabled=relay_disabled, relay_view=relay_view)
+    return [_messaging_platform_payload(entry, env_on_disk, runtime, scoped=scoped,
+                                        profile_home=scoped_dir, source_keys=source_keys,
+                                        relay_disabled=relay_disabled, relay_view=relay_view,
+                                        gateway_running=gateway_running, read_config=read_config)
             for entry in entries]
 
 
@@ -989,9 +1072,10 @@ async def apply_telegram_onboarding(pairing_id: str, body: TelegramOnboardingApp
             config_write_allowed_or_409("save Telegram setup")
             env_write_allowed_or_409("TELEGRAM_BOT_TOKEN", "set")
             env_write_allowed_or_409("TELEGRAM_ALLOWED_USERS", "set")
-            save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
-            save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
-            _write_platform_enabled("telegram", True)
+            with SAVE_GATE.save():
+                save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
+                save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
+                _write_platform_enabled("telegram", True)
 
     with _onboarding_save_errors("Telegram onboarding apply failed", "Failed to save Telegram setup."):
         await asyncio.to_thread(_apply)
@@ -1027,7 +1111,9 @@ async def get_messaging_platforms(profile: Optional[str] = None):
         # credentials/state, not the root install's. load_env() honors the HERMES_HOME contextvar override;
         # the gateway status readers do NOT (they resolve process-level paths), so the profile directory is
         # passed explicitly for those (#71211).
-        with _profile_scope(profile) as scoped_dir:
+        # Without ``_profile_scope``'s process-wide lock: this only reads, and the first read of a profile loads
+        # its plugins and the plugin catalog, which made every other scoped request wait for seconds.
+        with _config_profile_scope(profile) as scoped_dir:
             # Taken before the list is built: a move while it builds shows up as a changed signature on
             # the page's next poll instead of being lost.
             signature = platform_list_signature(get_hermes_home())
@@ -1164,13 +1250,14 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
             for key in updates:
                 env_write_allowed_or_409(key, "set")
 
-            for key in body.clear_env:
-                remove_env_value(key)
-            for key, value in updates.items():
-                save_env_value(key, value)
+            with SAVE_GATE.save():
+                for key in body.clear_env:
+                    remove_env_value(key)
+                for key, value in updates.items():
+                    save_env_value(key, value)
 
-            if body.enabled is not None:
-                _write_platform_enabled(platform_id, body.enabled)
+                if body.enabled is not None:
+                    _write_platform_enabled(platform_id, body.enabled)
 
     with http_failure(f"PUT /api/messaging/platforms/{platform_id} failed", 500, detail="Internal server error"):
         await asyncio.to_thread(_apply)
@@ -1398,6 +1485,8 @@ async def test_messaging_platform(platform_id: str, profile: Optional[str] = Non
 
     if not payload["enabled"]:
         return result(False, f"{entry['name']} is disabled. Enable it, then restart the gateway.")
+    if payload["error_code"] == "plugin_load_failed":
+        return result(False, payload["error_message"])
     if not payload["configured"]:
         missing = [field["key"] for field in payload["env_vars"] if field["required"] and not field["is_set"]]
         return result(False, f"Missing required setup: {', '.join(missing)}" if missing else "Platform setup is incomplete.")

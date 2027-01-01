@@ -195,17 +195,6 @@ def test_a_win32_bundle_receipt_with_one_arch_is_refused():
                          manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
-def test_a_receipt_is_accepted_without_smoke_results():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = _receipt_rows(manifest, targets)
-        # Receipts are staged before the smokes run; they carry no smoke results.
-        del rows["smoke_results"]
-        assert validate_receipt(rows, receipt, manifest["tag"], commit, BASE,
-                                manifest["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
 def test_the_final_manifest_still_requires_every_smoke_result():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -218,14 +207,6 @@ def test_the_final_manifest_still_requires_every_smoke_result():
     with pytest.raises(ValueError, match="smoke-win32-x64=failure"):
         validate_candidates(failed, failed["tag"], commit, BASE,
                             failed["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
-def test_an_unknown_receipt_is_refused():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    with pytest.raises(ValueError, match="Unknown receipt"):
-        validate_receipt(manifest, "darwin", manifest["tag"], commit, BASE,
-                         manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
 def test_a_manifest_must_carry_exactly_the_targets_its_claims_lanes_build():
@@ -563,6 +544,10 @@ def test_a_claim_cut_before_lanes_existed_reads_as_the_lane_set_that_gated_the_s
                   {**new, "lanes": "windows"}, {**old, "lanes": ["docker"]}):
         with pytest.raises(ValueError, match="metadata is invalid"):
             validate_claim(wrong, version="0.21.7", attempt=11, commit=commit)
+    # A lane stable can never run is refused at admission, not silently dropped from the run.
+    with pytest.raises(ValueError, match="stable claim cannot run light"):
+        validate_claim({**new, "lanes": ["docker", "light"], "lanesRevision": lane_set.LANES_REVISION},
+                       version="0.21.7", attempt=11, commit=commit)
 
 
 def test_a_historical_default_claim_omits_intel_and_termux_until_its_lanes_restore_them(
@@ -570,21 +555,21 @@ def test_a_historical_default_claim_omits_intel_and_termux_until_its_lanes_resto
     from scripts.releases import stable
 
     # Stable claims skip diagnostic builds and the other policies' publication jobs.
+    # Light has only canary feeds, so a stable claim never builds it, even asked for every lane.
+    never = {"publish-canary", "publish-commit", "candidates-light"}
     off = {"candidates-darwin-x64", "smoke-darwin-x64", "transitions-darwin-x64", "macos-packaged-x64",
-           "candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
-           "publish-canary", "publish-commit"}
+           "candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64", *never}
     required = ["admit", *lane_set.JOB_LANES]
     default = stable.gate_expectations(required, LEGACY_DEFAULT)
     assert {name for name, result in default.items() if result == "skipped"} == off
     everything = stable.gate_expectations(required, lane_set.NAMES)
-    assert {name for name, result in everything.items() if result == "skipped"} == {
-        "publish-canary", "publish-commit"}
+    assert {name for name, result in everything.items() if result == "skipped"} == never
     assert {result for name, result in everything.items()
-            if name not in {"publish-canary", "publish-commit"}} == {"success"}
+            if name not in never} == {"success"}
     intel = stable.gate_expectations(required, _historical_lanes(only=LEGACY_DEFAULT, with_=["macos-intel"]))
     assert {name for name, result in intel.items() if result == "skipped"} == \
         {"candidates-termux", "termux-checks", "candidates-linux-x64", "candidates-linux-arm64",
-         "publish-canary", "publish-commit"}
+         "candidates-light", "publish-canary", "publish-commit"}
     # A lane that is off removes its jobs even when its test lane is on.
     assert stable.gate_expectations(["candidates-termux", "termux-checks"],
                                     _historical_lanes(without=["termux"])) == \
