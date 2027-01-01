@@ -32,3 +32,17 @@ def refuse_insufficient_storage(paths):
         _record_stop("storage_preflight_refused")
         print(f"✗ {reason}")
         raise SystemExit(1)
+
+
+def verify_noop_head(git_cmd, root, completion_request, windows_gateway_resume):
+    """Refuse a no-op update whose observed HEAD does not match the selected commit."""
+    from hermes_cli import update_cmd
+
+    observed = update_cmd._capture_head_sha(git_cmd, root)
+    pinned = completion_request.get("expected_sha")
+    if not observed or (pinned and observed != pinned):
+        print("✗ Cannot verify the selected no-op checkout. No completion was applied.")
+        update_cmd._resume_paused_gateways_at_exit(windows_gateway_resume, completion_request)
+        update_cmd._record_stop("head_moved" if observed else "head_unresolved")
+        update_cmd.sys.exit(1)
+    completion_request["expected_sha"] = pinned or observed

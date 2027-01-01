@@ -133,6 +133,25 @@ def unsupported_completion(verdict: str, gated: bool, result: str, response: str
     return verdict == "done" and not gated and not result and _is_bare_claim(response)
 
 
+def judge_response_with_context(last_response: str, resume_context: Optional[str]) -> str:
+    if not resume_context:
+        return last_response
+    return (
+        f"{last_response}\n\n---\nContext: the user has since provided what this goal was waiting on; the "
+        "ask-and-wait step of the goal is behind it. The agent's response in the turn that cleared the "
+        f"blocker, before this continuation, was:\n{resume_context}")
+
+
+def guard_completion_claim(
+    verdict: str, reason: str, gated: bool, result: str, response: str
+) -> tuple[str, str]:
+    if not unsupported_completion(verdict, gated, result, response):
+        return verdict, reason
+    return "continue", (
+        "Show a concrete verification result for the goal. "
+        "A completion claim or ledger status alone is insufficient.")
+
+
 # Session evidence for the judge: the newest transcript rows scanned, a per-row character bound (applied
 # in storage for tool rows) and the bound of the rendered block. A short "Goal complete" is then judged
 # against what the session's tools actually returned, not against the claim alone.

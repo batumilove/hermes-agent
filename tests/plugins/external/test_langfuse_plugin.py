@@ -953,7 +953,7 @@ class TestUsageFromSanitizedResponse:
         monkeypatch.setitem(mod._TRACE_STATE, mod._trace_key("task-1", "session-1"), state)
         captured = {}
 
-        def fake_end_observation(obs, *, output=None, metadata=None, usage_details=None, cost_details=None, model=None):
+        def fake_end_observation(obs, *, output=None, metadata=None, usage_details=None, cost_details=None, model=None, **_):
             captured["usage_details"] = usage_details
 
         monkeypatch.setattr(mod, "_end_observation", fake_end_observation)
@@ -1164,7 +1164,7 @@ class TestCostTotal:
         monkeypatch.setitem(mod._TRACE_STATE, mod._trace_key("task-1", "session-1"), state)
         captured = {}
 
-        def fake_end_observation(obs, *, output=None, metadata=None, usage_details=None, cost_details=None, model=None):
+        def fake_end_observation(obs, *, output=None, metadata=None, usage_details=None, cost_details=None, model=None, **_):
             captured["cost_details"] = cost_details
 
         monkeypatch.setattr(mod, "_end_observation", fake_end_observation)
@@ -1473,6 +1473,7 @@ class TestApiRequestErrorHook:
         mod._TRACE_STATE.clear()
         task_key = mod._trace_key("s", "s", turn_id="s:turn4")  # gateway shape: task_id == session_id
         gen, root = self._seed_state(mod, task_key)
+        mod._TRACE_STATE[task_key].session_id = mod._TRACE_STATE[task_key].task_id = "s"
         tool, _ = self._seed_state(mod, "unused")
         mod._TRACE_STATE[task_key].tools["call_1"] = tool
 

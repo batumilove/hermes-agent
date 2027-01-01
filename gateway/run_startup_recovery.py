@@ -186,6 +186,7 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                 RECOVERED_MARKER,
                 mark_attempting,
                 mark_failed,
+                mark_refused,
                 release_recoverable_claims,
                 release_runtime_claim,
             )
@@ -305,8 +306,9 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
                                                str(getattr(result, "error", "") or "send failed"))
                 else:
                     await _receipt_ledger_call(self, row,
-                        mark_failed,
+                        mark_refused,
                         row["obligation_id"],
+                        result,
                         (delivery_failure_token(result) if row.get("db_path") is not None
                          else str(getattr(result, "error", "") or "send failed")),
                         expected_attempts=row["attempts"],
@@ -343,87 +345,3 @@ class GatewayRecoveryMixin(GatewayDurableDeliveryRecoveryMixin):
         task.add_done_callback(tasks.discard)
         task.add_done_callback(self._late_failure_callback("background obligation redelivery failed"))
         return await asyncio.shield(task)
-
-
-    async def _await_startup_boot_sends(
-        self,
-        *,
-        planned_restart_notification_pending: bool,
-    ) -> None:
-        """Run boot-path sends without letting them pin the inbound restore gate.
-
-        ``_send_restart_notification`` and ``_redeliver_pending_obligations``
-        used to be awaited inline *before* ``_finish_startup_restore``
-        released the gate. A single Telegram flood-control sleep on either
-        send froze inbound on every platform for the full ``retry_after``
-        (#91969).
-
-        This uses the same bounded ``asyncio.wait`` the resume gate already
-        uses: on timeout we return and let the sends finish in the
-        background. Tasks are not cancelled.
-
-        The ledger claim + ``resume_pending`` clear happen before any send
-        and before this method releases the caller to schedule resumes. The
-        worker-owned task is shielded and retained so caller cancellation
-        cannot abandon a sweep that has already claimed rows. A prior design
-        left a window where a hung restart notification ahead of the
-        redelivery step let the gate expire with zero rows claimed — the
-        resume scheduler then replayed turns whose answers were already in
-        the ledger, and the background task later redelivered them too
-        (duplicate delivery + re-paid turn).
-        """
-        from gateway.run import _startup_restore_drain_timeout_secs
-
-        claim_ready = asyncio.Event()
-
-        async def _boot_sends() -> None:
-            claimed: list[dict] = []
-            try:
-                claimed = await self._claim_pending_obligations()
-                # The resume scheduler may run only after claims are durable and
-                # their resume flags have been cleared.
-                claim_ready.set()
-                await self._send_restart_notification()
-                if planned_restart_notification_pending:
-                    await self._replay_pending_planned_restart_notification()
-                await self._redeliver_claimed_obligations(claimed)
-            except asyncio.CancelledError:
-                if claimed:
-                    await self._rollback_delivery_claims(claimed)
-                raise
-            finally:
-                # Shutdown may cancel this worker while its claim awaits.
-                # Never strand the startup scheduler on claim_ready.wait().
-                claim_ready.set()
-
-        boot_task = asyncio.create_task(_boot_sends())
-        tasks = getattr(self, "_background_tasks", None)
-        if tasks is None:
-            self._background_tasks = set()
-            tasks = self._background_tasks
-        tasks.add(boot_task)
-        boot_task.add_done_callback(tasks.discard)
-        # A task cancelled before its coroutine's first instruction never runs
-        # _boot_sends()'s finally block.  The done callback closes that narrow
-        # pre-start cancellation window so startup cannot wait forever.
-        boot_task.add_done_callback(lambda _done: claim_ready.set())
-        boot_task.add_done_callback(self._late_failure_callback("background boot-path send failed", level=logging.DEBUG))
-
-        # Shield the worker-owned claim/send workflow from caller
-        # cancellation. If startup is cancelled while SQLite is still
-        # sweeping, the task continues to clear resume flags and redeliver the
-        # claimed response instead of abandoning a half-completed claim.
-        await asyncio.shield(claim_ready.wait())
-        timeout = _startup_restore_drain_timeout_secs()
-        if timeout > 0:
-            _done, pending = await asyncio.wait({boot_task}, timeout=timeout)
-            if pending:
-                logger.warning(
-                    "Boot-path sends still running after %.0fs; releasing "
-                    "inbound gate so other platforms are not frozen. "
-                    "Restart notification / obligation redelivery continue "
-                    "in the background.",
-                    timeout,
-                )
-        else:
-            await asyncio.shield(boot_task)

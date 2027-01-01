@@ -16,7 +16,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
@@ -81,6 +81,7 @@ __all__ = [
     "OBLIGATION_FLOOD_MARKER",
     "OBLIGATION_MAX_ATTEMPTS",
     "OBLIGATION_MAX_ROWS",
+    "OBLIGATION_PEER_WAIT_ERROR",
     "OBLIGATION_RECONNECTED_MARKER",
     "OBLIGATION_RETENTION_SECONDS",
     "OBLIGATION_STALE_AFTER_SECONDS",
@@ -139,7 +140,8 @@ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled"
 #: The delivery a completion is recorded with: ``pending`` is offered to the parent; ``delivered`` is never offered (every child of the unit waits on a promised automatic resume, which reports on its own).
 COMPLETION_DELIVERIES = ("pending", "delivered")
 #: The task fields a dispatch records, also the worker dispatch allowlist.
-DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes")
+DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
+                          "call_task_indexes", "inline")
 DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {
@@ -167,6 +169,9 @@ OBLIGATION_RECONNECTED_MARKER = ("♻️ Recovered reply — the messaging platf
 #: The marker a claimed flood-refused row carries.
 OBLIGATION_FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit refused the original, so part of "
                            "it may already have arrived above:\n\n")
+
+#: In the error of a send of which the platform took nothing and will take nothing until the peer writes again.
+OBLIGATION_PEER_WAIT_ERROR = "peer_must_write_first"
 
 _FLOOD_ERROR_PREFIX = "flood_control:"
 _FLOOD_RETRY_DEFAULT_SECONDS = 60.0
@@ -197,6 +202,11 @@ def is_flood_error(error: Any) -> bool:
     """A flood refusal: the adapters' ``flood_control:<seconds>`` result, or the platform's own flood wording."""
     text = str(error or "").strip().lower()
     return text.startswith(_FLOOD_ERROR_PREFIX) or _raw_flood_wait(text) is not None
+
+
+def is_peer_wait(error: Any) -> bool:
+    """A refusal that only the peer's next message lifts (:data:`OBLIGATION_PEER_WAIT_ERROR`)."""
+    return OBLIGATION_PEER_WAIT_ERROR in str(error or "")
 
 
 def _flood_wait_seconds(error: Any) -> float:
@@ -491,6 +501,7 @@ class ClaimedObligation:
     prior_owner: Optional[RecordedOwner] = None
     prior_last_error: Optional[str] = None
     prior_updated_at: Optional[float] = None
+    held_since: Optional[float] = None  # creation time of an adopted row that waits for its peer to write
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,6 +525,9 @@ class RetryCandidate:
     updated_at: float
     last_error: Optional[str]
     attempts: int
+    session_key: str
+    chat_id: str
+    created_at: float
     initial_attempt_counted: bool = False
 
 
@@ -526,6 +540,7 @@ class RetryDue:
     last_error: Optional[str]
     attempts: int
     not_before: float
+    drop: bool = False  # abandon it instead, under the same check
 
 
 def is_crash_left_duplicate(ledgered_content: Any, ledgered_turn_token: Any, content: str, turn_token: Optional[str]) -> bool:
@@ -810,12 +825,16 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
         ...
 
+    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
+        ...
+
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
         """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0) and the error; ``owner.started_at`` None is False with no store access."""
         ...
 
     def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner], include_recovery_context: bool = False) -> tuple[ClaimedObligation, ...]:
-        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait adopted, else a claim guarded on the previous owner."""
+        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait, or a row waiting for its peer adopted, else a claim guarded on the previous owner."""
         ...
 
     def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue], include_recovery_context: bool = False) -> tuple[ClaimedObligation, ...]:
@@ -860,8 +879,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The ledger row, or None."""
         ...
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
-        """Terminal rows matching either selector completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first, at most ``limit``; no selector returns () without a read."""
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None, parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        """Terminal rows matching any selector (``parent_session_ids``: each id is a ``parent_session_id`` selector, e.g. a conversation's compression lineage) completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first across every selector, at most ``limit``; no selector returns () without a read."""
         ...
 
     def list_owned_failed_obligations(self, *, owner: OwnerStamp) -> tuple[FailedObligationRow, ...]:
@@ -900,6 +919,6 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """One read: the ``failed`` rows on ``platform`` stamped exactly to ``owner`` with the expected profile (``'default'`` for None); ``owner.started_at`` None returns () without a read."""
         ...
 
-    def list_pending_obligation_sessions(self) -> frozenset[str]:
-        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet."""
+    def list_pending_obligation_sessions(self, *, turn_starts: Optional[Mapping[str, float]] = None) -> frozenset[str]:
+        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet. A row waiting for its peer and older than its session's ``turn_starts`` time is left out: it does not answer that turn."""
         ...

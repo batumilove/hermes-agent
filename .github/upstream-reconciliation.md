@@ -148,7 +148,6 @@ npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts
 npm --prefix plugins/platforms/photon/sidecar ls domutils --all
 npm --prefix plugins/platforms/photon/sidecar audit --audit-level=moderate
 pnpm --dir tests-js exec vitest run security-lock-floors.test.ts css-what-compat.test.mjs
-pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
 nix build .#pnpm-deps --no-link
 ```
 
@@ -166,6 +165,34 @@ reuse a manifest sealed for the old module with the new executable.
 The ops Linux workflow retains the pre-migration runtime for source parity.
 After removing the module, the local locked suite skips those source comparisons
 and still exercises the controller, installer and current gateway evidence writer.
+
+# Upstream reconciliation through 953163d0e1c3, 2027-01-01
+
+This batch advances the upstream base from `2cd152806c37567255992932755499694ee45f0d`
+to `953163d0e1c3c9210b0eabad24cb8311418c4707` (8,984 commits) in a dedicated
+isolated workspace. The merge conflicted on 207 paths. Resolutions keep the fork's
+least-privilege workflow permissions and free-runner labels, plugin and desktop
+contracts, delivery/ownership checks, and provider and session fixes while taking
+upstream's new compaction structure and dependency pins.
+
+The upstream compaction refactor moved the compression implementation under
+`agent/compaction/**` and retired rotating-mode compaction in favor of always
+in-place compaction. Fork deltas were ported to the new module destinations and
+re-pinned where required; the obsolete fork `agent/compression_facade.py` and the
+rotation-specific `tests/agent/test_compression_adopted_history_dedup.py` were
+removed. The upstream index-backed settled admission scan supersedes the fork
+`settled-admission-scan` patch, so its manifest entry, DDL constant/index and
+superseded test were removed. The dropped `cron.jobs_output` import and orphaned
+`cron/jobs_output.py` were removed with it.
+
+Imported reachable workflows use free runners; the newly imported
+`desktop-release-light.yml` is normalized and covered by
+`fork-free-runner-labels`, and `stable-release.yml` keeps the Light feed
+publication fix for empty ready arrays. The lockfile's duplicate patched
+dependencies were normalized, its Nix hash recomputed in Docker Nix, and the
+prompt-surface fixture regenerated for the merged source. All workflow YAML files
+parse, targeted regression suites pass, and the fork delta ownership and trusted
+function/boundary checks are run against the final tree before publication.
 
 # Upstream reconciliation through c73b0bd33bd9, 2026-12-22
 
@@ -430,7 +457,7 @@ pull requests use the target branch as their baseline.
 - Feishu uses the official 2.0.1 plugin at `a2cd37a61a88`. The fork retains
   its webhook protections as a separately verified installation patch. The
   plugin source and the fork patch have distinct provenance.
-- The official Langfuse catalog plugin is 2.1.1 at `a42a3b2208a9`. Its
+- The official Langfuse catalog plugin is 2.2.0 at `94a700a16def`. Its
   refreshed fixture records the exact source bytes and pins SDK 4.15.2. Packaged
   plugin admission retains the live branch’s installed provenance module and
   its regression test in an isolated PM workspace.

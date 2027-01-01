@@ -20,7 +20,7 @@ from typing import NoReturn
 # Old updaters load _no_prompt_git_kwargs from here after the checkout swap (frozen surface).
 from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git_kwargs
 from hermes_cli.config import get_hermes_home
-from hermes_cli import update_handoff as _update_handoff
+from hermes_cli import update_handoff as _update_handoff, update_source_preflight as _preflight
 from hermes_cli.update_cmd_common import _best_effort, _record_stop
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
@@ -686,9 +686,33 @@ def _tip_shas(git_cmd, target_ref: str, base: str = "HEAD") -> tuple[str, str]:
     return tuple(_git_run(git_cmd, ["rev-parse", ref]).stdout.strip() for ref in (base, target_ref))
 
 
+def _snapshot_posix_runtime(token: dict | None, root: Path) -> None:
+    if isinstance(token, dict) and token.get("platform") == "posix":
+        token.setdefault("target_root", str(Path(root)))
+        _posix_pause._snapshot_pre_update_runtime(token, Path(root))
+
+
+def _mark_posix_swap_committed(token: dict | None, root: Path) -> None:
+    if isinstance(token, dict) and token.get("platform") == "posix":
+        token["target_root"] = str(Path(root))
+        token["swap_committed"] = True
+
+
+def _is_listener_only_pull(
+    git_cmd, root: Path, pre_pull_sha: str | None, target_sha: str, *,
+    sync_upstream: bool, in_place_update: bool, auto_stash_ref, pre_sync_sha, rollback_branch,
+) -> bool:
+    if (sync_upstream or in_place_update or auto_stash_ref is not None
+            or pre_sync_sha is not None or rollback_branch is not None or not pre_pull_sha):
+        return False
+    from hermes_cli.update_listener_switch import is_listener_only_commit_move
+    return is_listener_only_commit_move(git_cmd, root, pre_pull_sha, target_sha, require_ancestor=True)
+
+
 def _source_completion_request(opts, plan, snapshot_id, windows_resume, desktop, gateway_mode) -> dict:
     """Freeze data before mutation; no pre-swap module objects cross the seam."""
     from copy import deepcopy
+    _snapshot_posix_runtime(windows_resume, _m().PROJECT_ROOT)
     current = _completion_receipt._current.get()
     if current is None:
         _completion_receipt.begin_update_receipt()
@@ -833,8 +857,8 @@ def _reconcile_diverged_checkout(git_cmd, branch: str, pre_pull_sha, *, target_r
         print(
             f"  ⚠ Checkout is on custom branch '{_cur_branch}' — "
             f"merging origin/{branch} instead of resetting so local commits survive...")
-        # Best-effort safety tag as a recovery anchor.
-        _git_run(git_cmd, ["tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
+        # Keep the recovery tag lightweight so tag.gpgSign can't stall the update waiting for an editor.
+        _git_run(git_cmd, ["-c", "tag.gpgSign=false", "tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
         if _git_run(git_cmd, ["merge", "--no-edit", merge_ref]).returncode != 0:
             _git_run(git_cmd, ["merge", "--abort"])
             print("✗ Merge conflict between local commits and upstream — update stopped, nothing was changed.")
@@ -1109,8 +1133,16 @@ def _pull_updates(
         if merge_ref == f"origin/{branch}":
             _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha, branch)
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
-        refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
-                                           target=target_sha, stash=auto_stash_ref)
+        if _is_listener_only_pull(
+            git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha,
+            sync_upstream=sync_upstream, in_place_update=in_place_update,
+            auto_stash_ref=auto_stash_ref, pre_sync_sha=pre_sync_sha, rollback_branch=rollback_branch,
+        ):
+            refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, listener_only=True,
+                                               pre=pre_pull_sha, target=target_sha, stash=auto_stash_ref)
+        else:
+            refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
+                                               target=target_sha, stash=auto_stash_ref)
         if refused:
             print(f"✗ {refused}.")
             _record_stop("commit_point_refused")
@@ -1217,10 +1249,12 @@ def _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume) ->
         if reason is not None:
             _record_stop("downgrade_refused")
     if reason is None:
-        from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref
+        from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref, warn_dangling_profiles
         if refused := state_compat_refusal_for_git_ref(git_cmd, _m().PROJECT_ROOT, check_ref):
             stop_class, reason = refused
             _record_stop(stop_class)
+        else:
+            warn_dangling_profiles()
     if reason is None:
         return checked_sha
     print(reason)
@@ -1715,14 +1749,7 @@ def _finish_already_up_to_date(
     if completion_request is not None:
         # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
         # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
-        observed = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
-        pinned = completion_request.get("expected_sha")
-        if not observed or (pinned and observed != pinned):
-            print("✗ Cannot verify the selected no-op checkout. No completion was applied.")
-            _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
-            _record_stop("head_moved" if observed else "head_unresolved")
-            sys.exit(1)
-        completion_request["expected_sha"] = pinned or observed
+        _preflight.verify_noop_head(git_cmd, _m().PROJECT_ROOT, completion_request, _windows_gateway_resume)
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
@@ -1731,6 +1758,10 @@ def _finish_already_up_to_date(
         _record_stop("commit_point_refused")
         _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
         sys.exit(1)
+    if _plan.parked_branch_switched:
+        _mark_posix_swap_committed(_windows_gateway_resume, _m().PROJECT_ROOT)
+        if completion_request is not None:
+            _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     _complete_source_update(completion_request)
 
 
@@ -1752,6 +1783,9 @@ def _apply_pulled_update(
             _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
             sys.exit(1)
         completion_request["expected_sha"] = pinned or observed
+    _mark_posix_swap_committed(_windows_gateway_resume, _m().PROJECT_ROOT)
+    if completion_request is not None:
+        _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     _complete_source_update(completion_request)
 
 
@@ -1796,8 +1830,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         _record_stop("git_in_progress", without_receipt="failed")  # before the receipt opens: a metrics row only
         sys.exit(1)
 
-    from hermes_cli.update_source_preflight import refuse_insufficient_storage
-    refuse_insufficient_storage([_m().PROJECT_ROOT, get_hermes_home()])
+    _preflight.refuse_insufficient_storage([_m().PROJECT_ROOT, get_hermes_home()])
 
     # Self-heal abandoned .git/*.lock files (a crashed fetch) and aborted-transfer pack temps
     # before anything else touches the checkout. Run at START, not only in the apply path
@@ -1907,7 +1940,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
             if is_partial_clone_pack_objects_crash(fetch_result.stderr or ""):
                 print("✗ git still crashed after marking this checkout's packs. See 'Fetch fails with"
                       " should_include_obj' in https://hermes-agent.nousresearch.com/docs/getting-started/updating")
-            _print_fetch_failure(fetch_result.stderr, git_cmd=git_cmd, root=_m().PROJECT_ROOT)
+            _print_fetch_failure(fetch_result.stderr, git_cmd=git_cmd, root=_m().PROJECT_ROOT, updating=True)
             _record_stop("git_timeout" if fetch_result.returncode == 124 else "disk_full"
                          if "No space left on device" in (fetch_result.stderr or "") else "fetch_failed")
             _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)

@@ -1,5 +1,6 @@
 """Discovery stays transport-independent and cannot select another profile."""
 import asyncio
+import copy
 import json
 import os
 from pathlib import Path
@@ -122,7 +123,13 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
 '''
 
     async def probe(descriptor):
+        from tui_gateway.command_discovery import standalone_desktop_catalog
         ws_baseline, legacy_receipt = await _legacy_ws_snapshot(root, home, env, requests)
+        # dashboard.sessions=legacy serves the standalone catalog: /suggestions keeps its
+        # options argument mode and does not carry the shared gateway's bare-only scope.
+        suggestions = ws_baseline[0]['commands']['/suggestions']
+        assert 'desktop_bare_only' not in suggestions
+        assert suggestions['argument_mode'] == 'options'
         assert ws_baseline == expected
         url = descriptor['api_origin'].replace('http:', 'ws:') + '/api/ws'
         with pytest.raises(InvalidStatus):
@@ -144,6 +151,9 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
             for (method, params), baseline in zip(requests, expected):
                 reply = await rpc(method, params)
                 got = reply.get('result')
+                if method == 'commands.catalog' and isinstance(got, dict):
+                    assert got['commands']['/suggestions'].get('desktop_bare_only') is True
+                    got = standalone_desktop_catalog(copy.deepcopy(got))
                 if got != baseline and isinstance(got, dict) and 'skills' in got:
                     a, b = got['skills'], baseline['skills']
                     delta = {k: (a.get(k), b.get(k)) for k in set(a) | set(b) if a.get(k) != b.get(k)}

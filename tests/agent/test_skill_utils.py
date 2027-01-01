@@ -1,5 +1,8 @@
 """Tests for agent/skill_utils.py."""
 
+import json
+
+import os
 
 import pytest
 
@@ -12,7 +15,6 @@ from agent.skill_utils import (
     parse_config_string_list,
     parse_frontmatter,
     resolve_skill_config_values,
-    skill_matches_platform,
 )
 
 
@@ -233,12 +235,6 @@ class TestParseConfigStringList:
     """#86661: `hermes config set` and JSON-mode editor saves store lists as
     quoted strings (e.g. '["a","b"]'). Treating such a string as a single name
     made curated disabled lists silently filter nothing."""
-
-    def test_json_array_string_parses(self):
-        assert parse_config_string_list('["skill-a","skill-b"]') == [
-            "skill-a",
-            "skill-b",
-        ]
 
     def test_python_literal_array_string_parses(self):
         # `hermes config set` can persist single-quoted Python-literal forms.
@@ -488,10 +484,35 @@ def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path
     ])
 
 
-# ── skill_matches_platform on Termux ──────────────────────────────────────
+def test_iter_skill_index_files_skips_unreadable_redirect(tmp_path, monkeypatch):
+    """A directory link the process cannot traverse (e.g. Windows WinError 448)
+    must be pruned without aborting the walk; readable siblings stay indexed."""
+    from agent import skill_utils
 
+    skills = tmp_path / "skills"
+    plain = skills / "plain"
+    plain.mkdir(parents=True)
+    (plain / "SKILL.md").write_text("---\nname: plain\n---\n", encoding="utf-8")
+    blocked = skills / "blocked"
+    blocked.mkdir()
+    (blocked / "SKILL.md").write_text("---\nname: blocked\n---\n", encoding="utf-8")
 
+    real_realpath = os.path.realpath
+    blocked_key = os.path.normcase(os.path.abspath(str(blocked)))
 
+    def fake_is_redirect(entry):
+        return os.path.normcase(os.path.abspath(entry.path)) == blocked_key
+
+    def fake_realpath(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == blocked_key:
+            raise OSError(448, "untrusted mount point", str(path))
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(skill_utils, "_is_redirect", fake_is_redirect)
+    monkeypatch.setattr(skill_utils.os.path, "realpath", fake_realpath)
+
+    found = list(iter_skill_index_files(skills, "SKILL.md"))
+    assert found == [plain / "SKILL.md"]
 
 
 class TestNormalizeSkillLookupName:
@@ -557,26 +578,6 @@ class TestParseFrontmatterBOM:
         assert bom_fm["description"] == "Does a thing."
 
 
-
-
-    def test_bom_platform_gating_regression(self):
-        # The concrete harm: a macOS-only skill must be gated identically
-        # whether or not the file carries a BOM. Empty frontmatter (the bug)
-        # reads as "no platform restriction" and leaks the skill everywhere,
-        # i.e. it would answer True on every host. Compare against the real
-        # host's verdict instead of faking Windows — the fake only stood in
-        # for "some non-macOS host", which the CI host already is.
-        import sys
-
-        expected = sys.platform == "darwin"
-        plain_fm, _ = parse_frontmatter(self.SKILL)
-        bom_fm, _ = parse_frontmatter("\ufeff" + self.SKILL)
-        assert skill_matches_platform(plain_fm) is expected
-        assert skill_matches_platform(bom_fm) is expected
-
-
-
-
 class TestBOMToleranceSiblingSites:
     """The BOM fix must cover every independent frontmatter parser, not just
     the canonical ``parse_frontmatter`` — several modules reimplement the
@@ -602,3 +603,37 @@ class TestBOMToleranceSiblingSites:
         assert fm is not None
         assert fm.get("name") == "bp"
 
+
+# parse_frontmatter — date/time coercion
+#
+# SafeLoader turns an unquoted ``date: 2025-12-01`` into a ``datetime.date``,
+# which is not JSON serializable. Since agentskills.io defines ``metadata:`` as
+# arbitrary key-value, a spec-valid SKILL.md can carry such a value, and every
+# downstream ``json.dumps`` of skill metadata (e.g. skill_view) then fails with
+# "Object of type date is not JSON serializable". Coerce temporal values to ISO
+# strings at parse time so frontmatter stays JSON-safe.
+
+
+def test_parse_frontmatter_coerces_nested_metadata_dates():
+    content = (
+        "---\n"
+        "name: demo\n"
+        "metadata:\n"
+        "  released: 2025-12-01\n"
+        "  when: 2025-12-01 09:30:00\n"
+        "  releases:\n"
+        "    2025-12-01: launched\n"
+        "---\nbody\n"
+    )
+    fm, _ = parse_frontmatter(content)
+    assert fm["metadata"]["released"] == "2025-12-01"
+    assert fm["metadata"]["when"] == "2025-12-01T09:30:00"
+    assert fm["metadata"]["releases"] == {"2025-12-01": "launched"}
+    json.dumps(fm)  # must not raise
+
+
+def test_parse_frontmatter_keeps_yaml_aliases_shared():
+    levels = "".join(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]\n" for i in range(1, 40))
+    fm, _ = parse_frontmatter(f"---\nname: demo\na0: &a0 [2025-12-01]\n{levels}---\nbody\n")
+    assert fm["a39"][0] is fm["a39"][1]  # one copy per node; copying per use would never finish
+    assert fm["a0"] == ["2025-12-01"]

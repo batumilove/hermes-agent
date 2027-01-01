@@ -3,8 +3,8 @@ import contextlib
 import threading
 from types import SimpleNamespace
 import pytest
-from agent.compression_facade import _run_under_progress_timeout
-from agent import conversation_compression
+from agent.compaction.turn.compress_call import _run_under_progress_timeout
+from agent.compaction import conversation_compression
 
 
 @pytest.mark.parametrize('has_hook',[True,False])

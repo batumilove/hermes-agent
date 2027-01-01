@@ -111,11 +111,11 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
     # A claim (runtime or boot) whose adapter vanished before dispatch was never sent: release it
     # without spending an attempt so the reconnect sweep, which only takes 'failed' rows, delivers it
     # instead of it waiting 'attempting' for the next restart.
-    # Only a flood row keeps its error (the platform's wait must be honoured); any other row
+    # Only a flood or peer-wait row keeps its error (the platform's wait must be honoured); any other row
     # becomes reconnect-only, or the redelivery timer would claim and release it until the
     # adapter is back.
     if adapter is None or relay_unready:
-        from gateway.delivery_ledger import is_flood_error
+        from gateway.delivery_ledger import is_flood_error, is_peer_wait
 
         last_error = str(row.get("last_error") or "")
         reconnect_error = (
@@ -124,7 +124,7 @@ async def resolve_obligation_adapter(runner, row: dict, *, relay_adapter=None):
         await runner._release_runtime_claim_quiet(
             row["obligation_id"],
             "failed to release undispatched runtime obligation %s",
-            error=last_error if is_flood_error(last_error) else reconnect_error,
+            error=last_error if is_flood_error(last_error) or is_peer_wait(last_error) else reconnect_error,
             **({"db_path": row["db_path"]} if row.get("db_path") is not None else {}),
         )
         return None

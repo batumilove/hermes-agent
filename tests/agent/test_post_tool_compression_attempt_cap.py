@@ -1,16 +1,8 @@
-"""Behavioral regression tests for the post-tool compression attempt cap.
+"""Fork regression for the post-tool loop with no context compressor.
 
-The pre-API pressure gate, the overflow/413 error handlers, and the post-tool
-compaction gate all share ``compression_attempts`` as a per-turn backstop,
-bounded by the resolved ``compression.max_attempts`` cap (default 3).  Before
-the fix the post-tool path neither checked nor incremented the counter, so a
-long tool loop could compact after every tool response for the lifetime of
-the turn.
-
-These tests drive ``run_conversation()`` through real tool iterations with a
-compressor that always demands compression and assert ``_compress_context``
-fires at most ``max_compression_attempts`` times per turn — no source
-inspection, only observable behavior.
+Upstream replaced the legacy post-tool attempt-cap suite with property tests
+under ``tests/agent/compaction/``.  This file keeps the fork-only missing-compressor
+regression runnable against the refactored turn loop.
 """
 
 from __future__ import annotations
@@ -22,11 +14,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from run_agent import AIAgent
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _tool_call(i: int):
@@ -74,12 +61,7 @@ def _make_tool_defs(*names: str) -> list:
 
 
 def _pressured_compressor() -> MagicMock:
-    """A compressor that always reports context pressure after tools run.
-
-    ``should_defer_preflight_to_real_usage`` returns True so the turn-start
-    preflight and the pre-API pressure gate stand down — isolating the
-    post-tool gate as the only compression site under test.
-    """
+    """A compressor that always reports context pressure after tools run."""
     compressor = MagicMock()
     compressor.protect_first_n = 3
     compressor.protect_last_n = 20
@@ -146,80 +128,17 @@ def _run_tool_loop(agent, n_tool_iterations: int):
     return result, compress_calls
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+def test_post_tool_loop_without_context_compressor_completes(agent, caplog):
+    """Auxiliary agents may intentionally have no context compressor."""
+    agent.context_compressor = None
+    agent.compression_enabled = False
 
-
-class TestPostToolCompressionAttemptCap:
-    def test_post_tool_gate_waits_for_usage_after_native_checkpoint(self, agent):
-        agent.context_compressor.awaiting_real_usage_after_compression = True
-
+    with caplog.at_level("ERROR", logger="agent.conversation_loop"):
         result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
 
-        assert result["completed"] is True
-        assert compress_calls == []
-
-    def test_post_tool_compression_capped_at_default_three(self, agent):
-        """7 tool iterations under constant pressure → exactly 3 compactions.
-
-        Before the fix the post-tool gate re-fired after every tool response
-        (7 compactions here); the shared per-turn counter caps it at the
-        resolved default of 3.
-        """
-        cap = agent.max_compression_attempts
-        assert 0 < cap < 7
-        result, compress_calls = _run_tool_loop(agent, n_tool_iterations=7)
-
-        assert result["completed"] is True
-        assert len(compress_calls) == cap, (
-            f"post-tool compression must stop at the per-turn cap ({cap}), "
-            f"got {len(compress_calls)} compactions"
-        )
-
-
-    def test_post_tool_compression_shares_counter_with_pre_api_gate(self, agent):
-        """Pre-API compactions consume the same per-turn budget.
-
-        Let the pre-API pressure gate fire once (defer disabled for the first
-        check), then keep the pressure on through tool iterations: the
-        combined total must still respect the cap.
-        """
-        # First pre-API check does not defer → pre-API gate fires once;
-        # afterwards defer again so only the post-tool gate keeps firing.
-        defers = iter([False])
-        agent.context_compressor.should_defer_preflight_to_real_usage.side_effect = (
-            lambda _t: next(defers, True)
-        )
-        result, compress_calls = _run_tool_loop(agent, n_tool_iterations=7)
-
-        assert result["completed"] is True
-        assert len(compress_calls) == agent.max_compression_attempts, (
-            "pre-API and post-tool compactions must share one per-turn "
-            f"attempt budget, got {len(compress_calls)} total compactions"
-        )
-
-    def test_cap_is_per_turn_not_per_session(self, agent):
-        """A fresh turn gets a fresh attempt budget."""
-        _result, first = _run_tool_loop(agent, n_tool_iterations=5)
-        agent.client.chat.completions.create.side_effect = None
-        _result, second = _run_tool_loop(agent, n_tool_iterations=5)
-
-        assert len(first) == agent.max_compression_attempts
-        assert len(second) == agent.max_compression_attempts
-
-
-def test_post_tool_loop_without_context_compressor_completes(agent, caplog):
-        """Auxiliary agents may intentionally have no context compressor."""
-        agent.context_compressor = None
-        agent.compression_enabled = False
-
-        with caplog.at_level("ERROR", logger="agent.conversation_loop"):
-            result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
-
-        assert result["completed"] is True
-        assert result["final_response"] == "done"
-        assert compress_calls == []
-        assert not any(
-            "Outer loop error" in record.getMessage() for record in caplog.records
-        )
+    assert result["completed"] is True
+    assert result["final_response"] == "done"
+    assert compress_calls == []
+    assert not any(
+        "Outer loop error" in record.getMessage() for record in caplog.records
+    )

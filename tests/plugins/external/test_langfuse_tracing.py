@@ -27,7 +27,7 @@ class TestSessionFinalizeHook:
                 flushes.append(1)
         return _Client()
 
-    def _state(self, mod):
+    def _state(self, mod, session_id=""):
         class _Root:
             def __init__(self):
                 self.ended = False
@@ -35,7 +35,7 @@ class TestSessionFinalizeHook:
             def end(self, **kw): self.ended = True
             def set_trace_io(self, **kw): pass
         root = _Root()
-        return mod.TraceState(trace_id="t", root_span=root), root
+        return mod.TraceState(trace_id="t", root_span=root, session_id=session_id, task_id=session_id), root
 
     def test_finalize_closes_matching_session_traces(self, monkeypatch):
         mod = self._fresh_plugin()
@@ -45,8 +45,8 @@ class TestSessionFinalizeHook:
         monkeypatch.setattr(mod, "_get_langfuse", lambda: client)
         mod._TRACE_STATE.clear()
 
-        s1, r1 = self._state(mod)
-        s2, r2 = self._state(mod)
+        s1, r1 = self._state(mod, "sess-a")
+        s2, r2 = self._state(mod, "sess-b")
         mod._TRACE_STATE["session:sess-a:turn:1"] = s1
         mod._TRACE_STATE["session:sess-b:turn:1"] = s2
 
@@ -152,7 +152,7 @@ class TestSessionFinalizeHook:
         mod._TRACE_STATE.clear()
         key = mod._trace_key("", "live", turn_id="turn")
         mod._TRACE_STATE[key] = mod.TraceState(trace_id="t", root_span=_Obs(),
-                                               generations={"1": _Obs()})
+                                               generations={"1": _Obs()}, session_id="live", task_id="live")
         finish = {
             "success": lambda: mod.on_post_llm_call(session_id="live", turn_id="turn", api_call_count=1,
                                                     assistant_response="done"),
@@ -932,6 +932,7 @@ class TestCanonicalCostExport:
             usage_details=None,
             cost_details=None,
             model=None,
+            **_,
         ):
             captured["usage_details"] = usage_details
             captured["cost_details"] = cost_details
@@ -1158,7 +1159,7 @@ class TestChildObservationsInheritTraceAttributes:
         mod.on_pre_tool_call(tool_name="terminal", args={"command": "ls"}, tool_call_id="c1",
                              task_id="sess-p", session_id="sess-p", turn_id="sess-p:turn1")
 
-        assert [name for name, _ in children] == ["LLM call 1", "Tool: terminal"]
+        assert [name for name, _ in children] == ["LLM call", "Tool: terminal"]
         assert opened[0]["session_id"] == "sess-p" and opened[0]["tags"][:2] == ["hermes", "langfuse"]
         for _, attrs in children:
             assert attrs == opened[0]  # exactly the root's session / trace name / tags

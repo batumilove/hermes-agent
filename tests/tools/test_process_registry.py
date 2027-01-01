@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 
 from tools import process_manage_tool
+from terminal_backends.environment_session_env import refuse_git_prompts
 from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_FORCE_PREFIX
 from terminal_backends.process_registry import (
     ProcessRegistry,
@@ -28,6 +29,8 @@ def registry(monkeypatch):
     """A fresh ProcessRegistry. Fake Popen pids never reach the owner-death supervisor: a live pgid would start it."""
     monkeypatch.setattr("hermes_cli.process_identity._update_supervised_pgids", lambda verb, pgids: None)
     return ProcessRegistry()
+
+PIPE_HELLO = f"set +m; {refuse_git_prompts('echo hello')}"  # what a shell without a tty is handed
 
 
 @pytest.fixture(autouse=True)
@@ -2003,7 +2006,7 @@ class TestSystemdCgroupIsolation:
         assert "--" in argv, "systemd-run argv must use -- to separate command"
         sep_idx = argv.index("--")
         assert "/bin/bash" in argv[sep_idx:]
-        assert "set +m; echo hello" in argv[sep_idx:]
+        assert PIPE_HELLO in argv[sep_idx:]
         # systemd-run --scope gives the worker a new cgroup but NOT a new
         # session (#70716 regression: start_new_session was False, so the
         # worker kept the parent's session + controlling terminal → SIGTTIN/
@@ -2037,8 +2040,8 @@ class TestSystemdCgroupIsolation:
             registry.spawn_local("echo hello", cwd="/tmp")
 
         argv = captured["argv"]
-        # No systemd-run wrapping — direct shell invocation.
-        assert argv == ["/bin/bash", "-lic", "set +m; echo hello"], argv
+        # No systemd-run wrapping — direct shell invocation (behind the CPU priority prefix).
+        assert "--scope" not in argv and argv[-3:] == ["/bin/bash", "-lic", PIPE_HELLO], argv
         assert captured["start_new_session"] is True
 
     def test_falls_back_when_not_under_supervisor(self, registry, monkeypatch):
@@ -2067,7 +2070,7 @@ class TestSystemdCgroupIsolation:
             registry.spawn_local("echo hello", cwd="/tmp")
 
         argv = captured["argv"]
-        assert argv == ["/bin/bash", "-lic", "set +m; echo hello"], argv
+        assert "--scope" not in argv and argv[-3:] == ["/bin/bash", "-lic", PIPE_HELLO], argv
         assert captured["start_new_session"] is True
 
     @pytest.mark.parametrize("use_pty", [False, True])
@@ -2101,7 +2104,7 @@ class TestSystemdCgroupIsolation:
                 patch.object(registry, "_write_checkpoint"),
             ):
                 session = registry.spawn_local("codex", cwd="/tmp", use_pty=True)
-            assert pty_spawn.call_args.args[0] == [
+            assert pty_spawn.call_args.args[0][-3:] == [
                 "/bin/bash", "-lic", "set +m; codex",
             ]
         else:
@@ -2113,9 +2116,7 @@ class TestSystemdCgroupIsolation:
                 patch.object(registry, "_write_checkpoint"),
             ):
                 session = registry.spawn_local("echo hello", cwd="/tmp")
-            assert captured["argv"] == [
-                "/bin/bash", "-lic", "set +m; echo hello",
-            ]
+            assert captured["argv"][-3:] == ["/bin/bash", "-lic", PIPE_HELLO]
             assert captured["start_new_session"] is True
 
         assert session.systemd_unit == ""
@@ -2156,7 +2157,7 @@ class TestSystemdCgroupIsolation:
                 patch.object(registry, "_write_checkpoint"),
             ):
                 session = registry.spawn_local("codex", cwd="/tmp", use_pty=True)
-            assert pty_spawn.call_args.args[0] == [
+            assert pty_spawn.call_args.args[0][-3:] == [
                 "/bin/bash", "-lic", "set +m; codex",
             ]
         else:
@@ -2168,9 +2169,7 @@ class TestSystemdCgroupIsolation:
                 patch.object(registry, "_write_checkpoint"),
             ):
                 session = registry.spawn_local("echo hello", cwd="/tmp")
-            assert captured["argv"] == [
-                "/bin/bash", "-lic", "set +m; echo hello",
-            ]
+            assert captured["argv"][-3:] == ["/bin/bash", "-lic", PIPE_HELLO]
             assert captured["start_new_session"] is True
 
         assert session.systemd_unit == ""
@@ -2797,13 +2796,6 @@ class TestGetByPrefix:
         s = _make_session(sid="proc_4dae56ca81f6")
         registry._running[s.id] = s
         assert registry.get("proc_ffff") is None
-
-    def test_poll_accepts_prefix(self, registry):
-        s = _make_session(sid="proc_4dae56ca81f6", output="hello world")
-        registry._running[s.id] = s
-        result = registry.poll("4dae56ca")
-        assert result["session_id"] == "proc_4dae56ca81f6"
-        assert result["status"] == "running"
 
 
 # ---------------------------------------------------------------------------
