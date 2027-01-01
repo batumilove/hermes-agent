@@ -3217,7 +3217,9 @@ patches:
   retirement: Remove once the upstream cancellation test waits for the tracked hold before checking storage.
 - id: shared-daemon-fork-contract-port
   kind: compatibility
-  rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup ownership handoff contracts in the shared daemon owners.
+  rationale: Preserve fork delivery, cache cleanup, claim fencing, bounded shutdown and startup
+    ownership handoff contracts in the shared daemon owners. Keep a held local-pick user row durable
+    before deferred final persistence so another model's turn never inherits it.
   paths:
   - tests/gateway/fixtures/native_reply_crash_daemon.py
   - tests/tui_gateway/test_protocol.py
@@ -4606,9 +4608,10 @@ patches:
     racing notification delivery, unrelated imports, launchctl probes or multicall executable dispatch.
 - id: posix-multicall-test-fixtures
   kind: operations
-  rationale: Use copied /bin/sh processes and executable wrapper scripts instead of copied
-    sleep or symlinked env fixtures so test servers keep their build-tree executable identity
-    and prefixed clients work under multicall coreutils on newer Linux images.
+  rationale: Use copied /bin/sh processes (ad-hoc re-signed on macOS, where copies of platform
+    binaries are killed) and executable wrapper scripts instead of copied sleep or symlinked env
+    fixtures so test servers keep their build-tree executable identity and prefixed clients work
+    under multicall coreutils on newer Linux images.
   paths:
   - tests/hermes_cli/test_desktop_parked_update.py
   - tests/hermes_cli/test_local_runtime_updates.py
@@ -4743,3 +4746,14 @@ patches:
   - scripts/run_tests.sh tests/ci/test_settings_reference.py
   retirement: Remove after regenerating the page from an upstream baseline that already
     matches the fork's settings and documentation links.
+- id: compaction-home-teardown-race
+  kind: compatibility
+  rationale: Let the compaction property module's shared profile-home fixture ignore cleanup
+    leftovers from process-wide logging handlers recreating log files during teardown, matching
+    other compaction suites and avoiding spurious teardown errors in pooled CI runs.
+  paths:
+  - tests/agent/compaction/test_compaction_r4_gateway_properties/test_canonical_compress_mutation_properties.py
+  tests:
+  - scripts/run_tests.sh tests/agent/compaction/test_compaction_r4_gateway_properties/test_canonical_compress_mutation_properties.py
+  retirement: Remove when upstream's fixture tolerates late process-wide log writes during
+    temporary directory cleanup.

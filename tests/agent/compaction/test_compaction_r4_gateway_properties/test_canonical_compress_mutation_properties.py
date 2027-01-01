@@ -114,7 +114,7 @@ def llm():
 @pytest.fixture(scope="module")
 def homes():
     # Homes outlive their example: process-wide log handlers keep the first home's logs/ open.
-    with tempfile.TemporaryDirectory(prefix="r4w2-") as root:
+    with tempfile.TemporaryDirectory(prefix="r4w2-", ignore_cleanup_errors=True) as root:
         yield Path(root)
 
 

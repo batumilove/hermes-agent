@@ -243,6 +243,25 @@ def test_an_engine_update_is_not_done_while_its_server_stays_down(repinned, clie
     assert (install_error or "") in result["error"]
 
 
+def _copy_live_engine_binary(path):
+    """A real executable living in the build tree that stays alive without changing its exe path.
+
+    A copied /bin/sh keeps the build-tree executable identity on Linux without relying on a
+    multicall coreutils applet that refuses arbitrary executable names. macOS kills copies of
+    platform-signed system binaries unless signed, and its /bin/sh execs /bin/bash (moving the
+    executable out of the build tree), so sign a copied sleep binary there and launch it with a
+    duration instead.
+    """
+    if sys.platform == "darwin":
+        shutil.copy(shutil.which("sleep"), path)
+        subprocess.run(
+            ["/usr/bin/codesign", "--force", "--sign", "-", str(path)],
+            check=True, capture_output=True,
+        )
+    else:
+        shutil.copy(shutil.which("sh"), path)
+
+
 @pytest.mark.platforms("posix")
 def test_an_engine_another_live_hermes_runs_is_refused_before_the_download(repinned, client):
     """A terminal started the server and is still open: its server is not ours to stop."""
@@ -250,7 +269,7 @@ def test_an_engine_another_live_hermes_runs_is_refused_before_the_download(repin
     from hermes_cli.local_runtime import supervisor
 
     write_config(repinned.store, 18555, 2)
-    shutil.copy(shutil.which("sh"), repinned.binary)
+    _copy_live_engine_binary(repinned.binary)
     record_engine_facts(repinned.store, repinned.version)
     owner = subprocess.Popen(
         [sys.executable, "-c", RECORD_A_SERVER, str(repinned.binary), str(supervisor.state_path())],
@@ -271,7 +290,10 @@ def test_an_engine_another_live_hermes_runs_is_refused_before_the_download(repin
 RECORD_A_SERVER = """
 import json, os, pathlib, psutil, subprocess, sys
 binary, state = sys.argv[1], pathlib.Path(sys.argv[2])
-proc = subprocess.Popen([binary, "-c", "read _"], stdin=subprocess.PIPE)
+if sys.platform == "darwin":
+    proc = subprocess.Popen([binary, "120"])
+else:
+    proc = subprocess.Popen([binary, "-c", "read _"], stdin=subprocess.PIPE)
 child, me = psutil.Process(proc.pid), psutil.Process()
 state.parent.mkdir(parents=True, exist_ok=True)
 state.write_text(json.dumps({"base_url": "http://127.0.0.1:18555/v1", "api_key": "k", "pid": child.pid,
@@ -350,13 +372,16 @@ def real_servers(repinned, monkeypatch):
 
     def install_binary(digest):
         repinned.binary.unlink()  # a running copy keeps its own inode
-        shutil.copy(shutil.which("sh"), repinned.binary)
+        _copy_live_engine_binary(repinned.binary)
         record_engine_facts(repinned.store, repinned.version, digest)
 
     servers = []
 
     def start(self):
-        self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
+        if sys.platform == "darwin":
+            self.proc = subprocess.Popen([self.binary, "120"])
+        else:
+            self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
         servers.append(self.proc)
         self._write_state()
         repinned.events.append(("start", self.port, self.models_max))
@@ -390,7 +415,10 @@ def reported_try(fd):
     return False
 bootstrap._try_lock_boot_fd = reported_try
 def start(self):
-    self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
+    if sys.platform == "darwin":
+        self.proc = subprocess.Popen([self.binary, "120"])
+    else:
+        self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
     servers.append(self.proc)
     self._write_state()
 supervisor.LlamaServerSupervisor.start = start
