@@ -89,6 +89,17 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install Linux Pillow build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The pinned Pillow source requires JPEG and zlib. WebP headers keep
+          # the codec support used by Hermes from being silently omitted.
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends \
+            libjpeg-dev libwebp-dev zlib1g-dev
+
       # The action bounds a stalled download (2 min per cache segment) and discards a torn
       # extraction itself; a step timeout would kill it before that cleanup.
       - name: Restore native dependency candidates

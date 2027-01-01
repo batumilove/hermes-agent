@@ -65,6 +65,35 @@ class HeldWithRef(Exception):
     (the hold was recorded after the check that offered the update). Nothing was changed."""
 
 
+HELD_SUBDIR = ("subdirectory install of {source}: a Git pull cannot move it; "
+               "`hermes plugins update {name}` re-clones it from the recorded source")
+
+
+class HeldSubdir(Exception):
+    """An unattended update found the plugin installed from a subdirectory of its repository: the
+    plugin directory has no ``.git`` to pull. Nothing was changed."""
+
+
+def held_subdir(record: Any) -> bool:
+    """An install the installer published from a subdirectory of its repository, other than a
+    catalog install. Tracked by the checker like a git install, but no pull can move it: only
+    ``hermes plugins update <name>``, which re-clones the recorded source. A catalog install from
+    a subdirectory is not held: the catalog re-pins it, and a plain reinstall would strip its
+    catalog block."""
+    if not isinstance(record, dict):
+        return False
+    from hermes_cli.plugins_provenance import record_is_subdir
+
+    if isinstance(record.get("catalog"), dict) or record.get("catalog_name"):
+        return False
+    return record_is_subdir(record)
+
+
+def held_subdir_message(record: Any, name: str) -> str:
+    source = record.get("source") if isinstance(record, dict) else None
+    return HELD_SUBDIR.format(source=source or "<source>", name=name)
+
+
 def held_with_ref(record: Any) -> bool:
     """A catalog install the user put on a commit of their choosing (``install <name> --ref <sha>``:
     ``pinned`` with an empty ``catalog.pin``). Only an explicit ``hermes plugins update <name>`` moves
@@ -81,8 +110,11 @@ def unattended_gate(name: str, target: Path):
     other surface the installed plugin lacks, the same review a widened catalog pin gets."""
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired, plugin_surface, surface_delta
     pc = _pc()
-    if held_with_ref(pc._read_install_metadata().get(target.name)):
+    record = pc._read_install_metadata().get(target.name)
+    if held_with_ref(record):
         raise HeldWithRef(HELD_WITH_REF.format(name=name))
+    if held_subdir(record):
+        raise HeldSubdir(held_subdir_message(record, target.name))
     installed = plugin_surface(pc._read_manifest(target), target)
 
     def gate(manifest: dict, tree: Path) -> None:

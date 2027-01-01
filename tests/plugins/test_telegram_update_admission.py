@@ -1187,3 +1187,23 @@ async def test_plugin_group_99_handler_runs_whenever_its_plugin_loaded(monkeypat
         assert seen == [10]
         assert [e.text for e in delivered] == ["hello"]
         assert [call.args[0]["event_type"] for call in platform_events.await_args_list] == ["reaction"]
+
+
+@pytest.mark.asyncio
+async def test_private_inbox_precedes_every_handler(monkeypatch):
+    async with connected(monkeypatch) as (adapter, app, delivered):
+        route = SimpleNamespace(command=AsyncMock(return_value="private"))
+        adapter._inbox_route = route
+        adapter.send_inbox_notice = AsyncMock()
+        observer = AsyncMock()
+        app.add_handler(TypeHandler(Update, observer), group=-10)
+        for uid, kwargs in enumerate(({}, {"group": True}, {"edited": True}, {"user": 87}), 910):
+            await app.process_update(update(app.bot, uid=uid, chat=88, text="/wainbox list", **kwargs))
+        quoted = update(app.bot, uid=920, chat=88).to_dict()
+        quoted["message"]["reply_to_message"] = update(
+            app.bot, chat=88, text="WhatsApp inbox · untrusted").to_dict()["message"]
+        await app.process_update(Update.de_json(quoted, app.bot))
+        observer.assert_not_awaited()
+        route.command.assert_awaited_once_with("88", "list")
+        adapter.send_inbox_notice.assert_awaited_once_with("88", "private")
+        assert not delivered

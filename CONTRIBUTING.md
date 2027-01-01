@@ -1055,6 +1055,13 @@ refactor/description   # Code restructuring
 4. **Check cross-platform impact**: If you touch file I/O, process management, or terminal handling, consider macOS, Linux, and WSL2
 5. **Keep PRs focused**: One logical change per PR. Don't mix a bug fix with a refactor with a new feature.
 
+### Before merging
+
+1. Fetch the current target branch and rebase when the PR is behind it.
+2. Rerun the checks after rebasing and confirm the required checks pass for the exact head you will merge.
+3. If a newer target-branch commit already supersedes the PR's diff, close the PR instead of merging it.
+4. Treat a cancelled job that says `not acquired by Runner` as runner starvation. Read its log, wait for the workflow to finish, then retry only that job before judging the aggregate gate.
+
 ### PR description
 
 Include:

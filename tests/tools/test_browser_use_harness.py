@@ -1,5 +1,7 @@
 """Browser Use caller -> browser-harness on Hermes's own interpreter -> actual child."""
+import base64
 import importlib.metadata
+from io import BytesIO
 import json
 import subprocess
 import sys
@@ -24,6 +26,28 @@ def test_harness_runs_on_an_interpreter_without_its_own_site_packages(monkeypatc
                             capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == importlib.metadata.version("browser-harness")
+
+
+def test_harness_resizes_screenshots_with_the_installed_pillow(tmp_path, monkeypatch):
+    """Exercise the harness's image path under the shared environment's Pillow override."""
+    from browser_harness import helpers
+    from PIL import Image
+
+    png = BytesIO()
+    Image.new("RGB", (48, 24), (16, 32, 64)).save(png, format="PNG")
+
+    def capture(method, **params):
+        assert method == "Page.captureScreenshot"
+        assert params["format"] == "png"
+        return {"data": base64.b64encode(png.getvalue()).decode("ascii")}
+
+    monkeypatch.setattr(helpers, "cdp", capture)
+    path = tmp_path / "shot.png"
+    helpers.capture_screenshot(str(path), max_dim=12)
+    with Image.open(path) as shot:
+        assert shot.format == "PNG"
+        assert shot.size == (12, 6)
+        assert shot.getpixel((0, 0)) == (16, 32, 64)
 
 
 @pytest.mark.platforms("posix", "windows")

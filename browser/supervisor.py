@@ -844,6 +844,19 @@ class _SupervisorRegistry:
         if supervisor is not None:
             supervisor.stop()
 
+    def detach_cloud_session(
+        self, home_key: str, cdp_url: str, *, only_key: Optional[str] = None,
+    ) -> list[CDPSupervisor]:
+        """Claim the old connections atomically. The caller joins them outside both locks."""
+        with self._lock:
+            keys = [key for key, sup in self._by_task.items()
+                    if (only_key is None or key == only_key)
+                    and self._home_by_task.get(key) == home_key and sup.cdp_url == cdp_url]
+            retired = [self._by_task.pop(key) for key in keys]
+            for key in keys:
+                self._home_by_task.pop(key, None)
+            return retired
+
     def stop_home(self, home_key: str) -> None:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""
         with self._lock:

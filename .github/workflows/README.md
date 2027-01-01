@@ -33,6 +33,7 @@ pull_request / push main
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
+ │                             ├─ desktop-perf.yml (release/dispatch only; advisory, not in all-checks-pass)
  │                             ├─ repo-guards.yml (one job: every cheap guard as a lane-gated step)
  │                             ├─ fork-delta, fork-contracts, osv-scanner.yml
  │                             └─ all-checks-pass  ← GitHub Actions aggregate gate
@@ -151,8 +152,21 @@ starts no `workflow_run` workflow when it completes. This is why:
   do **not** start the `push: tags` / `release: published` triggers below.
   Those triggers fire only when a human or an App token creates the tag or
   release.
-- `js-autofix.yml` pushes with an App token, so its pushes **do** start CI.
-  Its concurrency group prevents a loop.
+- `js-autofix.yml` pushes the bot branch with the checkout token. A separate
+  identity opens the PR to start CI. The privileged job runs on `main` only.
+  On `batumilove/hermes-agent`, the patch includes only files already different
+  from the commit in `.github/upstream-base`. This keeps unrelated upstream
+  files out of the fork's ownership check. Identical reruns preserve the PR
+  and its checks. When the base or patch changes, the bot closes the stale
+  PR and opens a replacement so the new commit gets CI.
+- When the fork has no `APP_CLIENT_ID`, configure `JS_AUTOFIX_PR_TOKEN` in
+  `trusted-automation` for this repository only, with contents read and
+  pull requests write. Only the PR creation command uses it. The generator
+  stays read-only, and the repository-wide Actions setting for creating and
+  approving PRs can stay disabled. Enable squash merging and auto-merge
+  for the repository. Restrict the environment to `main`
+  before storing credentials. If publication fails, check for an open
+  `bot/js-autofix` PR before dispatching the workflow again on `main`.
 
 ### Runners
 
@@ -247,6 +261,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `docker_meta` | Dockerfiles and Docker scripts |
 | `docker`, `nix` | slow lanes, read by `docker.yml` and `nix.yml` (not by `ci.yaml`) |
 | `e2e`, `e2e_upgrade`, `e2e_desktop_core`, `e2e_desktop_update` | computed, then forced off except on release or dispatch |
+| `e2e_desktop_perf` | not from the diff: set by `detect` itself: on for a release run or a dispatch, off otherwise |
 | `desktop_core_deflake`, `desktop_core_deflake_specs` | PR-only: 1–6 added, modified or renamed `apps/desktop/e2e/core/*.spec.ts` files and fewer than 300 changed files overall. Off on push, dispatch and release. |
 
 A cross-language fixture (`_SHARED_FIXTURE_CONSUMERS`) also turns on the lanes
@@ -279,6 +294,7 @@ of every suite that reads it.
 | ↳ `Desktop core E2E (Linux, 1/10 … 10/10)` | | `e2e_desktop_core` (release or dispatch; one shard for a direct dispatch with selected specs) | PRs and pushes |
 | ↳ `Desktop core E2E deflake (Linux)` | | `desktop_core_deflake` (PRs adding, modifying or renaming 1–6 `apps/desktop/e2e/core/*.spec.ts` files; `--repeat-each=5 --retries=0`) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes, dispatches and releases |
 | Desktop update E2E | `e2e-desktop-update.yml` | `e2e_desktop_update` (release or dispatch) | PRs and pushes |
+| Desktop perf (advisory) | `desktop-perf.yml` | `e2e_desktop_perf` (release or dispatch). Never required: not in `all-checks-pass`, and its job is `continue-on-error`, so a regression shows red without failing the release's `ci` result. Compares the commit under test with the previous canary/stable tag on the same VM; table in the step summary, JSON + Markdown in the `desktop-perf-<sha>` artifact | PRs and pushes |
 | Docs Site | `docs-site-checks.yml` | `site` | no site change |
 | Repository guards | `repo-guards.yml` (one job) | **always** | never |
 | ↳ No committed infographics / profile archives / case collisions / large blobs / lazy_deps imports / stale icons (steps) | | always | never |
@@ -308,6 +324,9 @@ workflow run finishes, including any jobs that run after the aggregate gate.
 The scanner also has a weekly schedule. Findings or scan errors fail the
 aggregate gate. Changes under `.github/` select all classified lanes, including
 `scan`, so a documentation edit there can surface existing lockfile findings.
+A PR branch that is behind `main` is scanned on its own older lockfiles, so a
+stale PR can fail on pins `main` already fixed; rebase onto `main` before
+treating the finding as new remediation.
 
 ### The gate: `all-checks-pass`
 
@@ -643,7 +662,7 @@ are never proposed automatically; update `plugin-catalog/hermes-language-packs.y
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
-| `osv-scanner.yml` | Mondays 09:00 | dispatch, CI call | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab; vulnerabilities or scan errors fail selected CI runs. |
+| `osv-scanner.yml` | Mondays 09:00 | dispatch, CI call | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab; vulnerabilities or scan errors fail selected CI runs. A PR branch that is behind `main` scans its own older lockfiles and can fail on pins `main` already fixed; rebase first. |
 | `sandbox-image.yml` | Mondays 04:23 | PR (paths), `workflow_run` after Stable Release, dispatch | Upstream only. Rebuilds `nousresearch/hermes-sandbox:desktop` without layer cache so base-image and apt security fixes land between releases. See [standalone](#standalone-pr--main-checks). |
 
 ---
@@ -873,6 +892,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release, stable |
 | `desktop-deps-warm.yml` | Desktop dependency cache warm | cron 6 h, main (paths), dispatch | none |
+| `desktop-perf.yml` | Desktop perf | dispatch, call | ci |
 | `desktop-release-linux.yml` | Linux diagnostic builds and smokes | R | stable |
 | `desktop-release-publish.yml` | Verify desktop candidate files | R | stable |
 | `desktop-release-win32-bundle.yml` | Windows bundle (disabled) | R | stable |

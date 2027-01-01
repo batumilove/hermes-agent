@@ -7,9 +7,28 @@ import logging
 from contextlib import asynccontextmanager
 
 from agent.model_wait import PendingTurn, current, enabled
+from gateway import session_continuity, session_unattended_unknown
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
+
+
+def claim_map(authority):
+    """Use the live claim map even when empty. Partial authorities may have none."""
+    claims = getattr(authority, 'claims', None)
+    return {} if claims is None else claims
+
+
+async def recover_interrupted_turns(store, epoch):
+    """Recover lost turns in order after the new owner has fenced the previous epoch."""
+    # Read verified evidence before settlement can retire a plan. Only eligible waits may rejoin the queue.
+    step = session_continuity.continuity_at_boot
+    await step(session_continuity.resume_recovered_plans, store, epoch, readbacks_for=session_continuity.effect_readbacks)
+    await step(resume_waiting_turns, store, epoch)
+    # Unattended settlement releases media off the shared store pool. Unlike checkpoint cleanup, it must succeed.
+    await asyncio.to_thread(session_unattended_unknown.settle_recovered_unattended, store, epoch)
+    await step(store.checkpoints.prune)
+    await step(session_continuity.log_continuity_metrics, store)
 
 
 def resume_waiting_turns(store, epoch):
@@ -56,7 +75,7 @@ def _restore(turn):
 
 
 async def prevent_resumption(authority, ref, generation):
-    claim = getattr(authority, "claims", {}).get(ref.session_id)
+    claim = claim_map(authority).get(ref.session_id)
     if enabled() and claim and claim[1] == generation:
         stop = getattr(authority.persistence.checkpoints, "prevent_resumption", None)
         if callable(stop):

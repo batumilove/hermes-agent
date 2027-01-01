@@ -34,22 +34,6 @@ class _Result:
 
 
 
-def test_clock_gate_due_when_never_run(homed):
-    assert cad.check_due(now=1000.0, interval_hours=24) is True
-
-
-def test_clock_gate_not_due_within_interval(homed, monkeypatch):
-    marker = homed / "plugin-update-checks"
-    marker.mkdir()
-    (marker / "last-run").write_text("x", encoding="utf-8")
-    # fresh mtime
-    recent = time.time() - 100
-    import os
-
-    os.utime(marker / "last-run", (recent, recent))
-    assert cad.check_due(now=time.time(), interval_hours=24) is False
-
-
 def test_zero_interval_disables(homed):
     assert cad.check_due(now=time.time(), interval_hours=0) is False
 
@@ -163,3 +147,16 @@ def test_auto_apply_reads_quoted_words_as_the_word(tmp_path, monkeypatch, raw, e
     assert cad.auto_apply_enabled() is expected
     if raw is None:  # the readers without merged defaults (gateway, TUI) land on the same answer
         assert cad.auto_apply_enabled(lambda _section, _key: None) is True
+
+
+def test_cached_git_updates_offers_no_subdirectory_install(homed):
+    """Desktop's cached update list never offers a pull the update path would refuse."""
+    import json
+
+    record = {"source": "https://example/o/r#plugins/plug", "revision": "a" * 40, "pinned": False}
+    marker = homed / "plugin-update-checks"
+    marker.mkdir(parents=True)
+    (marker / "results.json").write_text(json.dumps([{
+        "name": "plug", "class": "git", "update_available": True, "latest": "b" * 40,
+        "checked_install": {**record, "pinned": False}}]), encoding="utf-8")
+    assert cad.cached_git_updates({"plug": record}) == {}

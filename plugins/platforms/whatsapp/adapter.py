@@ -1262,6 +1262,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return SendResult(success=False, error=str(e))
 
     @_needs_bridge
+    async def send_inbox_reply(self, sender: str, body: str) -> SendResult:
+        """Send the exact confirmed plain text as a single bridge request."""
+        if _wenv("WHATSAPP_MODE", "self-chat") != "bot":
+            return SendResult(success=False, error="Inbox replies require bot mode")
+        return await self._post_bridge_message("send", {"chatId": sender, "message": body}, timeout=30)
+
+    @_needs_bridge
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Format markdown for WhatsApp, chunk preserving code blocks, send sequentially."""
         if not content or not content.strip():

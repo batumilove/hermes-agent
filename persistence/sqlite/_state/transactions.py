@@ -98,7 +98,7 @@ class SessionWriteMixin:
         call_started = time.monotonic()
         site = write_site(fn)
         caller_name = getattr(fn, "__name__", type(fn).__name__)
-        if operation is None and caller_name == "_do":
+        if operation is None and caller_name in ("_do", "write"):
             qualname = getattr(fn, "__qualname__", "")
             enclosing = qualname.rsplit(".<locals>.", 1)[0]
             inferred_operation = (
@@ -226,10 +226,13 @@ class SessionWriteMixin:
                     begin_busy_ms = min(previous_busy_ms, max(0, int((deadline - begin_started) * 1000)))
                     conn.execute(f"PRAGMA busy_timeout={begin_busy_ms}")
                     try:
+                        execute_started = time.monotonic()
                         conn.execute("BEGIN IMMEDIATE")
                     finally:
+                        execute_finished = time.monotonic()
                         conn.execute(f"PRAGMA busy_timeout={previous_busy_ms}")
                     begin_wait = time.monotonic() - begin_started
+                    begin_execute = execute_finished - execute_started
                     try:
                         callback_started = time.monotonic()
                         fn_started = True
@@ -274,7 +277,7 @@ class SessionWriteMixin:
                         "admission_queue_depth=%d admission_owner_operation=%s "
                         "admission_owner_age_s=%.3f admission_owner_transitions=%d "
                         "admission_last_owner_operation=%s admission_holder=%s "
-                        "live_instances_total=%d",
+                        "begin_execute=%.3fs begin_config=%.3fs begin_busy_ms=%d live_instances_total=%d",
                         caller_name,
                         operation_label,
                         reason_label,
@@ -306,6 +309,9 @@ class SessionWriteMixin:
                         admission_owner_transitions,
                         admission_last_owner_operation,
                         admission_holder,
+                        begin_execute,
+                        begin_wait - begin_execute,
+                        begin_busy_ms,
                         len(_SESSION_DB_LIVE_REGISTRY),
                     )
                 # Success — periodic best-effort checkpoint + FTS merge.

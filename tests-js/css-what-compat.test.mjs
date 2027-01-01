@@ -67,3 +67,24 @@ test.skipIf(!sidecarInstalled)('the photon sidecar reads page metadata with the 
   expect($('a[rel="nofollow"]').text()).toBe('link')
   expect($('p b').text()).toBe('world')
 })
+
+test('the Photon lock exposes the registry domutils package behind the adapter', () => {
+  const lock = JSON.parse(readFileSync(new URL('package-lock.json', sidecar), 'utf8'))
+  const packages = Object.entries(lock.packages)
+    .filter(([location, entry]) => location.endsWith('node_modules/domutils') && !entry.link)
+    .map(([, entry]) => entry)
+  expect(packages.length).toBeGreaterThan(0)
+  for (const entry of packages) {
+    expect(entry.resolved).toBe(`https://registry.npmjs.org/domutils/-/domutils-${entry.version}.tgz`)
+    expect(entry.integrity).toMatch(/^sha512-/)
+  }
+})
+
+test.skipIf(!sidecarInstalled)('Photon extracts an Open Graph preview without a network request', async () => {
+  const scrape = sidecarRequire('open-graph-scraper')
+  const { error, result } = await scrape({
+    html: '<html><head><meta property="og:title" content="Offline preview"></head></html>'
+  })
+  expect(error).toBe(false)
+  expect(result.ogTitle).toBe('Offline preview')
+})

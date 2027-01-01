@@ -112,6 +112,21 @@ obtain the detailed test report or reproduce the failure before another retry.
 Do not bypass the gate or rerun successful install E2Es to repair an unrelated
 JS failure.
 
+A cancelled `OS-specific tests / macOS-only tests` job that says `not acquired
+by Runner` is hosted-runner starvation, not a code failure; it still fails the
+`All required checks pass` aggregate. Wait for the workflow to finish, then
+rerun only the failed jobs:
+
+```bash
+gh run rerun RUN_ID --repo batumilove/hermes-agent --failed
+```
+
+The fork's `CI runner retry` workflow (`.github/workflows/ci-runner-retry.yml`)
+does this automatically when a completed CI run failed only from that signature
+or from a job cancelled at its time limit while still checking out, bounded to
+`run_attempt < 4`. A real test, lint or build failure is never retried; past the
+bound, the rerun is manual.
+
 A CodeRabbit “Review skipped” notice means automatic reviews are disabled; it
 supplies no code finding. Read the latest CI review comment alongside current
 check results, since comments can briefly lag completed jobs. Before merging,

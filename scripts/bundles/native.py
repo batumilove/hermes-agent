@@ -527,6 +527,14 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
     build_environment(source=repo_dir, python=python_bin, out=venv_dir,
                       env=env, cache=cache, all_extras=True, sealed=True, explicit=True,
                       timeout=2 * 60 * 60)
+    if current_target().startswith("darwin") and env.get("HERMES_UV_CONFIG_SETTINGS_PACKAGE"):
+        # The desktop toolchain stages portable Pillow inputs and disables probes
+        # that cannot be carried in the payload. Verify the finished venv before
+        # packaging so a Homebrew-linked extension cannot reach a clean Mac.
+        from scripts.ci.check_pillow_macos_portability import check
+
+        check(str(venv_dir / "bin" / "python"))
+        print("✓ Pillow macOS codec load commands are portable")
     print("✓ venv (all extras, on the staged interpreter)")
 
     # Inventory the staged interpreter before publishing the bundle contract.

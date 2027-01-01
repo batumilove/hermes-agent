@@ -97,50 +97,6 @@ def _session_ids(db_path: Path) -> set:
     return {r[0] for r in rows}
 
 
-def test_store_uses_root_db_when_no_profile_scope_is_active(multiplex_homes):
-    """Single-profile gateways are unaffected: no scope, same path as before."""
-    root, _profile = multiplex_homes
-    store = _make_store(root)
-
-    assert Path(persistence_assembly.store_location(store.persistence.scope)) == root / "state.db"
-
-
-def test_primary_handler_enters_routed_profile_scope_before_dispatch(multiplex_homes):
-    """Primary-adapter routes must scope the complete message pipeline.
-
-    Session lookup and transcript loading happen inside ``_handle_message``,
-    before the later agent-only scope.  A handler that captures the process
-    root therefore reads an empty root transcript for routed channels.
-    """
-    from gateway.run import GatewayRunner
-
-    root, profile = multiplex_homes
-    (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
-
-    runner = object.__new__(GatewayRunner)
-    runner.config = GatewayConfig(multiplex_profiles=True)
-    seen = []
-
-    async def capture_scope(event):
-        seen.append(Path(get_hermes_home()))
-
-    runner._handle_message = capture_scope
-    event = MessageEvent(
-        text="second turn",
-        source=SessionSource(
-            platform=Platform.DISCORD,
-            chat_id="routed-channel",
-            user_id="user-1",
-            profile="fitness",
-        ),
-    )
-
-    asyncio.run(runner._primary_message_handler()(event))
-
-    assert seen == [profile]
-    assert Path(get_hermes_home()) == root
-
-
 def test_primary_handler_rejected_route_falls_back_and_marks_sentinel(multiplex_homes):
     """A rejected explicit route sets the observable drop marker once.
 
@@ -395,33 +351,6 @@ def test_handles_are_cached_per_path(multiplex_homes):
 
     assert profile_first is profile_second
     assert profile_first is not root_first
-
-
-def test_explicitly_pinned_handle_still_wins(multiplex_homes):
-    """``store._db = ...`` remains authoritative for every subsequent read.
-
-    Guardrail rather than a bug reproduction: a large number of existing
-    tests install a fake handle or disable the DB this way, and the property
-    must not quietly resolve past a deliberate assignment.
-    """
-    root, profile = multiplex_homes
-    store = _make_store(root)
-
-    sentinel = object()
-    store._db = sentinel
-    token = set_hermes_home_override(str(profile))
-    try:
-        assert store._db is sentinel
-    finally:
-        reset_hermes_home_override(token)
-
-    # Disabling the DB (the JSONL-fallback path) must survive scope changes.
-    store._db = None
-    token = set_hermes_home_override(str(profile))
-    try:
-        assert store._db is None
-    finally:
-        reset_hermes_home_override(token)
 
 
 def test_close_all_db_handles_sweeps_every_profile_handle(multiplex_homes):

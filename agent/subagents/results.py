@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from tools.results import spill_session_text
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import (
     parent_copy, redact_child_result, redact_child_text, redact_child_value, redact_summary,
 )
@@ -436,8 +437,13 @@ def _finalize_child_results(
 ) -> None:
     """Apply host-owned summary, memory, hook, and cost contracts once."""
     with _parent_finalization_lock(parent_agent):
+        mark_shared_workspace(results)
         child_by_index = {index: child for index, _task, child in children}
         for entry in results:
+            review = entry.pop("_assessed_review", None)
+            if review and entry.get("status") == "completed":
+                from agent.side_effect_evidence import record_delegated_review
+                record_delegated_review(review, parent_agent)
             schema = getattr(child_by_index.get(entry.get("task_index")), "_delegate_output_schema", None)
             # Fork the forced, structure-preserving projection from the COMPLETE output before the parent budget
             # trims anything; spill/memory/hooks/the durable row read it. The parent's own copy honours

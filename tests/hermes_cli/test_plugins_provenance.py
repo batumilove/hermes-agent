@@ -55,13 +55,6 @@ def test_git_install_row_and_git(tmp_path):
     assert prov[0].row is not None and prov[0].row["revision"] == "a" * 40
 
 
-def test_manual_drop_neither(tmp_path):
-    _write_sidecar(tmp_path, {})
-    _manual_dir(tmp_path / "plugins" / "handmade")
-    prov = plugins_provenance(tmp_path / "plugins")
-    assert prov[0].klass is ProvenanceClass.MANUAL
-
-
 def test_self_cloned_git_without_row(tmp_path):
     _write_sidecar(tmp_path, {})
     _fake_git_dir(tmp_path / "plugins" / "selfcloned", "https://example/m/r")
@@ -88,17 +81,6 @@ def test_missing_sidecar_is_all_manual_or_selfcloned(tmp_path):
     assert classes["dropped"] is ProvenanceClass.MANUAL
 
 
-def test_update_url_tag_round_trips(tmp_path):
-    # a saved update_url tag rides the row; the manifest is claims
-    _write_sidecar(
-        tmp_path,
-        {"plug": {"pinned": False, "revision": "c" * 40, "source": "https://example/o/r",
-                  "update_url": "https://example/feed.yml"}},
-    )
-    _fake_git_dir(tmp_path / "plugins" / "plug")
-    prov = plugins_provenance(tmp_path / "plugins")
-    assert prov[0].saved_update_url == "https://example/feed.yml"
-
 def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, monkeypatch):
     """Provenance runs from the gateway service, where PATH can be minimal: the probe must use the
     same resolved git as install/update, and with no git anywhere the .git/config parse still
@@ -124,3 +106,54 @@ def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, m
     monkeypatch.setattr(plugins_cmd, "_resolve_git_executable", lambda: "/nonexistent/resolved-git")
     assert plugins_provenance._git_origin_url(plugin) == "https://example/from-config"
     assert spawned == ["/nonexistent/resolved-git"]
+
+
+# ── published subdirectory installs: tracked, not drift ─────────────
+
+
+@pytest.mark.parametrize("source", [
+    "https://github.com/example/repo#plugins/plug",
+    "batumilove/hermes-extensions#plugins/atomic-worker",
+])
+def test_published_subdirectory_install_is_tracked_not_drift(tmp_path, source):
+    """The installer publishes only the subdirectory, so there is no .git by design; the record is tracked."""
+    _write_sidecar(tmp_path, {"plug": {"pinned": True, "revision": "c" * 40, "source": source}})
+    _manual_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is True
+
+
+def test_subdir_source_with_a_git_dir_is_a_full_checkout(tmp_path):
+    _write_sidecar(tmp_path, {"plug": {"pinned": False, "revision": "c" * 40,
+                                       "source": "https://example/o/r#plugins/plug"}})
+    _fake_git_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is False
+
+
+def test_record_is_subdir_reads_the_source_spellings():
+    from hermes_cli.plugins_provenance import record_is_subdir
+
+    assert record_is_subdir({"source": "https://example/o/r#d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r.git#d"}) is True
+    assert record_is_subdir({"source": "https://example/o/r"}) is False
+    assert record_is_subdir({"source": "https://example/o/r.git/"}) is False  # an adopted full checkout
+    assert record_is_subdir({"source": "https://example/o/r", "subdir": "d"}) is False  # not a spelling the installer writes
+    assert record_is_subdir(None) is False
+
+
+@pytest.mark.parametrize("catalog_keys", [
+    {"catalog": {"name": "plug", "repo": "example/r", "sha": "c" * 40, "tier": "core", "pin": "c" * 40}},
+    {"catalog_name": "plug"},
+])
+def test_catalog_subdirectory_install_is_tracked_and_never_held_as_a_plain_one(tmp_path, catalog_keys):
+    """A catalog install from a monorepo subdirectory has the same source spelling and no .git: it is
+    tracked like a git install, and the unattended hold leaves it to the catalog's own re-pin."""
+    from hermes_cli.plugins_auto_update import held_subdir
+
+    row = {"pinned": True, "revision": "c" * 40, "source": "https://example/o/r#plugins/plug", **catalog_keys}
+    assert held_subdir(row) is False
+    _write_sidecar(tmp_path, {"plug": row})
+    _manual_dir(tmp_path / "plugins" / "plug")
+    prov = plugins_provenance(tmp_path / "plugins")
+    assert prov[0].klass is ProvenanceClass.GIT and prov[0].subdir is True

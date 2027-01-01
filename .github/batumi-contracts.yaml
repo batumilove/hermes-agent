@@ -1,4 +1,4 @@
-﻿version: 1
+version: 1
 contracts:
 - id: telegram-reply-context-and-anchor
   rationale: Preserve full resolved reply context and native partial quotes, keep
@@ -83,7 +83,6 @@ contracts:
   - tests/persistence_sqlite/conversation_store/test_session_listing.py
   - tests/persistence_sqlite/core/test_holder_read_path_split.py
   - tests/test_session_db_recall_reader.py
-  - tests/hermes_cli/test_session_handoff.py
   - tests/persistence_sqlite/core/test_async_write_admission.py
   - tests/agent/test_serial_daemon_reservations.py
   - tests/persistence_sqlite/core/test_side_effect_evidence_roundtrip.py

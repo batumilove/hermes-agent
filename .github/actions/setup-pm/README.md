@@ -36,12 +36,30 @@ runs under x64 emulation. A disposable command environment supplies the missing
 For Python dependencies, the action exports `HERMES_PYTHON` and `VIRTUAL_ENV`.
 Use `scripts/run_tests.sh`; do not activate `.venv`. The environment belongs to
 PM under the runner's temporary home, not the checkout. No installer executable
-or `UV_*` policy variables are exposed. Tool-only jobs can prepare small isolated
+or persistent ambient `UV_*` policy variables are exposed. macOS Pillow builds
+pass explicit PM build settings to disable optional XCB, FreeType, LittleCMS,
+RAQM, JPEG 2000 and imagequant probes that would otherwise retain runner-only
+dylibs. TIFF is staged with its transitive Homebrew static archives, so
+compressed TIFF remains available in a clean install. AVIF is provided by
+`pillow-heif`, while Pillow's native AVIF probe remains disabled because the
+Homebrew libavif bottle is shared-only. Tool-only jobs can prepare small isolated
 CI environments with `python -m scripts.ci.python_packages package==version`.
 This exports the selected Python and tool entrypoints for subsequent steps;
 append `-- -m module ...` to run a Python command directly and preserve its exit
 status. Neither route modifies the cached tool store. Native builds still need their system libraries
 and compiler, such as OpenSSL for Windows ARM64 cryptography.
+For the pinned Pillow source, dependency jobs install JPEG, WebP and zlib
+headers on Linux. On macOS they use the SDK's zlib, install missing Homebrew
+bottles for `jpeg-turbo`, `webp` and `libtiff`, then stage those formulas and
+their runtime dependencies' static archives before the dependency build.
+Optional font, color-management and native AVIF probes remain disabled for this
+portable macOS build because Hermes does not consume those extensions.
+The staging directory is first in
+`CPPFLAGS` and `LDFLAGS`, so Pillow extensions do not retain Homebrew dylib
+load commands and remain usable on a clean Mac. The action runs `otool -L`
+against every installed `PIL/*.so` extension before the dependency
+step completes. The same staging and build settings are applied by the native
+payload builder, so desktop and standalone payloads receive the same guarantee.
 
 ## Caches
 
@@ -53,9 +71,14 @@ The official, SHA-pinned `actions/cache` transports three independent caches:
 | Python | PM's actual uv download/build cache | Native target, OS version, Python version, prune policy and dependency-file hash |
 | Node | pnpm's store (`pnpm_config_store_dir`), or `npm config get cache` | Runner OS, native architecture, package manager and dependency-lock hash |
 
-All restores use the exact primary key, without fallback prefixes, matching
-setup-uv and setup-node's npm behavior. Successful jobs save at teardown;
-exact hits are not saved again. Only dependency-carrying callers
+The tools cache uses an exact key. Production uv and Node caches also allow
+prefix matches across lockfile changes. Both the uv key and its fallback
+use v7 to exclude older Pillow wheels built without WebP or with dynamic codec
+dependencies. When native build
+inputs change, update both prefixes together.
+
+Successful jobs with saving enabled save at teardown and skip exact hits.
+Only dependency-carrying callers
 (`extras` set or `test-environment: 'true'`) auto-save the uv cache: a tool-only job never runs a
 dependency operation, so letting it save would freeze an empty cache under
 the production key, where an immutable exact hit blocks real saves forever.
@@ -91,7 +114,7 @@ unpacking the cache costs more than downloading it: the teardown prune runs `uv 
 prune --ci` before the lock-exact pass, so the cache keeps only wheels built from source
 and uv fetches every published wheel again. `built` always prunes before saving,
 whatever `prune-python-cache` says. Built caches live under their own key
-(`setup-pm-uv-v3-production-built-…`), so a `lock` consumer never restores one. The
+(`setup-pm-uv-v8-production-built-…`), so a `lock` consumer never restores one. The
 Windows ARM64 OS tests use it: the full cache took ~45 s to restore there, the
 published wheels ~5 s to fetch. On Windows ARM64 an exact hit, or in a restore-only
 run (`save-python-cache: 'false'`, the pull-request default) any restore including a

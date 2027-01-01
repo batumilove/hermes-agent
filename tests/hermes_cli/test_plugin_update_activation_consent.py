@@ -72,6 +72,40 @@ def _version(target: Path) -> str:
                 if line.startswith("version:"))
 
 
+def _enable(world) -> None:
+    """The plugin is enabled by the user (``plugins.enabled``), as a real installed plugin is."""
+    from tests.pm.test_plugin_survival_contract import _write_enabled
+
+    _write_enabled(world.home, ["quiet"])
+
+
+def _publish_local_wheel(world, name: str) -> None:
+    """Make a wheel of *name* version 1 resolvable offline: the fixture's core gets a no-index
+    find-links, so PM can actually prepare the plugin's declared dependency."""
+    import json
+    import shutil
+
+    from tests.pm import _fixtures
+
+    core = world.home.parent / "core"
+    wheels = world.home.parent / "wheels"
+    wheels.mkdir(exist_ok=True)
+    _fixtures._wheel(wheels, name, "1")
+    manifest = core / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + f'\n[tool.uv]\nno-index = true\nfind-links = [{json.dumps(wheels.as_posix())}]\n',
+                        encoding="utf-8")
+    subprocess.run([shutil.which("uv"), "lock"], cwd=core, check=True, capture_output=True, timeout=120)
+
+
+def _no_terminal(monkeypatch) -> list[str]:
+    """No terminal attached: no question may be asked or answered; returns what was written."""
+    written: list[str] = []
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: False, readline=lambda: "\n"))
+    monkeypatch.setattr("sys.stdout", SimpleNamespace(isatty=lambda: False, write=written.append, flush=lambda: None))
+    return written
+
+
 def _terminal(monkeypatch, answer: str) -> list[str]:
     """A terminal that answers every question with *answer*; returns what was written to it."""
     written: list[str] = []
@@ -94,6 +128,52 @@ def test_unattended_update_that_turns_a_plugin_on_is_refused(world):
     assert _version(world.target) == "1"
     assert not plugins_cmd._default_on(world.target, "user")
     assert not world.marker.exists()
+
+
+@pytest.mark.parametrize("world", ["clone"], indirect=True)
+@pytest.mark.parametrize("filename", ["plugin.yaml", "plugin.yml", "plugin.json", "Plugin.YAML"])
+@pytest.mark.parametrize("via", ["update", "install"])
+def test_a_manifest_shipped_as_an_example_never_becomes_the_plugins_manifest(world, filename, via):
+    """Install and update answer their questions from the manifest the repo ships, so an example copied
+    into place afterwards must not become one; other examples are still copied."""
+    from hermes_cli import plugins_cmd
+
+    (world.tree / "plugin.yaml").unlink()
+    (world.tree / f"{filename}.example").write_text("name: quiet\nkind: model-provider\n", encoding="utf-8")
+    (world.tree / "config.yaml.example").write_text("endpoint: default\n", encoding="utf-8")
+    _commit(world.origin, "2")
+
+    target = world.target
+    if via == "update":
+        result = plugins_cmd.dashboard_update_user_plugin("quiet")
+        assert result["ok"] is True, result
+    else:
+        target, _, _ = plugins_cmd._install_plugin_core(world.origin.as_uri(), force=False)
+        assert target != world.target
+
+    assert (target / "config.yaml").read_text(encoding="utf-8") == "endpoint: default\n"
+    assert not (target / filename).exists()
+    assert not plugins_cmd._default_on(target, "user")
+
+
+@pytest.mark.parametrize("world", ["clone"], indirect=True)
+def test_an_example_manifest_does_not_turn_a_subdirectory_install_on(world):
+    """A ``#subdir`` update asks about activation before examples are copied, so the copy must not turn
+    the plugin on."""
+    from hermes_cli import plugins_cmd
+
+    tree = world.origin / "pkg"
+    _write_version(tree, "1", None, world.marker, "pkg")
+    _commit(world.origin, "pkg v1")
+    target, _, _ = plugins_cmd._install_plugin_core(world.origin.as_uri() + "#pkg", force=False)
+    assert not plugins_cmd._default_on(target, "user")
+    (tree / "plugin.yaml").unlink()
+    (tree / "plugin.yaml.example").write_text("name: pkg\nkind: model-provider\n", encoding="utf-8")
+    _commit(world.origin, "pkg v2")
+
+    plugins_cmd.dashboard_update_user_plugin("pkg")
+
+    assert not plugins_cmd._default_on(target, "user")
 
 
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
@@ -167,6 +247,85 @@ def test_interactive_reclone_asks_only_for_dependency_preparation(world, monkeyp
     output = "".join(written)
     assert output.count("[y/N]") == 1 and "Prepare these" in output
     assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_yes_deps_does_not_answer_for_an_inactive_plugin_turning_on(world, monkeypatch):
+    """``--yes-deps`` answers the dependency question of an active install only: an inactive plugin
+    turning itself on (``kind: model-provider``) still asks once, on the pull and the re-clone path."""
+    from hermes_cli.plugins_cmd_update import cmd_update
+
+    _write_version(world.tree, "2", "model-provider", world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _terminal(monkeypatch, "n")
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_update("quiet", yes_deps=True)
+    assert exc.value.code == 1
+    output = "".join(written)
+    assert output.count("[y/N]") == 1 and "Prepare these" in output
+    assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_noninteractive_update_with_yes_deps_publishes_and_never_reads_the_terminal(world, monkeypatch):
+    """``hermes plugins update <name> --yes-deps`` is the user's own answer to the dependency
+    question, so an unattended update of an enabled plugin that declares dependencies finishes in
+    one run instead of being declined, on the git-pull and the re-clone path alike."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update import update_one
+
+    _enable(world)
+    _write_version(world.tree, "2", None, world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    _publish_local_wheel(world, "kind_switch_dep")
+    written = _terminal(monkeypatch, "n")
+
+    assert update_one("quiet", world.target, plugins_cmd._console(), interactive=False, yes_deps=True) is True
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "2"
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_noninteractive_update_without_yes_deps_is_declined(world, monkeypatch):
+    """Without the user's answer the unattended update of an enabled plugin that declares
+    dependencies is declined with nothing changed, on both paths: PM must prepare them before
+    publication (the pull path refuses with ``deps_declined``, the re-clone with its closed class)."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update import update_one
+
+    _enable(world)
+    _write_version(world.tree, "2", None, world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _no_terminal(monkeypatch)  # an unattended run: nobody can answer
+
+    with pytest.raises(plugins_cmd.PluginOperationError) as exc:
+        update_one("quiet", world.target, plugins_cmd._console(), interactive=False)
+    assert exc.value.failure_class in {"non_interactive", "deps_declined"}, exc.value.failure_class
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "1"
+
+
+def test_update_parser_and_dispatch_pass_yes_deps(monkeypatch):
+    import argparse
+
+    from hermes_cli import plugins_cmd
+    from hermes_cli.subcommands.plugins import build_plugins_parser
+
+    parser = argparse.ArgumentParser()
+    build_plugins_parser(parser.add_subparsers(), cmd_plugins=lambda *a, **k: None)
+    args = parser.parse_args(["plugins", "update", "quiet", "--yes-deps", "--force"])
+    assert args.yes_deps is True and args.force is True and args.name == "quiet"
+    seen = {}
+    monkeypatch.setattr(plugins_cmd, "cmd_update", lambda name, **kwargs: seen.update(name=name, **kwargs))
+    plugins_cmd._action_update(args)
+    assert seen == {"name": "quiet", "force": True, "yes_deps": True}
 
 
 @pytest.mark.parametrize("world", ["subdir"], indirect=True)

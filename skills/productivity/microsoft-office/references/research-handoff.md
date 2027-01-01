@@ -21,7 +21,7 @@ footnote definitions `[^n]: URL — title` work too).
 - `--preflight` checks converters without writing. `--plan` lists the files
   that would be published and the images to read; it does not open images.
 - Only selected formats are published. Word needs python-docx; PDF also
-  needs LibreOffice and pypdf. A PDF-only export uses a private Word file.
+  needs LibreOffice and pypdf 7.2.0 or later. A PDF-only export uses a private Word file.
   If a converter is missing, report `unavailable` and deliver only the other
   selected formats. `--require-all` or no available selection exits 3 without
   a delivery. Do not substitute Markdown unless it was selected.

@@ -108,6 +108,7 @@ def _worker(dispatcher: _ConsumerDispatcher) -> None:
             if isinstance(item, _QueuedHook):
                 item.release()
             dispatcher.events.task_done()
+        item = context = payload = None  # waiting for the next event must not pin this one's payload
 
 
 def _invoke_stream_callback(callback, payload):

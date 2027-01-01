@@ -74,10 +74,10 @@ _DESCRIPTION_HEAD = (
     "RULES:\n"
     "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
     "output language, tone, or style (e.g. \"respond in Chinese\").\n"
-    "- Child summaries are SELF-REPORTS, not verified facts: a child claiming \"uploaded successfully\" or "
-    "\"file written\" may be wrong. For external side effects (uploads, remote writes, publishing), require a "
-    "verifiable handle (URL, ID, absolute path) and verify it yourself before telling the user the operation "
-    "succeeded.\n"
+    "- Trust a child's finished work: never redo or re-test it. Results list the checks it ran, recorded by "
+    "Hermes; run only what is missing, failed or stale. Exception: external side effects (uploads, remote "
+    "writes, publishing) need a verifiable handle (URL, ID, absolute path) that you confirm before reporting "
+    "success.\n"
     "- Children cannot close tracked work: a child asked to close it returns findings instead; "
     "the parent applies the transition.\n"
 )
@@ -156,7 +156,13 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "JSON Schema this child's final answer must validate against (told to the "
                             "child up front; parent validates with one bounded correction retry; result gains "
                             "schema_valid, plus schema_errors on failure — the child's raw text is still returned "
-                            "as summary, never discarded). Keep it forgiving — require only fields you will read.",
+                            "as summary, never discarded). Keep it forgiving — require only fields you will read. "
+                            "For independent PR evidence, use a joined read-only child per PR. Ask it to run only "
+                            "gh pr view N --repo OWNER/REPO --json number,url,baseRefOid,headRefOid then "
+                            "gh api repos/OWNER/REPO/compare/BASE...HEAD -H 'Accept: application/vnd.github.diff' "
+                            "with the returned full SHAs. Assess the diff and return JSON with repo (lowercase), "
+                            "target (pr#N), revision (full head SHA), verdict (PASS or FAIL), findings (nonempty "
+                            "list of strings). Report incomplete assessment honestly.",
                         ),
                         "images": _p(
                             "array",

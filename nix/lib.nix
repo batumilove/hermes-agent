@@ -240,6 +240,7 @@ let
       (repoRoot + "/package.json")
       (repoRoot + "/pnpm-lock.yaml")
       (repoRoot + "/pnpm-workspace.yaml")
+      (lib.fileset.maybeMissing (repoRoot + "/patches/plist@5.0.1.patch"))
       (lib.fileset.maybeMissing (repoRoot + "/vendor/npm"))
     ]
     ++ map (d: repoRoot + "/${d}/package.json") workspaceMemberDirs

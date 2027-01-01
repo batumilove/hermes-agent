@@ -143,6 +143,45 @@ def test_build_and_lock_helpers_exclude_reviewed_advisories():
     assert len(pins) == 1 and pins[0].operator == "=="
     assert Version(pins[0].version) >= floors["setuptools"]
 
+
+def test_document_reader_pin_and_lock_include_the_pypdf_fix():
+    """GHSA-vxwm-8m4v-3m2w was fixed in pypdf 7.2.0."""
+    manifest = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    documents = manifest["project"]["optional-dependencies"]["documents"]
+    (reader,) = (req for req in map(Requirement, documents) if req.name == "pypdf")
+    (pin,) = reader.specifier
+    assert pin.operator == "==" and Version(pin.version) >= Version("7.2.0")
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    assert {p["version"] for p in lock["package"] if p["name"] == "pypdf"} == {pin.version}
+
+
+def test_pillow_lock_is_pinned_to_the_reviewed_advisory_fix():
+    lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
+    pillow = [row for row in lock["package"] if row["name"] == "pillow"]
+    assert len(pillow) == 1
+    assert pillow[0]["version"] == "13.1.0.dev0"
+    assert pillow[0]["source"]["git"] == (
+        "https://github.com/python-pillow/Pillow.git?rev="
+        "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08#"
+        "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08"
+    )
+
+
+def test_nix_overlay_supplies_pillow_build_backend():
+    nix_python = (REPO_ROOT / "nix/python.nix").read_text(encoding="utf-8")
+    start_marker = "      pillow = prev.pillow.overrideAttrs"
+    end_marker = "      # [kittentts]"
+    _before, start, remainder = nix_python.partition(start_marker)
+    pillow_block, end, _after = remainder.partition(end_marker)
+    assert start and end
+    assert "setuptools = [ ];" in pillow_block
+    assert "pybind11 = [ ];" in pillow_block
+    assert "pkgs.pkg-config" in pillow_block
+    assert "pkgs.libjpeg_turbo" in pillow_block
+    assert "pkgs.libwebp" in pillow_block
+    assert "pkgs.zlib" in pillow_block
+
+
 def test_tornado_constraint_and_lock_exclude_reviewed_advisories():
     """Include the follow-up fix for GHSA-5cjw-f85j-cv6r."""
     floor = Version("6.6.1")

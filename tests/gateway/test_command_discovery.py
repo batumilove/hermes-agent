@@ -11,12 +11,21 @@ import sys
 import time
 from types import SimpleNamespace
 
+import hermes_yaml as yaml
 import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from tests.gateway.test_normal_runtime_boot import control
 from tests.fixtures.child_env import hermes_child_env
+
+
+async def _assert_session_authority(ws, *, expected):
+    async with asyncio.timeout(20):
+        ready = json.loads(await ws.recv())['params']
+    assert ready['type'] == 'gateway.ready'
+    has_authority = ready['payload'].get('session_authority', False)
+    assert has_authority is expected
 
 
 async def _rpc_result(ws, rid):
@@ -32,7 +41,10 @@ async def _rpc_result(ws, rid):
 async def _legacy_ws_snapshot(root, home, env, requests):
     legacy_home = home.parent / 'legacy-state'
     legacy_home.mkdir(mode=0o700)
-    shutil.copy2(home / 'config.yaml', legacy_home / 'config.yaml')
+    # Without an explicit legacy baseline, serve relays to a second gateway.
+    config = yaml.safe_load((home / 'config.yaml').read_text(encoding='utf-8'))
+    config.setdefault('dashboard', {})['sessions'] = 'legacy'
+    (legacy_home / 'config.yaml').write_text(yaml.safe_dump(config), encoding='utf-8')
     for directory in ('skills', 'plugins'):
         shutil.copytree(home / directory, legacy_home / directory)
     legacy_env = {**env, 'HERMES_HOME': str(legacy_home),
@@ -56,6 +68,7 @@ async def _legacy_ws_snapshot(root, home, env, requests):
             assert port, output
             results = []
             async with connect(f'ws://127.0.0.1:{port}/api/ws?token=disposable-discovery-token') as ws:
+                await _assert_session_authority(ws, expected=False)
                 for rid, (method, params) in enumerate(requests):
                     await ws.send(json.dumps({'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': params}))
                     results.append(await _rpc_result(ws, rid))
@@ -119,6 +132,8 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
             'profile_id': str(home), 'instance_id': descriptor['instance_id'], 'purpose': 'interactive'})
         async with connect(url, subprotocols=['hermes-gateway-v1',
                            'hermes-gateway-ticket.' + ticket['ticket']]) as ws:
+            await _assert_session_authority(ws, expected=True)
+
             async def rpc(method, params):
                 await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
                 async with asyncio.timeout(20):

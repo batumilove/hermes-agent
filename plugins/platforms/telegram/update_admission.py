@@ -21,6 +21,7 @@ from telegram.ext import Application, ApplicationHandlerStop, ConversationHandle
 
 from gateway.platforms._shared import coerce_port
 from gateway.platforms.helpers import bounded_put
+from plugins.platforms.telegram.inbox import consume_inbox
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -376,6 +377,9 @@ class TelegramApplication(Application):
         pending[key] = claim
         token = self._current_claim.set(claim)
         try:
+            if await consume_inbox(self.adapter, update):
+                claim.accepted = True
+                return
             await super().process_update(update)
         except BaseException:
             claim.failed = True

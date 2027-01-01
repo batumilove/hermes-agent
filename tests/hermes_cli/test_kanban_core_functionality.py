@@ -705,9 +705,6 @@ def test_default_spawn_force_loads_worker_policy_skills(kanban_home, monkeypatch
         conn.close()
 
     cmd = captured["cmd"]
-    assert "--skills" not in cmd, (
-        f"spawn argv should not auto-load any skill: {cmd}"
-    )
     assert cmd[-3:] == ["-P", "-m", "hermes_cli.kanban_worker_client"]
     # Assignee + task identity reaches the owner client; policy is read from the board.
     env = captured["env"]

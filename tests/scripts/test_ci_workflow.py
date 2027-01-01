@@ -51,6 +51,21 @@ def test_fork_contracts_use_isolated_pm_test_environment():
     assert 'messaging' in steps[setup]['with']['extras']
 
 
+@pytest.mark.parametrize(('system', 'packages'), [
+    ('Linux', {'libjpeg-dev', 'libwebp-dev', 'zlib1g-dev'}),
+    ('macOS', {'jpeg-turbo', 'webp'}),
+])
+def test_setup_pm_provisions_pillow_source_headers_before_dependencies(system, packages):
+    action = yaml.safe_load((ROOT / '.github/actions/setup-pm/action.yml').read_text())
+    steps = action['runs']['steps']
+    native = next(step for step in steps if step.get('name') == f'Install {system} Pillow build dependencies')
+    dependencies = next(step for step in steps if step.get('id') == 'dependencies')
+    assert steps.index(native) < steps.index(dependencies)
+    assert f"runner.os == '{system}'" in native['if']
+    assert "inputs.toolchain != 'node'" in native['if']
+    assert packages <= set(native['run'].replace(';', ' ').split())
+
+
 def test_fork_delta_has_complete_history_for_accepted_merge():
     steps = _workflow()['jobs']['fork-delta']['steps']
     checkout = next(step for step in steps if step.get('uses', '').startswith('actions/checkout@'))

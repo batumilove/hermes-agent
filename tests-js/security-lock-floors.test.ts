@@ -10,6 +10,7 @@ interface Lockfile {
 
 const floors: Record<string, Record<number, string>> = {
   'body-parser': { 1: '1.20.9' },
+  domutils: { 1: '4.1.0', 2: '4.1.0', 3: '4.1.0', 4: '4.1.0' },
   electron: { 42: '42.11.16' },
   'fast-uri': { 3: '3.1.9' },
   next: { 16: '16.4.5' },

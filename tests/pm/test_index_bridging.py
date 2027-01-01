@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from pm.environment import PythonEnvironment, _base_environment, classify_uv_failure
+from pm.runtime import runtime_environment
 from pm.package import InstallError
 
 
@@ -39,6 +40,48 @@ def test_pip_index_reaches_uv_but_ambient_uv_selection_does_not(clean_index_env,
     assert env["UV_HTTP_TIMEOUT"] == "300"
     assert env["UV_INDEX_CORP_PASSWORD"] == "s3cret"
     assert not {"UV_PYTHON", "UV_CACHE_DIR", "UV_PROJECT_ENVIRONMENT"} & env.keys()
+
+
+def test_pillow_build_settings_are_explicit_uv_arguments(clean_index_env, monkeypatch):
+    from pm import environment
+
+    monkeypatch.setenv(
+        "HERMES_UV_CONFIG_SETTINGS_PACKAGE",
+        "pillow:platform-guessing=disable,pillow:tiff=disable",
+    )
+    assert "HERMES_UV_CONFIG_SETTINGS_PACKAGE" not in _base_environment()
+    seen: list[list[str]] = []
+
+    def record(command, **kwargs):
+        seen.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", record)
+    runner = PythonEnvironment(
+        uv=Path("/tmp/uv"), python=Path("/tmp/python"), destination=clean_index_env / "venv",
+        cache=clean_index_env / "cache", env={},
+        config_settings_package=("pillow:platform-guessing=disable", "pillow:tiff=disable"),
+    )
+    runner._run(["sync", "--frozen"], cwd=clean_index_env, timeout=5)
+
+    assert seen[0][-4:] == [
+        "--config-settings-package", "pillow:platform-guessing=disable",
+        "--config-settings-package", "pillow:tiff=disable",
+    ]
+
+
+def test_pillow_build_settings_cross_pm_worker_boundary(clean_index_env, monkeypatch):
+    monkeypatch.setenv(
+        "HERMES_UV_CONFIG_SETTINGS_PACKAGE",
+        "pillow:platform-guessing=disable,pillow:avif=disable",
+    )
+
+    worker_env = runtime_environment()
+
+    assert worker_env["HERMES_UV_CONFIG_SETTINGS_PACKAGE"] == (
+        "pillow:platform-guessing=disable,pillow:avif=disable"
+    )
+    assert "HERMES_UV_CONFIG_SETTINGS_PACKAGE" not in _base_environment()
 
 
 @pytest.mark.parametrize("no_config", [False, True])

@@ -13,9 +13,22 @@
     "node": ">=24"
   },
   "dependencies": {
+    "domutils": "file:./domutils-compat",
     "spectrum-ts": "12.16.0"
   },
   "overrides": {
+    "cheerio": {
+      "domutils": "$domutils"
+    },
+    "cheerio-select": {
+      "domutils": "$domutils"
+    },
+    "css-select": {
+      "domutils": "$domutils"
+    },
+    "htmlparser2": {
+      "domutils": "$domutils"
+    },
     "css-what": "8.1.0",
     "undici": "7.30.3",
     "protobufjs": "8.8.1",
@@ -25,6 +38,7 @@
     "@opentelemetry/exporter-logs-otlp-http": "0.223.2",
     "@opentelemetry/core": "2.12.1",
     "@grpc/grpc-js": "1.14.5",
-    "zod@^4": "4.6.6"
+    "zod@^4": "4.6.6",
+    "parse5": "8.1.1"
   }
 }

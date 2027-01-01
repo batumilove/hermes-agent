@@ -476,7 +476,6 @@ def _fs_backend(profile: Optional[str] = None):
     profile_key, terminal = resolve_ssh_terminal_config(profile)
     if (str(terminal.get("backend") or "").strip().lower() == "ssh"
             and _managed_files_policy(None, create_root=False).locked_root is not None):
-        # A local managed root provides no authority over an SSH filesystem.
         raise HTTPException(status_code=403, detail="Path outside managed files root")
     try:
         return get_ssh_workspace_fs(profile_key, terminal)
@@ -626,6 +625,8 @@ _MEDIA_PROXY_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 def _media_proxy_host_allowed(host: str) -> bool:
     host = host.lower().rstrip(".")
+    if "%" in host:  # an IPv6 zone ID ("::1%.fal.media") is free text, not a domain suffix
+        return False
     return any(
         host == allowed.lstrip("*.") or (allowed.startswith("*.") and host.endswith(allowed[1:]))
         for allowed in _MEDIA_PROXY_ALLOWED_HOSTS
@@ -1590,10 +1591,8 @@ async def fs_rename(
     return {"ok": True, "path": str(renamed_path)}
 
 
-async def _fs_download_path(
-    path: str, profile: Optional[str], session_id: Optional[str], *, session: Optional[dict] = None,
-    for_write: bool = False,
-) -> Path:
+async def _fs_download_path(path: str, profile: Optional[str], session_id: Optional[str], *, session: Optional[dict] = None,
+    for_write: bool = False) -> Path:
     # Resolve container paths in the requested profile's sandbox, not the active one's.
     # Writes use the literal filename and require the session's own sandbox copy.
     # *session* is the row the route's _fs_owned_session already returned for *session_id*;

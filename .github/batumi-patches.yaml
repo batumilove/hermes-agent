@@ -168,11 +168,15 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
+  - tests/hermes_cli/test_sdk_extensions.py
+  - tests/hermes_cli/test_sdk_jonny_sdk_contracts.py
+  - tests/hermes_cli/test_sdk_oauth.py
   - tests/hermes_cli/test_state_db_cmd.py
   - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
   - python scripts/run_batumi_contracts.py --locked-components
   retirement: Remove when upstream supports equivalent plugin registration under
     existing CLI commands without overriding built-ins or bypassing plugin isolation.
@@ -815,12 +819,14 @@ patches:
   - pyproject.toml
   - uv.lock
   - package.json
-  - pm/AGENTS.md
+  - pm/pip_check.py
   - pm/workspace.py
+  - tests/pm/test_pip_check.py
   - tests/pm/test_workspace.py
   - tests/test_packaging_metadata.py
   tests:
   - scripts/run_tests.sh tests/pm/test_workspace.py tests/tools/test_browser_use_harness.py
+  - scripts/run_tests.sh tests/pm/test_pip_check.py tests/test_packaging_metadata.py
   retirement: Remove the remaining pins when upstream carries the same dependency floors.
 - id: post-turn-owning-context-engine
   kind: core
@@ -1088,7 +1094,14 @@ patches:
     include both local adapters and the matching npm install configuration. Preserve
     idempotent Undici 6.29.1 overlay publication and independently verify its locked artifact floor.
     December pins css-what 8.1.0 for the surviving Photon sidecar selector consumers,
-    retaining installed-consumer compatibility coverage.
+    retaining installed-consumer compatibility coverage. Keep the registry domutils 4
+    implementation behind the selector adapter in both Docker and read-only mirrors.
+    Pin pypdf 7 for document environments, validate cached readers, and merge stamps
+    on writer-owned pages. Keep Office exports independent of PDF-only requirements.
+    The reviewed Pillow Git source also receives its declared setuptools and pybind11 build
+    requirements, pkg-config, and required JPEG, WebP, and zlib development inputs in the uv2nix
+    overlay. Provide the same codecs to hosted Python and Docker builds and prevent
+    cache restores from reusing Pillow wheels built without WebP.
     Retain the complete reviewed local npm override trees and archives in Nix fetch/install sources,
     recompute the fixed-output pnpm hash, and exercise their integrity and installed consumers
     through frozen offline installation. Follow pinned electron-builder 27 fileOptions and
@@ -1105,10 +1118,14 @@ patches:
   - apps/desktop/scripts/sign-nested-chromium.test.mjs
   - apps/desktop/scripts/stage-native-deps.mjs
   - apps/desktop/scripts/stage-native-deps.test.mjs
+  - apps/desktop/scripts/build-webapp.mjs
+  - apps/desktop/src/app/capabilities/catalog/__snapshots__/skill-catalog.stock.test.tsx.snap
   - tests-js/dependency-glob-compatibility.test.mjs
   - tests-js/package.json
-  - pm/AGENTS.md
+  - tests-js/product-builders.test.mjs
   - tests/test_packaging_metadata.py
+  - tests/tools/test_browser_use_harness.py
+  - nix/python.nix
   - nix/lib.nix
   - nix/checks.nix
   - nix/node-gyp-11-4-0-package-lock.json
@@ -1135,12 +1152,32 @@ patches:
   - plugins/platforms/photon/sidecar/.npmrc
   - plugins/platforms/photon/sidecar/package.json
   - plugins/platforms/photon/sidecar/package-lock.json
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-microsoft-office.md
+  - apps/docs/content/en/user-guide/skills/bundled/productivity/productivity-pdf.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-excel-author.md
+  - apps/docs/content/en/user-guide/skills/optional/finance/finance-pptx-author.md
+  - optional-skills/finance/excel-author/SKILL.md
+  - optional-skills/finance/pptx-author/SKILL.md
+  - plugins/platforms/photon/sidecar/README.md
+  - plugins/platforms/photon/sidecar/domutils-compat/index.mjs
+  - plugins/platforms/photon/sidecar/domutils-compat/package.json
+  - plugins/platforms/photon/sidecar_paths.py
+  - skills/productivity/microsoft-office/SKILL.md
+  - skills/productivity/microsoft-office/references/research-handoff.md
+  - skills/productivity/microsoft-office/scripts/report_export.py
+  - skills/productivity/microsoft-office/tests/test_report_export.py
+  - skills/productivity/pdf/SKILL.md
+  - skills/productivity/pdf/scripts/pdf_stamp.py
+  - skills/productivity/pdf/tests/test_pdf_skill.py
+  - tests/plugins/platforms/photon/test_sidecar_paths.py
+  - tests/skills/test_document_env_blocks.py
   - apps/desktop/electron/git-review-ops.test.ts
   - tests/e2e/core/upgrade/network/test_mirrors.py
   - tests/pm/test_update_request_reuse.py
   - tests/pm/test_undici_publication_floor.py
   - pm/npm_security_overlay.py
   - tests/pm/test_npm_security_overlay.py
+  - patches/plist@5.0.1.patch
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
   - apps/desktop/electron/updater/relaunch-waiter-resource.test.ts
@@ -1153,7 +1190,11 @@ patches:
   - nix/pnpm-deps-hash
   - nix/tests/pnpm-local-inputs.mjs
   tests:
-  - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs
+  - npm --prefix plugins/platforms/photon/sidecar ci --ignore-scripts && pnpm --dir tests-js exec vitest run css-what-compat.test.mjs security-lock-floors.test.ts
+  - scripts/run_tests.sh tests/test_packaging_metadata.py tests/skills/test_document_env_blocks.py tests/plugins/platforms/photon/test_sidecar_paths.py
+  - scripts/run_tests.sh skills/productivity/pdf/tests/ skills/productivity/microsoft-office/tests/
+  - scripts/run_tests.sh tests/tools/test_browser_use_harness.py
+  - pnpm --dir apps/desktop exec vitest run --project ui src/app/capabilities/catalog/skill-catalog.stock.test.tsx
   - scripts/run_tests.sh tests/pm/test_npm_security_overlay.py tests/pm/test_undici_publication_floor.py
   - scripts/run_tests.sh tests/test_npm_security_policy.py tests/tools/test_lazy_deps.py
   - pnpm install --frozen-lockfile --ignore-scripts && pnpm audit --audit-level=high
@@ -1165,6 +1206,7 @@ patches:
   - scripts/run_tests.sh tests/e2e/core/upgrade/network/test_mirrors.py tests/pm/test_update_request_reuse.py
   - nix build .#pnpm-deps .#checks.x86_64-linux.pnpm-local-inputs .#checks.x86_64-linux.npm-offline-overrides --no-link --print-build-logs
   - pnpm --dir apps/desktop exec vitest run --project electron scripts/packaged-payload.test.mjs scripts/patch-electron-builder-copy.test.mjs scripts/electron-builder-files.test.mjs scripts/msix-uap13-autoupdate.test.mjs electron/updater/relaunch-waiter-resource.test.ts
+  - pnpm --dir tests-js exec vitest run product-builders.test.mjs
   retirement: Remove when the recorded upstream baseline carries equivalent patched dependency floors,
     Electron pin parity, and production-only node-gyp Nix dependency closure with matching regression
     coverage.
@@ -1194,6 +1236,20 @@ patches:
   - scripts/run_tests.sh tests/test_dcf_dependency_contract.py
   retirement: Remove when upstream provides an equivalently locked dependency contract for the bundled
     DCF skill.
+- id: fork-formatter-publication
+  kind: operations
+  rationale: Restrict JavaScript formatting to the existing fork delta and use a
+    repository-scoped PR identity when the upstream App is unavailable. Keep
+    PR creation separate from the patch generator and the merge command.
+  paths:
+  - .github/workflows/README.md
+  - .github/workflows/js-autofix.yml
+  - patches/plist@5.0.1.patch
+  - tests/scripts/test_js_autofix_workflow.py
+  tests:
+  - scripts/run_tests.sh tests/scripts/test_js_autofix_workflow.py
+  retirement: Remove when the upstream formatter supports fork-owned paths and
+    works with the fork's PR creation policy.
 - id: fork-free-runner-labels
   kind: operations
   rationale: Run CI, catalog, CodeQL, docs and release lanes on free standard GitHub-hosted runners
@@ -1234,6 +1290,7 @@ patches:
   - .github/workflows/desktop-bundled-release.yml
   - .github/workflows/e2e-desktop-core.yml
   - .github/workflows/e2e-desktop-update.yml
+  - .github/workflows/desktop-perf.yml
   - .github/workflows/install-e2e-windows-run.yml
   - .github/workflows/pm-bundle.yml
   - .github/workflows/sandbox-image.yml
@@ -1339,6 +1396,7 @@ patches:
   - contributors/emails/openclaw@mac-zebra.local
   - scripts/ci/classify_changes.py
   - .github/batumi-patches.yaml
+  - .github/PULL_REQUEST_TEMPLATE.md
   - .github/batumi-contracts.yaml
   - .github/batumi-components.lock.yaml
   - .github/upstream-base
@@ -1392,6 +1450,8 @@ patches:
   - docs/fork-patch-audit-2026-11-05.md
   - docs/fork-delta-completion-2026-11-06.md
   - .github/workflows/repo-guards.yml
+  - .github/actions/setup-pm/README.md
+  - .github/actions/setup-pm/action.yml
   - scripts/ci/catalog_changed_entries.py
   - apps/docs/content/en/developer-guide/prompt-assembly.md
   tests:
@@ -1918,9 +1978,12 @@ patches:
   - tests/persistence_sqlite/core/test_database_pragmas.py
   - tests/persistence_sqlite/conversation_store/test_message_search.py
   - tests/persistence_sqlite/conversation_store/test_session_titles.py
+  - tests/persistence_sqlite/core/_wal_generation.py
+  - tests/persistence_sqlite/core/test_retired_wal_generation_capture.py
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_wal_checkpoint_no_writer_lock.py tests/persistence_sqlite/core/test_wal_checkpoint_strategy.py tests/persistence_sqlite/core/test_write_latency_logging.py
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/test_retired_wal_generation_capture.py
   retirement: Remove when upstream checkpoints outside the writer mutex with an equivalent worker/thread-safety
     contract.
 - id: gateway-context-engine-cache-lifecycle
@@ -2027,7 +2090,6 @@ patches:
   - tests/test_gateway_routing_reconcile.py
   - gateway/session_persistence.py
   - tests/gateway/test_legacy_session_owner_backfill.py
-  - tests/persistence_sqlite/conversation_store/test_compression_created_source.py
   - gateway/session_routing_state.py
   - gateway/session_lifecycle.py
   - gateway/session_retained.py
@@ -2043,6 +2105,7 @@ patches:
   - tests/contracts/_reference/gateway/routing.py
   - tests/contracts/gateway/test_routing_delta_delete_contract.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_legacy_session_owner_backfill.py tests/persistence_sqlite/conversation_store/test_compression_created_source.py
   - scripts/run_tests.sh tests/contracts/gateway/test_routing_delta_delete_contract.py tests/persistence_sqlite/gateway/test_routing_replace_delta.py
     tests/persistence_sqlite/gateway/test_routing_delete.py tests/persistence_sqlite/gateway/test_routing_structural_writes.py
   - scripts/run_tests.sh tests/test_gateway_routing_reconcile.py tests/gateway/test_routing_save_fast_path.py
@@ -2276,18 +2339,26 @@ patches:
   - persistence/conversation/messages.py
   - tests/contracts/housekeeping/test_session_export_helpers.py
   - agent/outcome_reporting.py
+  - agent/delegated_review.py
+  - agent/subagents/results.py
+  - tests/agent/test_side_effect_evidence_dec17.py
+  - tools/delegate_task_tool.py
+  - tests/fixtures/prompt_surface/surfaces.json
+  - tests/fixtures/prompt_surface/tools/delegate_task.json
   - docs/side-effect-evidence-regulator.md
   - gateway/platforms/_shared.py
   - gateway/run_turn_runner_approval_settle.py
   - plugins/platforms/telegram/adapter.py
   - tests/agent/test_side_effect_evidence_attribution.py
   - tests/gateway/test_telegram_protected_approval_and_rendering.py
+  - tests/hermes_cli/test_sdk_wrappers.py
   - tools/builtin/files/guards.py
   - tools/code_execution_rpc.py
   tests:
   - scripts/run_tests.sh tests/contracts/housekeeping/test_session_export_helpers.py
+  - scripts/run_tests.sh tests/agent/test_side_effect_evidence_dec17.py tests/ci/test_prompt_surface.py
   - scripts/run_tests.sh tests/agent/test_side_effect_evidence_reconciliation.py tests/agent/transports/test_chat_completions.py
-    tests/agent/test_side_effect_evidence_pipeline.py
+    tests/agent/test_side_effect_evidence_pipeline.py tests/hermes_cli/test_sdk_wrappers.py
     tests/tools/test_execute_code_approval_cluster.py tests/agent/test_daemon_pool.py tests/agent/test_sequential_tool_timeout.py
     tests/agent/test_tool_call_incremental_persistence.py tests/agent/test_tool_call_guardrail_runtime.py
     tests/agent/test_tool_batch_segmentation.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
@@ -2314,6 +2385,7 @@ patches:
   - tests/agent/test_tool_call_guardrail_runtime.py
   - tests/hermes_cli/test_plugin_fallback_lifecycle.py
   - gateway/run_config_loaders.py
+  - hermes_cli/fallback_config.py
   - tests/gateway/test_lifecycle_observer_transitions.py
   - apps/docs/content/en/user-guide/features/hooks.md
   - tests/agent/test_primary_runtime_credential_reclaim.py
@@ -2466,7 +2538,6 @@ patches:
   - gateway/delivery_failure.py
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
-  - hermes_cli/sqlite_util.py
   - gateway/run_adapters_recovery.py
   - persistence/authority/coordination.py
   - persistence/sqlite/authority/coordination.py
@@ -2735,13 +2806,11 @@ patches:
     hermes-vm LCM SQLite lock-contention incident; PR #274.'
   paths:
   - acp_adapter/entry.py
-  - acp_adapter/session.py
   - cron/scheduler.py
   - gateway/channel_directory.py
   - gateway/platforms/api_server.py
   - gateway/write_admission.py
   - hermes_state.py
-  - tests/acp_adapter/test_session_manager_close.py
   - tests/cron/test_run_job_gate_sessiondb.py
   - tests/gateway/test_api_turn_admission.py
   - tests/gateway/test_channel_directory_readonly.py
@@ -2755,7 +2824,7 @@ patches:
   - tests/persistence_sqlite/core/test_write_admission_deadline.py
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_write_admission_deadline.py
-  - scripts/run_tests.sh tests/persistence_sqlite/core/test_session_db_write_admission.py tests/acp_adapter/test_session_manager_close.py tests/gateway/test_api_turn_admission.py tests/gateway/test_channel_directory_readonly.py tests/cron/test_run_job_gate_sessiondb.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
+  - scripts/run_tests.sh tests/persistence_sqlite/core/test_session_db_write_admission.py tests/gateway/test_api_turn_admission.py tests/gateway/test_channel_directory_readonly.py tests/cron/test_run_job_gate_sessiondb.py tests/persistence_sqlite/core/test_database_pragmas.py tests/persistence_sqlite/conversation_store/test_message_search.py tests/persistence_sqlite/conversation_store/test_session_titles.py tests/persistence_sqlite/conversation_store/test_session_listing.py
   retirement: Remove when upstream bounds SessionDB write concurrency with admission control, closes cron-gate
     and ACP-teardown handle leaks, exposes a synchronous-mode override, and awaits queued API turn admission.
 - id: gateway-lifecycle-drain-incident-contracts
@@ -2951,7 +3020,6 @@ patches:
   - gateway/delivery_failure.py
   - gateway/run_delivery_recovery.py
   - tests/gateway/test_durable_delivery_recovery.py
-  - hermes_cli/sqlite_util.py
   - persistence/authority/coordination.py
   - persistence/sqlite/authority/coordination.py
   - persistence/sqlite/_holder.py
@@ -3089,8 +3157,8 @@ patches:
   - tests/agent/test_terminal_image_vscode_probe.py
   - scripts/run_tests_pooled.py
   - tests/scripts/test_run_tests_pooled.py
-  - tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - tests/gateway/conftest.py
+  - tests/gateway/test_runner_startup_failures.py
   - tests/gateway/test_telegram_network_reconnect.py
   - tests/gateway/test_telegram_rich_messages.py
   - tests/gateway/test_shutdown_aggregate_budget_contract.py
@@ -3099,6 +3167,7 @@ patches:
   - scripts/run_tests.sh tests/scripts/test_run_tests_pooled.py
   - scripts/run_tests.sh tests/agent/prompt_cache_lifecycle/test_warmer_races.py
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py
+  - scripts/run_tests.sh tests/gateway/test_runner_startup_failures.py
   - scripts/run_tests.sh tests/gateway/test_telegram_network_reconnect.py tests/gateway/test_shutdown_aggregate_budget_contract.py
   retirement: Remove when upstream tests tolerate parallel-runner scheduling delay equivalently.
 
@@ -3659,8 +3728,6 @@ patches:
   - apps/desktop/src/app/contrib/simplified-navigation-surface.test.tsx
   - apps/desktop/src/app/contrib/wiring.tsx
   - apps/desktop/src/app/discovery/discovery.test.tsx
-  - apps/desktop/src/app/discovery/notification-tray.tsx
-  - apps/desktop/src/app/discovery/tray-items.tsx
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot-wake-recovery.test.tsx
   - apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
   - apps/desktop/src/app/library/library-page.test.tsx
@@ -3708,7 +3775,6 @@ patches:
   - apps/desktop/src/store/desktop-metrics.test.ts
   - apps/desktop/src/store/desktop-metrics.ts
   - apps/desktop/src/store/ia-metrics.test.ts
-  - apps/desktop/src/store/notifications.ts
   - apps/desktop/src/store/presence-window.test.ts
   - apps/desktop/src/store/profile-switch-ownership.test.tsx
   - ui-tui/src/__tests__/composerConcurrentAttach.test.tsx
@@ -3804,7 +3870,6 @@ patches:
   paths:
   - pnpm-workspace.yaml
   - pnpm-lock.yaml
-  - ui-tui/packages/hermes-ink/package.json
   - nix/pnpm-deps-hash
   - apps/docs/package.json
   - apps/docs/package-lock.json
@@ -3826,7 +3891,7 @@ patches:
     config key that defaults off, so Hermes' own WhatsApp number can receive mail from anyone
     without giving the sender authority over the assistant. The copy is written at the gateway's
     early admission gate before pre-dispatch hooks; it never
-    enters a session, a model turn or a tool, and the owner reads it only with `hermes quarantine`.
+    enters a session, a model turn or a tool, and the owner reviews it via `hermes quarantine` or an opt-in private Telegram DM.
     Sender JIDs stay in a 0700/0600 SQLite store under the authorizing profile's home; the log
     line and the once-per-sender home-channel notice carry an opaque tag instead of the JID and
     display name. Media is copied under a per-file cap and a global byte budget or recorded with
@@ -3839,6 +3904,15 @@ patches:
   - scripts/whatsapp-bridge/bridge_helpers.js
   - scripts/whatsapp-bridge/quarantine.test.mjs
   - gateway/quarantine_inbox.py
+  - gateway/quarantine/__init__.py
+  - gateway/quarantine/owner.py
+  - gateway/quarantine/routing.py
+  - gateway/run_adapters.py
+  - plugins/platforms/telegram/adapter.py
+  - plugins/platforms/telegram/inbox.py
+  - plugins/platforms/telegram/update_admission.py
+  - tests/plugins/test_telegram_update_admission.py
+  - tests/gateway/quarantine_inbox/test_owner.py
   - gateway/run_inbound.py
   - gateway/run_inbound_unauthorized.py
   - hermes_cli/quarantine.py
@@ -3878,6 +3952,16 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_telegram_rich_messages.py tests/gateway/test_telegram_rich_newlines.py
   retirement: Remove when upstream scans unmatched fence openers without repeated
     suffix searches and retains the existing rich newline behavior.
+- id: cloud-browser-supervisor-retirement
+  kind: core
+  rationale: Stop task aliases before releasing cloud sessions while preserving replacements and shared endpoints.
+  paths:
+  - browser/session_lifecycle.py
+  - browser/supervisor.py
+  - tests/browser/test_cloud_supervisor_cleanup.py
+  tests:
+  - scripts/run_tests.sh tests/browser/test_cloud_supervisor_cleanup.py tests/browser/test_browser_cleanup.py
+  retirement: Remove when upstream retires cloud supervisor aliases safely across all teardown paths.
 - id: browser-reattach-window
   kind: core
   rationale: Bound supervisor recovery during proxy outages and avoid creating new page targets on reattach.
@@ -4108,7 +4192,9 @@ patches:
     accounting (P3).
   paths:
   - apps/docs/content/en/developer-guide/gateway-internals.md
+  - apps/docs/content/en/reference/environment-variables.md
   - apps/docs/content/en/user-guide/features/goals.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - apps/docs/content/zh-Hans/user-guide/features/goals.md
   - gateway/post_response.py
   - gateway/run_goal_continuation.py
@@ -4120,6 +4206,7 @@ patches:
   - hermes_cli/goals/manager.py
   - hermes_cli/goals/stall_recovery.py
   - persistence/sqlite/authority/post_response.py
+  - skills/autonomous-ai-agents/hermes-agent/references/configuration.md
   - skills/autonomous-ai-agents/hermes-agent/references/slash-commands.md
   - tests/gateway/test_goal_durable_continuation.py
   - tests/gateway/test_post_response_worker_store_reuse.py
@@ -4163,10 +4250,8 @@ patches:
   rationale: Backport PR 606 scheduler selection and cancellation for hosts gaining
     a second profile. Keep independent stop signals for the ticker and housekeeping.
   paths:
-  - apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md
   - cron/scheduler_provider.py
   - gateway/run_bootstrap.py
-  - gateway/run_profile_reconcile.py
   - tests/cron/test_external_scheduler_multi_profile.py
   - tests/gateway/test_single_profile_host_serves_new_profile.py
   - tests/gateway/test_bootstrap_identity_cleanup.py
@@ -4300,6 +4385,7 @@ patches:
   - tests/gateway/test_session_cron.py
   - tests/persistence_sqlite/authority/test_model_resumption.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_api_run_if_busy.py tests/gateway/test_session_authority_returned_stop.py tests/gateway/test_prompt_queued_controls.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_model_resumption.py tests/gateway/test_session_authority.py tests/gateway/test_session_cron.py
   - scripts/run_tests.sh tests/persistence_sqlite/authority/test_checkpoints_authority.py tests/persistence_sqlite/authority/test_checkpoints_resume.py tests/persistence_sqlite/authority/test_checkpoint_continuity.py tests/persistence_sqlite/authority/test_continuity_attempts.py tests/persistence_sqlite/authority/test_continuity_effects.py tests/persistence_sqlite/authority/test_continuity_reads.py tests/persistence_sqlite/authority/test_continuity_reads_hook.py
   - scripts/run_tests.sh tests/contracts/authority/test_checkpoints_contract.py tests/contracts/core/test_awaitable_form_contract.py
@@ -4324,12 +4410,9 @@ patches:
   - gateway/run_goals.py
   - gateway/run_inbound_finalization.py
   - gateway/slash_commands_goals.py
-  - hermes_cli/cli_loops_mixin.py
   - hermes_cli/config_defaults.py
-  - hermes_cli/goal_command.py
   - hermes_cli/goals/judge_prompts.py
   - hermes_cli/goals/manager.py
-  - hermes_cli/kanban_parser.py
   - locales/af.yaml
   - locales/ar.yaml
   - locales/de.yaml
@@ -4347,19 +4430,12 @@ patches:
   - locales/uk.yaml
   - locales/zh-hant.yaml
   - locales/zh.yaml
-  - session_rules/automation.py
   - tests/gateway/test_goal_approval_boundary.py
   - tests/gateway/test_goal_reply_check.py
   - tests/gateway/test_goal_resume_admission.py
   - tests/gateway/test_goal_resume_restart.py
   - tests/gateway/test_session_authoring_commands.py
-  - tests/gateway/test_session_viewer_automation.py
-  - tests/hermes_cli/test_gateway_automation.py
-  - tests/hermes_cli/test_goal_dispatch.py
   - tests/hermes_cli/test_goals.py
-  - tools/kanban_tools_schemas.py
-  - tui_gateway/methods_tools.py
-  - tui_gateway/prompt_turn.py
   tests:
   - scripts/run_tests.sh tests/tui_gateway/test_session_control.py tests/hermes_cli/test_goal_judge_rigor_and_workloads.py
   - scripts/run_tests.sh tests/gateway/test_goal_reply_check.py tests/gateway/test_goal_resume_admission.py tests/gateway/test_goal_approval_boundary.py tests/gateway/test_goal_resume_restart.py tests/hermes_cli/test_goals.py tests/hermes_cli/test_goal_dispatch.py
@@ -4398,7 +4474,6 @@ patches:
   - hermes_cli/goals/__init__.py
   - hermes_cli/goals/claims.py
   - hermes_cli/goals/prompts.py
-  - evals/postmortem/live_ab/goal_judge_wait.py
   - tests/hermes_cli/test_goal_rejected_claims.py
   - tests/tui_gateway/test_goal_command.py
   - apps/docs/content/en/user-guide/features/goals.md
@@ -4434,7 +4509,10 @@ patches:
   rationale: Settle a turn as not completed when read-back contradicts what it claims to have written,
     and repair formatting only, never repeating a write, command or send to prove a claim.
   paths:
+  - apps/docs/content/en/reference/environment-variables.md
+  - apps/docs/content/zh-Hans/reference/environment-variables.md
   - agent/completion_verifier.py
+  - agent/turn_explainers.py
   - agent/conversation_compression_scaffolding.py
   - agent/inline_tool_executors.py
   - agent/managed_worker.py
@@ -4472,13 +4550,17 @@ patches:
     notice before settlement, and exercise packaged gateway detection with a real process
     whose executable can run under a package-specific name on macOS and Linux.
     Capture the new gateway environment at both the launchd and direct spawn boundaries.
+    Compare command discovery against an explicit legacy dashboard and verify session
+    authority on both sockets so the baseline cannot relay to a second gateway.
   paths:
+  - tests/gateway/test_command_discovery.py
   - tests/gateway/test_local_producer_admission.py
   - tests/gateway/test_session_client_env.py
   - tests/gateway/test_session_socket_preload.py
   - tests/hermes_cli/test_gateway_runtime_ensure.py
   - tests/hermes_cli/test_windows_package_update_gateways.py
   tests:
+  - scripts/run_tests.sh tests/gateway/test_command_discovery.py tests/gateway/test_session_hello.py tests/hermes_cli/test_web_server_session_relay.py
   - scripts/run_tests.sh tests/gateway/test_local_producer_admission.py tests/gateway/test_session_socket_preload.py tests/hermes_cli/test_windows_package_update_gateways.py
   - scripts/run_tests.sh tests/gateway/test_session_client_env.py tests/hermes_cli/test_gateway_runtime_ensure.py
   retirement: Remove when upstream covers the same lifecycle cases on both hosts without
@@ -4497,3 +4579,74 @@ patches:
   - scripts/run_tests.sh tests/pm/test_generation_permissions.py tests/pm/test_environment_build.py tests/pm/test_install_states_gc.py
   retirement: Remove when PM builds create mode-independent private trees (or the launcher accepts
     umask-derived group write) upstream.
+- id: provider-plugin-dir-scan-ttl
+  kind: compatibility
+  rationale: Start the provider plugin-directory TTL after the scan completes so a slow hosted
+    profile extraction does not leave the completed home layer immediately due for another scan
+    and dispose of companions whose parent manifest changed during extraction.
+  paths:
+  - providers/__init__.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_lifecycle.py tests/providers/test_profile_miss_ttl.py
+  retirement: Remove when upstream records the provider plugin-dir check time after scanning
+    instead of at the start of the check.
+- id: plugin-subdirectory-provenance
+  kind: compatibility
+  rationale: Track plugins installed from a repository subdirectory as git-backed provenance,
+    compare their revisions against the repository head, and hold unattended updates on the
+    attended re-clone path without stripping catalog ownership.
+  paths:
+  - hermes_cli/plugins_auto_update.py
+  - hermes_cli/plugins_cadence.py
+  - hermes_cli/plugins_cmd_update.py
+  - hermes_cli/plugins_cmd_update_all.py
+  - hermes_cli/plugins_provenance.py
+  - hermes_cli/plugins_updates.py
+  - tests/hermes_cli/test_plugins_auto_update.py
+  - tests/hermes_cli/test_plugins_cadence.py
+  - tests/hermes_cli/test_plugins_check_updates.py
+  - tests/hermes_cli/test_plugins_provenance.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_plugins_auto_update.py tests/hermes_cli/test_plugins_cadence.py tests/hermes_cli/test_plugins_check_updates.py tests/hermes_cli/test_plugins_provenance.py
+  retirement: Remove when upstream tracks repository subdirectory installs with equivalent provenance,
+    update checks, catalog preservation and attended update guidance.
+- id: plugins-update-yes-deps
+  kind: compatibility
+  rationale: Accept --yes-deps on `hermes plugins update <name>` and thread it as the user's answer
+    to the Python dependency consent through both update paths (the threading itself lives in the
+    paths owned by plugin-subdirectory-provenance), so an unattended update of an active plugin
+    that declares dependencies finishes in one run; an inactive plugin turning on keeps its consent.
+  paths:
+  - hermes_cli/plugins_cmd.py
+  - hermes_cli/subcommands/plugins.py
+  - tests/hermes_cli/test_plugin_update_activation_consent.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_plugin_update_activation_consent.py
+  retirement: Remove when upstream lets an unattended named plugin update answer the Python
+    dependency consent explicitly.
+- id: portable-pillow-macos-codecs
+  kind: operations
+  rationale: Stage static JPEG, WebP and TIFF codec archives for macOS Pillow source builds,
+    pass explicit PEP 517 build settings through the PM worker boundary, and verify installed
+    extensions carry only portable load commands. Keep clean macOS installs, desktop payloads
+    and native bundles free of Homebrew dylib dependencies.
+  paths:
+  - .github/actions/setup-pm/README.md
+  - .github/actions/setup-pm/action.yml
+  - pm/environment.py
+  - pm/runtime.py
+  - scripts/bundles/desktop_toolchain.py
+  - scripts/bundles/native.py
+  - scripts/ci/check_pillow_macos_portability.py
+  - scripts/ci/stage_macos_pillow_codecs.py
+  - tests-js/setup-pm-cache.test.mjs
+  - tests/pm/test_index_bridging.py
+  - tests/scripts/test_check_pillow_macos_portability.py
+  - tests/scripts/test_desktop_toolchain.py
+  - tests/scripts/test_stage_macos_pillow_codecs.py
+  tests:
+  - scripts/run_tests.sh tests/scripts/test_check_pillow_macos_portability.py tests/scripts/test_stage_macos_pillow_codecs.py
+  - scripts/run_tests.sh tests/scripts/test_desktop_toolchain.py tests/pm/test_index_bridging.py
+  - pnpm --dir tests-js exec vitest run setup-pm-cache.test.mjs
+  retirement: Remove when upstream builds portable Pillow macOS wheels or stages static codec
+    inputs and verifies extension load commands on clean hosts.

@@ -29,6 +29,10 @@ class MilestoneStatus(str, Enum):
     """Concrete status for a single delivery milestone."""
 
     DONE = "done"
+    UNKNOWN = "unknown"
+    FAILED = "failed"
+    PENDING = "pending"
+    NOT_APPLICABLE = "n/a"
     NOT_DONE = "not_done"
     BLOCKED = "blocked"
     SKIPPED = "skipped"
@@ -55,7 +59,7 @@ STAGE_LABELS: dict[OutcomeStage, str] = {
 
 _RATE_LIMIT_RE = re.compile(
     r"\b(?:review\s+rate[\s_-]*limited|rate[\s_-]*limit(?:ed)?|quota\s+exceeded|"
-    r"too\s+many\s+requests|throttled|review\s+skipped)\b",
+    r"too\s+many\s+requests|throttled|review\s+(?:was\s+)?skipped|skipped\s+review)\b",
     re.IGNORECASE,
 )
 _NON_REVIEW_AUDIT_RE = re.compile(
@@ -98,8 +102,17 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
     run_status = str(check.get("status") or "").strip().upper()
     blob = " ".join(
         str(check.get(key) or "")
-        for key in ("name", "context", "title", "summary", "description", "output")
+        for key in ("name", "context", "title", "summary", "description", "output", "findings")
     )
+
+    # A completed negative review can itself discuss rate limiting or audits.
+    if conclusion in {"CHANGES_REQUESTED", "FAIL"} or check.get("verdict") == "FAIL":
+        return ReviewCheckClassification(
+            name=name,
+            status=ReviewStatus.CHANGES_REQUESTED,
+            is_independent_review=False,
+            reason="review explicitly requested changes",
+        )
 
     if _RATE_LIMIT_RE.search(blob):
         return ReviewCheckClassification(
@@ -125,7 +138,7 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
             reason="review check is still pending",
         )
 
-    if conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "CHANGES_REQUESTED"} or (
+    if conclusion in {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"} or (
         _CHANGES_REQUESTED_RE.search(blob) and conclusion not in _SUCCESS_STATES
     ):
         return ReviewCheckClassification(
@@ -143,7 +156,7 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
             reason=f"review check was {conclusion.lower()}; not independent review",
         )
 
-    if conclusion in _SUCCESS_STATES and _REVIEW_CHECK_RE.search(blob):
+    if conclusion in _SUCCESS_STATES and _REVIEW_CHECK_RE.search(name):
         return ReviewCheckClassification(
             name=name,
             status=ReviewStatus.INDEPENDENT_APPROVED,
@@ -159,18 +172,55 @@ def classify_review_check(check: Mapping[str, Any]) -> ReviewCheckClassification
     )
 
 
+def _review_identity(check: Mapping[str, Any], name: str) -> tuple[str, str, str]:
+    """Return source, run ID and fallback label within one PR revision."""
+    if check.get("session") and check.get("run") and check.get("reviewer"):
+        return "delegate", str((check["session"], check["run"])), name
+    # GraphQL databaseId and the REST check-run id refer to the same run.
+    run = check.get("databaseId") or check.get("check_run_id") or check.get("id")
+    label = re.sub(r"[\s_-]+", "", name.casefold())
+    if label.startswith("coderabbit"):
+        label = "coderabbit"
+    run_id = str(run or "").strip() if isinstance(run, (int, str)) and not isinstance(run, bool) else ""
+    return "github", run_id, label
+
+
+def _same_review_run(left: tuple[str, str, str], right: tuple[str, str, str]) -> bool:
+    source, run, label = left
+    other_source, other_run, other_label = right
+    if source != other_source:
+        return False
+    # A GraphQL node ID and a numeric database ID cannot establish distinct runs.
+    if run and other_run and run.isdecimal() == other_run.isdecimal():
+        return run == other_run
+    return label == other_label
+
+
 def summarize_review_checks(checks: Sequence[Mapping[str, Any]]) -> ReviewStatus:
-    """Aggregate multiple PR checks into one conservative independent-review status."""
-    if not checks:
-        return ReviewStatus.NOT_REVIEWED
-    classified = [classify_review_check(c) for c in checks if isinstance(c, Mapping)]
-    if any(c.status == ReviewStatus.CHANGES_REQUESTED for c in classified):
-        return ReviewStatus.CHANGES_REQUESTED
-    if any(c.is_independent_review for c in classified):
-        return ReviewStatus.INDEPENDENT_APPROVED
-    if any(c.status == ReviewStatus.NOT_REVIEWED_RATE_LIMITED for c in classified):
+    """Resolve contradictory observations before accepting a distinct approval."""
+    pending = False
+    approvals = []
+    limited = []
+    for check in checks:
+        if not isinstance(check, Mapping):
+            continue
+        result = classify_review_check(check)
+        pending |= result.status == ReviewStatus.NOT_REVIEWED_PENDING
+        if result.status == ReviewStatus.CHANGES_REQUESTED:
+            return ReviewStatus.CHANGES_REQUESTED
+        if result.status == ReviewStatus.NOT_REVIEWED_RATE_LIMITED:
+            limited.append(_review_identity(check, result.name))
+        elif result.is_independent_review:
+            approvals.append(_review_identity(check, result.name))
+
+    # A sparse green read cannot overrule a more informative rate-limit read.
+    # Without two comparable IDs, require a different source or check label.
+    for approval in approvals:
+        if not any(_same_review_run(approval, blocked) for blocked in limited):
+            return ReviewStatus.INDEPENDENT_APPROVED
+    if limited:
         return ReviewStatus.NOT_REVIEWED_RATE_LIMITED
-    if any(c.status == ReviewStatus.NOT_REVIEWED_PENDING for c in classified):
+    if pending:
         return ReviewStatus.NOT_REVIEWED_PENDING
     return ReviewStatus.NOT_REVIEWED
 
@@ -197,15 +247,26 @@ _REVIEW_STATUS_TEXT: dict[ReviewStatus, str] = {
 def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcomeReport:
     """Derive a conservative six-stage PartialOutcomeReport from current-turn receipts."""
     stages: dict[OutcomeStage, MilestoneStatus] = {
-        stage: MilestoneStatus.NOT_DONE for stage in OutcomeStage
+        stage: MilestoneStatus.UNKNOWN for stage in OutcomeStage
     }
     notes: dict[OutcomeStage, str] = {}
     checks: list[Mapping[str, Any]] = []
 
     for rec in receipts:
-        if getattr(rec, "outcome", None) != "succeeded":
-            continue
         action = str(getattr(rec, "action", "") or "")
+        outcome = getattr(rec, "outcome", None)
+        if outcome != "succeeded":
+            stage = {"pr_merge": OutcomeStage.MERGED, "pr_create": OutcomeStage.OPEN_PR,
+                     "branch_push": OutcomeStage.PUBLISHED_BRANCH}.get(action)
+            if stage and stages[stage] != MilestoneStatus.DONE:
+                stages[stage] = {"failed": MilestoneStatus.FAILED, "blocked": MilestoneStatus.BLOCKED,
+                                 "pending": MilestoneStatus.PENDING, "not_applicable": MilestoneStatus.NOT_APPLICABLE
+                                 }.get(outcome, MilestoneStatus.UNKNOWN)
+            continue
+        if action == "pr_auto_merge_disabled" and stages[OutcomeStage.MERGED] == MilestoneStatus.PENDING:
+            stages[OutcomeStage.MERGED] = MilestoneStatus.UNKNOWN
+        if action == "pr_auto_merge_config" and stages[OutcomeStage.MERGED] != MilestoneStatus.DONE:
+            stages[OutcomeStage.MERGED] = MilestoneStatus.PENDING
         state = str(getattr(rec, "state", "") or "").upper()
         target = getattr(rec, "target", None)
         repo = getattr(rec, "repo", None)
@@ -216,6 +277,8 @@ def build_outcome_report_from_receipts(receipts: Sequence[Any]) -> PartialOutcom
                 notes[OutcomeStage.PUBLISHED_BRANCH] = ref_note
         elif action == "pr_create" or (action == "pr_view" and state == "OPEN"):
             stages[OutcomeStage.OPEN_PR] = MilestoneStatus.DONE
+            if state == "OPEN" and stages[OutcomeStage.MERGED] == MilestoneStatus.UNKNOWN:
+                stages[OutcomeStage.MERGED] = MilestoneStatus.NOT_DONE
             if ref_note:
                 notes[OutcomeStage.OPEN_PR] = ref_note
         elif action == "pr_merge" or (action == "pr_view" and state == "MERGED"):
@@ -237,7 +300,7 @@ def format_partial_outcome_report(report: PartialOutcomeReport) -> str:
     """Render all six milestones and the independent-review status explicitly."""
     lines: list[str] = ["Outcome status:"]
     for stage in OutcomeStage:
-        status = report.stages.get(stage, MilestoneStatus.NOT_DONE)
+        status = report.stages.get(stage, MilestoneStatus.UNKNOWN)
         label = STAGE_LABELS[stage]
         note = str(report.notes.get(stage) or "").strip()
         suffix = f" ({note})" if note else ""

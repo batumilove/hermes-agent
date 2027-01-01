@@ -194,3 +194,111 @@ def test_gateway_tick_seam_raises_the_review_instead_of_exiting(home, monkeypatc
     with pytest.raises(RepinConsentRequired):
         plugins_auto_update.apply_unattended("wide")
     assert calls == [("wide", "wide", False, True)]
+
+
+# ── installs published from a subdirectory: tracked, moved only by `plugins update <name>` ──
+
+
+def _subdir_install_metadata(home):
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        "sub-plug": {"pinned": False, "revision": "a" * 40,
+                     "source": "https://example/o/r#plugins/sub-plug"},
+        "git-plug": {"pinned": False, "revision": "a" * 40, "source": "https://example/o/r"}}),
+        encoding="utf-8")
+
+
+def test_auto_apply_leaves_a_subdirectory_install_in_place(home, caplog):
+    """No .git to pull: the tick moves the full checkout beside it and names the reinstall."""
+    from hermes_cli import plugins_cadence as cad
+
+    _subdir_install_metadata(home)
+    applied = []
+    rows = [_Row("sub-plug", "git"), _Row("git-plug", "git")]
+    with caplog.at_level("INFO"):
+        cad.run_scheduled_check(run_checks_fn=lambda _dir: rows, plugins_dir=home / "plugins",
+                                apply_updates_fn=applied.append,
+                                config_get=lambda _s, key: True if key == "auto_apply" else 24)
+    assert applied == ["git-plug"]
+    assert "subdirectory install" in caplog.text
+    assert "`hermes plugins update sub-plug` re-clones it from the recorded source" in caplog.text
+
+
+def test_update_all_skips_a_subdirectory_install(home, monkeypatch):
+    from hermes_cli import plugins_cmd_update
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    _subdir_install_metadata(home)
+    monkeypatch.setattr(plugins_updates, "run_checks",
+                        lambda _dir: [_Row("sub-plug", "git"), _Row("git-plug", "git")])
+    calls = []
+    monkeypatch.setattr(plugins_cmd_update, "dashboard_update_user_plugin",
+                        lambda name, **kw: calls.append(name) or {"ok": True, "name": name, "unchanged": True})
+    out = update_all_unattended()
+    assert calls == ["git-plug"]
+    assert [s["name"] for s in out["skipped"]] == ["sub-plug"]
+    assert "subdirectory install" in out["skipped"][0]["reason"]
+
+
+def test_unattended_gate_holds_a_subdirectory_install(home):
+    from hermes_cli.plugins_auto_update import HeldSubdir, unattended_gate
+
+    _subdir_install_metadata(home)
+    target = home / "plugins" / "sub-plug"
+    (target / "plugin.yaml").parent.mkdir(parents=True)
+    (target / "plugin.yaml").write_text("name: sub-plug\nversion: 1.0.0\n", encoding="utf-8")
+    with pytest.raises(HeldSubdir, match="hermes plugins update sub-plug"):
+        unattended_gate("sub-plug", target)
+
+
+def test_dashboard_update_reports_a_subdirectory_install_as_held(home):
+    """A hold found under the lock is reported as held, not as a failed update."""
+    from hermes_cli.plugins_cmd import dashboard_update_user_plugin
+
+    _subdir_install_metadata(home)
+    target = home / "plugins" / "sub-plug"
+    target.mkdir()
+    (target / "plugin.yaml").write_text("name: sub-plug\nversion: 1.0.0\n", encoding="utf-8")
+    result = dashboard_update_user_plugin("sub-plug", unattended=True)
+    assert result["ok"] is False and result["held"] is True
+    assert "hermes plugins update sub-plug" in result["error"]
+
+
+def _catalog_subdir_install_metadata(home):
+    (home / "plugins" / ".install-metadata.json").write_text(json.dumps({
+        "sub-plug": {"pinned": False, "revision": "a" * 40,
+                     "source": "https://example/o/r#plugins/sub-plug"},
+        "cat-plug": {"pinned": True, "revision": "a" * 40, "source": "https://example/o/r#plugins/cat-plug",
+                     "catalog": {"name": "cat-plug", "repo": "o/r", "sha": "a" * 40, "tier": "core",
+                                 "pin": "a" * 40}}}), encoding="utf-8")
+
+
+def test_auto_apply_moves_a_catalog_subdirectory_install(home):
+    """The tick re-pins a catalog install from a monorepo subdirectory like any catalog install;
+    the subdirectory hold is for plain installs only."""
+    from hermes_cli import plugins_cadence as cad
+
+    _catalog_subdir_install_metadata(home)
+    applied = []
+    cad.run_scheduled_check(run_checks_fn=lambda _dir: [_Row("cat-plug", "catalog")], plugins_dir=home / "plugins",
+                            apply_updates_fn=applied.append,
+                            config_get=lambda _s, key: True if key == "auto_apply" else 24)
+    assert applied == ["cat-plug"]
+
+
+def test_update_all_moves_a_catalog_subdirectory_install_by_its_catalog_pin(home, monkeypatch):
+    """No plain reinstall is recommended for a catalog install; that would strip its catalog block."""
+    from hermes_cli import plugins_cmd_update
+    from hermes_cli import plugins_updates
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    _catalog_subdir_install_metadata(home)
+    monkeypatch.setattr(plugins_updates, "run_checks",
+                        lambda _dir: [_Row("cat-plug", "catalog"), _Row("sub-plug", "git")])
+    calls = []
+    monkeypatch.setattr(plugins_cmd_update, "dashboard_update_user_plugin",
+                        lambda name, **kw: calls.append(name) or {"ok": True, "name": name, "unchanged": True})
+    out = update_all_unattended()
+    assert calls == ["cat-plug"]
+    assert [s["name"] for s in out["skipped"]] == ["sub-plug"]
+    assert "subdirectory install" in out["skipped"][0]["reason"]

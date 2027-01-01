@@ -41,8 +41,12 @@ from agent.side_effect_evidence import (
     append_warning_once,
     evaluate_side_effect_evidence,
 )
-from agent.tool_dispatch_helpers import _extract_file_mutation_targets
-from session_rules.turns import _is_ephemeral_scaffolding, flatten_message_text
+from agent.tool_dispatch_helpers import (
+    _extract_file_mutation_targets,
+    _extract_landed_file_mutation_paths,
+)
+from session_rules.turns import _is_ephemeral_scaffolding, _multimodal_text_summary, flatten_message_text
+from tools.results import FILE_MUTATING_TOOL_NAMES, file_mutation_result_landed
 
 __all__ = [
     "CORRECTED",
@@ -56,6 +60,7 @@ __all__ = [
     "json_verdict",
     "lift_round",
     "notice",
+    "record_file_mutation_result",
     "requested_deliverables",
     "round_refusal",
     "settle_turn",
@@ -587,6 +592,102 @@ class _Check:
         return bool(self.repair)
 
 
+def _file_mutation_identity(path: str, task_id: str | None) -> str:
+    """One key per on-disk target, matching the file tools' resolved path."""
+    try:
+        from terminal_backends.workspace_paths import _resolve_path_for_task
+
+        resolved = str(_resolve_path_for_task(path, task_id or "default"))
+    except Exception:  # health: allow BLE001 -- an unresolvable target falls back to the absolute path
+        resolved = os.path.abspath(os.path.expanduser(path))
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def _file_stat_signature(identity: str) -> tuple[int, int] | None:
+    """``(mtime_ns, size)`` of the target, ``None`` when it does not exist (or cannot be read)."""
+    try:
+        st = os.stat(identity)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _extract_error_preview(result: Any, max_len: int = 180) -> str:
+    """One-line error summary of a tool result for the completion verdict."""
+    text = _multimodal_text_summary(result) if result is not None else ""
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+            if isinstance(data, dict) and isinstance(data.get("error"), str):
+                text = data["error"]
+        except Exception:  # health: allow BLE001,S110 -- non-JSON result text is kept verbatim
+            pass
+    text = " ".join(text.split())
+    if len(text) > max_len:
+        text = text[: max_len - 1] + "…"
+    return text
+
+
+def _file_mutations_still_failed(failed: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Drop entries whose target changed on disk since the failed call.
+
+    The recorder only sees write_file/patch receipts; a terminal redirect or an
+    execute_code write leaves none. Re-checking the stat signature at turn end keeps
+    the verdict from naming a file that was in fact modified later this turn. Entries
+    without a snapshot (hand-built dicts) are kept as-is.
+    """
+    return {
+        path: info for path, info in failed.items()
+        if "stat" not in info or _file_stat_signature(info["identity"]) == info["stat"]
+    }
+
+
+def record_file_mutation_result(
+    agent: Any, tool_name: str, args: dict[str, Any], result: Any, is_error: bool,
+    *, task_id: str | None = None,
+) -> None:
+    """Record a failed ``write_file`` / ``patch`` for the turn's completion verdict.
+
+    Upstream removed the failed-edit ledger together with the reply footer; this opt-in
+    verifier still reports a failed write and its error, so it keeps its own per-turn
+    record. A later success clears any earlier failure for the same on-disk target.
+    """
+    if not enabled() or tool_name not in FILE_MUTATING_TOOL_NAMES:
+        return
+    from tools.context import host_feature_enabled
+
+    if not host_feature_enabled("file_mutation_bookkeeping"):
+        return
+    targets = _extract_file_mutation_targets(tool_name, args)
+    if not targets:
+        return
+    turn_id = getattr(agent, "_current_turn_id", "") or ""
+    state = getattr(agent, "_turn_failed_file_mutations", None)
+    if not isinstance(state, dict) or getattr(agent, "_turn_failed_file_mutations_turn", None) != turn_id:
+        state = {}
+        try:
+            agent._turn_failed_file_mutations = state
+            agent._turn_failed_file_mutations_turn = turn_id
+        except Exception:  # health: allow BLE001 -- a read-only agent stub keeps the turn's verdict unchanged
+            return
+    landed = file_mutation_result_landed(tool_name, result)
+    if is_error and not landed:
+        preview = _extract_error_preview(result)
+        for path in targets:
+            identity = _file_mutation_identity(path, task_id)
+            state.setdefault(path, {
+                "tool": tool_name, "error_preview": preview,
+                "identity": identity, "stat": _file_stat_signature(identity),
+            })
+        return
+    landed_paths = _extract_landed_file_mutation_paths(tool_name, args, result) if landed else []
+    cleared = {_file_mutation_identity(p, task_id) for p in (landed_paths if landed else targets)}
+    for path, info in list(state.items()):
+        if info.get("identity", _file_mutation_identity(path, task_id)) in cleared:
+            state.pop(path, None)
+
+
 class _Evidence:
     """What this turn did to files, from the host's own records and from read-back. It never writes."""
 
@@ -597,10 +698,11 @@ class _Evidence:
         self.landed = {host for raw in (getattr(agent, "_turn_file_mutation_paths", None) or ())
                        if (host := _host_path(raw, self.task_id))}
         failed = getattr(agent, "_turn_failed_file_mutations", None) or {}
+        recorded_turn = getattr(agent, "_turn_failed_file_mutations_turn", None)
+        if recorded_turn is not None and recorded_turn != (getattr(agent, "_current_turn_id", "") or ""):
+            failed = {}
         if failed:
-            from agent.turn_explainers import TurnExplainersMixin
-
-            failed = TurnExplainersMixin._file_mutations_still_failed(failed)
+            failed = _file_mutations_still_failed(failed)
         self.failed = {host: str(info.get("error_preview") or "") for host, info in
                        ((_host_path(path, self.task_id), info) for path, info in failed.items()) if host}
 
@@ -742,15 +844,27 @@ def summary(block: Mapping[str, Any]) -> str:
     return f"{UNVERIFIED_SUMMARY_PREFIX} " + "; ".join(labels) + "."
 
 
+# Bare absolute / home / Windows-drive paths in a footer line. Mirrors the gateway's
+# extract_local_files detector so anything it WOULD auto-attach is backticked first (#35584).
+_FOOTER_PATH_RE = re.compile(
+    r"(?<![/:\w.`])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.[\w]+",
+)
+
+
+def _neutralize_footer_paths(text: str) -> str:
+    """Backtick bare file paths so the gateway's ``extract_local_files`` never auto-attaches them."""
+    if not text:
+        return text
+    return _FOOTER_PATH_RE.sub(lambda m: f"`{m.group(0)}`", text)
+
+
 def notice(block: Mapping[str, Any]) -> str:
     """The user-facing notice appended to a reply whose task did not verify."""
-    from agent.turn_explainers import TurnExplainersMixin
-
     lines = ["⚠️ Completion not verified, so this turn is recorded as not completed:"]
     lines += [f"- {_detail(check)}" for check in _failed(block)[:6]]
     lines.append("Hermes does not repeat a write, a send or a deployment on its own to prove a claim. "
                  "Check these items, then say what to do next.")
-    return TurnExplainersMixin._neutralize_footer_paths("\n".join(lines))
+    return _neutralize_footer_paths("\n".join(lines))
 
 
 def _as_block(check: _Check) -> dict[str, Any]:

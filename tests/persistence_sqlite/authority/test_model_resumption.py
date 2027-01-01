@@ -286,7 +286,8 @@ async def test_stop_survives_queue_hold_failure_and_owner_loss(seeded, monkeypat
     agent = SimpleNamespace(hard_interrupt=lambda: events.append("stop"))
     authority.adopted[SESSION] = (generation, agent)
 
-    def arm_hold():
+    def arm_hold(stopped):
+        assert stopped is True
         events.append("hold")
         if action == "hold_error":
             raise RuntimeError("hold_error")

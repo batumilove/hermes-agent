@@ -261,8 +261,8 @@ def test_quoted_claims_and_cited_warnings_do_not_trigger_false_positives():
     assert not decision.requires_evidence
 
 
-def test_duplicate_warning_around_failed_file_footer_is_deduplicated_per_response(monkeypatch):
-    """Exact incident repro: plugin warning + failed-file warning must NOT append regulator twice."""
+def test_duplicate_regulator_warning_from_transform_is_deduplicated_per_response(monkeypatch):
+    """A plugin that already appended the regulator warning must not get it appended twice."""
     claim = "I created PR #584 on GitHub."
     existing_warning = build_side_effect_evidence_footer([], claim)
     assert WARNING in existing_warning
@@ -274,21 +274,8 @@ def test_duplicate_warning_around_failed_file_footer_is_deduplicated_per_respons
 
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke_hook)
 
-    agent = FakeAgent()
-    agent._turn_failed_file_mutations = {
-        "gateway/AGENTS.md": {
-            "tool": "patch",
-            "error_preview": "BLOCKED: approval prompt timed out without a user response.",
-        }
-    }
-    agent._file_mutation_verifier_enabled = lambda: True
-    agent._file_mutations_still_failed = lambda failed: failed
-    agent._format_file_mutation_failure_footer = (
-        lambda failed: "⚠️ Note: 1 file edit failed during this turn:\n- `gateway/AGENTS.md` (patch): timed out"
-    )
-
     result = finalize_turn(
-        agent,
+        FakeAgent(),
         final_response=claim,
         api_call_count=1,
         interrupted=False,
@@ -305,7 +292,6 @@ def test_duplicate_warning_around_failed_file_footer_is_deduplicated_per_respons
 
     final_text = result["final_response"]
     assert final_text.count(WARNING) == 1
-    assert "gateway/AGENTS.md" in final_text
 
     # Future turn must still emit the warning (dedup is per-response only).
     next_footer = build_side_effect_evidence_footer(

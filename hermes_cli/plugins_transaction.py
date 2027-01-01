@@ -93,8 +93,9 @@ def _refresh_declared_dependencies(
     New Python requirements install packages into the shared environment: install and
     reinstall prompt for that, so an update prompts too, and an unattended one (dashboard,
     ``plugins.auto_apply`` from the gateway) is REFUSED rather than consented on the user's
-    behalf. *assume_deps_consent* (used by active ``tier: official`` catalog re-pins) skips that
-    refusal/prompt only when the plugin is already active; disabled or inactive installs and an
+    behalf. *assume_deps_consent* (``--yes-deps`` on ``hermes plugins update <name>`` and active
+    ``tier: official`` catalog re-pins) skips that refusal/prompt only when the plugin is already
+    active; disabled or inactive installs and an
     inactive plugin turning itself on (for example via ``kind: model-provider``) still require
     consent. Publication replaces
     the whole tree, so a Node sidecar the user accepted earlier is rebuilt in the staged copy
@@ -129,14 +130,19 @@ def _refresh_declared_dependencies(
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
         return
-    # Defense-in-depth on was_active: callers only pass assume_deps_consent for active installs,
-    # and an inactive plugin flipping to kind: model-provider must still get consent.
+    # The was_active guard keeps an inactive install's consent: --yes-deps may be passed for an
+    # inactive plugin, and an inactive plugin flipping to kind: model-provider must still be asked.
     if assume_deps_consent and was_active:
         return
     if not interactive:
+        # --yes-deps is a remedy only for an active install; an inactive plugin turning itself on
+        # keeps its consent whatever the flag says.
+        remedy = f"run `hermes plugins update {target.name}` in a terminal to review them."
+        if was_active:
+            remedy += " Or pass `--yes-deps` to answer the question yourself."
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
-            f"run `hermes plugins update {target.name}` in a terminal to review them.",
+            f"{remedy}",
             failure_class="deps_declined")
     consented, reason = pc._consent_python_deps(manifest.get("name", target.name), added, pc._console())
     if not consented:
@@ -160,7 +166,8 @@ def update_plugin(
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
     the dashboard and the gateway's auto-apply pass False and get a refusal instead unless
-    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins).
+    *assume_deps_consent* is True for an already-active plugin (``--yes-deps`` on
+    ``hermes plugins update <name>``, and active ``tier: official`` catalog re-pins).
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before

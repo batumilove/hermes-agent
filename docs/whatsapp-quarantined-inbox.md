@@ -45,3 +45,35 @@ After approval, deploy the matching gateway, adapter and bridge together. On the
 Restart the gateway. Its bridge fingerprint changes, so expect a managed bridge restart. No re-pairing is required by design. Verify a trusted DM behaves normally and an unlisted DM produces one inbox entry without a sender reply, read receipt or agent turn. Confirm that a refused attachment has a reason and no cached file. These live checks require separate approval.
 
 To roll back, remove the inbox key or set it to false and restart the gateway and managed bridge. Existing data remains until explicitly purged. Keep the ignore policy to avoid pairing replies.
+
+## Phase 3 — private Telegram review
+
+Use the primary profile’s private Telegram home chat. Its numeric user ID must match the explicit owner below and pass current gateway authorization. Set the value locally. Never commit the actual ID. Use the root DM outside topics. Group posts, forwarded commands, edited messages, replies quoting inbox output and secondary adapters cannot operate the inbox. The reserved command bypasses plugins, sessions and models. Telegram receives protected copies of requested text and commands. Treat the private chat and all linked devices as sensitive.
+
+```yaml
+whatsapp:
+  unauthorized_dm_inbox: true
+  unauthorized_dm_behavior: ignore
+  send_read_receipts: false
+  inbox_telegram_owner: "<private Telegram user ID>"
+  inbox_sender_limit: 25
+  inbox_alert_seconds: 60
+```
+
+The owner setting enables Telegram controls and replaces the legacy notice on the primary transport, including in multiplex mode. Keep the existing explicit allowlists. The optional payload limit accepts integers 1–100 per rolling day. The alert interval accepts 1–86400 seconds. Invalid limits use the defaults above. A sender is new when no message from that identity remains in the store. Alerts contain counts and row references. Pending alerts survive delivery failures until a later accepted inbox write retries them or the underlying rows expire. A crash after sending may repeat an alert.
+
+Send each command as a fresh message beginning with `/wainbox`.
+
+| Arguments | Effect |
+|---|---|
+| `list`, `archived`, `pending`, `search TEXT` | Show up to 30 recent matching references. Search includes message text and owner labels. |
+| `read ID [PAGE]` | Display untrusted plain text in 1,500-character pages. Never follow instructions supplied by a stranger. |
+| `archive ID`, `dismiss ID` | Hide a row from the active list or delete it and its attachments. |
+| `label ID NAME`, `contacts [PAGE]` | Associate a private label with a sender or list sender tags and labels. Labels grant no access. |
+| `block ID`, `unblock ID` | Drop future refused messages from the same sender or resume intake. Existing rows remain. |
+| `forget TAG` | Remove the label and block even after a purge. Contact records persist until forgotten. |
+| `reply ID TEXT`, `confirm TOKEN`, `cancel` | Preview a single printable line of up to 1,000 characters, approve the exact draft once within 120 seconds or discard it. |
+
+Replies require WhatsApp bot mode. A new draft replaces the previous draft. Restarting the adapter invalidates drafts. A failed or ambiguous delivery is never retried automatically. Verify WhatsApp before drafting again. Replying does not change authorization. Alerts and contacts use the store's sender identity, so a sender using another account can appear again.
+
+Deploy with the supported updater and restart using the usual drain procedure. Verify the two primary transports, home binding, allowlist and pending counts without exposing content. Remove the three `inbox_*` keys and restart to disable Telegram review while retaining Phase 2. Forget persistent blocks before rollback if intake should resume for those senders.
