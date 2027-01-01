@@ -52,7 +52,7 @@ def test_only_a_start_that_owes_a_message_waits_for_the_adapters(monkeypatch, ow
         def _claim_pending_obligations(self):
             return claim()
 
-        def _schedule_resume_pending_sessions(self):
+        async def _schedule_resume_pending_sessions(self):
             return 0
 
     asyncio.run(Runner()._start_finish_wiring(0 if owed == "no platform connected" else 1))

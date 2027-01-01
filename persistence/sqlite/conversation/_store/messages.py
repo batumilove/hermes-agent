@@ -7,8 +7,8 @@ import sqlite3
 import time
 from typing import Any, MutableMapping, Optional
 from persistence.conversation.codec import (
-    _decode_content, _decode_display_metadata, _encode_content, _encode_display_metadata, _json_or,
-    _reasoning_json_text, _scrub_surrogates,
+    _CONTENT_JSON_PREFIX, _decode_content, _decode_display_metadata, _encode_content, _encode_display_metadata,
+    _json_or, _reasoning_json_text, _scrub_surrogates,
 )
 from session_rules.checkpoints import newest_checkpoint_carrier as _newest_checkpoint_carrier, without_checkpoints
 from session_rules.tool_call_uids import tool_call_uid_map

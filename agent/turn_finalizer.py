@@ -688,30 +688,7 @@ def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
     take_back_undispatched_steers(agent, messages)
 
 
-def finalize_turn(
-    agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
-    effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
-    _turn_exit_reason, _pending_verification_response=None,
-    _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
-):
-    """Run the post-loop finalization and return the turn ``result`` dict."""
-    from agent.conversation_loop import logger
-    from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON
-
-    vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
-
-    agent._empty_response_retry_hint = None
-    final_response, _turn_exit_reason, preserved_verification_fallback, interrupted = _resolve_budget_fallback(
-        agent, final_response=final_response, api_call_count=api_call_count,
-        interrupted=interrupted, failed=failed, messages=messages,
-        _turn_exit_reason=_turn_exit_reason,
-        _pending_verification_response=_pending_verification_response,
-        _pending_verification_response_previewed=_pending_verification_response_previewed,
-        logger=logger, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt,
-    )
-
-    _restore_unsubmitted_corrections(agent, messages, interrupted)
-
+def _resolve_pending_tool_result_stop(agent, messages, final_response, interrupted, failed, _turn_exit_reason):
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
     # composer returns to ready (or keeps spinning) while the durable transcript ends
@@ -738,6 +715,7 @@ def finalize_turn(
                     agent._format_turn_completion_explanation("pending_tool_result", None) or ""
                 )
         except Exception:
+            logging.getLogger(__name__).exception("turn completion explainer failed")
             final_response = ""
         if not final_response:
             # The turn-completion explainer opt-out must not reintroduce the silent stop.
@@ -745,6 +723,34 @@ def finalize_turn(
                 "No reply: the turn stopped while a tool result was still pending. "
                 "Send `continue` to let the model summarize."
             )
+    return final_response, _turn_exit_reason, failed
+
+
+def finalize_turn(
+    agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
+    effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
+    _turn_exit_reason, _pending_verification_response=None,
+    _pending_verification_response_previewed=False, current_turn_user_idx=None, active_system_prompt=None,
+):
+    """Run the post-loop finalization and return the turn ``result`` dict."""
+    from agent.conversation_loop import logger
+    from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON
+
+    vetoed = _turn_exit_reason == PRE_LLM_BLOCK_EXIT_REASON  # a pre_llm_call block: no model call at all
+
+    agent._empty_response_retry_hint = None
+    final_response, _turn_exit_reason, preserved_verification_fallback, interrupted = _resolve_budget_fallback(
+        agent, final_response=final_response, api_call_count=api_call_count,
+        interrupted=interrupted, failed=failed, messages=messages,
+        _turn_exit_reason=_turn_exit_reason,
+        _pending_verification_response=_pending_verification_response,
+        _pending_verification_response_previewed=_pending_verification_response_previewed,
+        logger=logger, current_turn_user_idx=current_turn_user_idx, active_system_prompt=active_system_prompt,
+    )
+
+    _restore_unsubmitted_corrections(agent, messages, interrupted)
+    final_response, _turn_exit_reason, failed = _resolve_pending_tool_result_stop(
+        agent, messages, final_response, interrupted, failed, _turn_exit_reason)
 
     # Loop exits that are failures in their own right (outer-loop error cap, shutdown, context
     # that could not be shrunk) carry the verdict the UI descriptor needs; a bare

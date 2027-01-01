@@ -306,15 +306,15 @@ def mark_failed(obligation_id: str, error: str = "", *, db_path=None, expected_a
     return _update_state(obligation_id, state, error=error, db_path=db_path, expected_attempts=expected_attempts)
 
 
-def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
+def mark_refused(obligation_id: str, result: Any, error: str = "", *, db_path=None,
+                 expected_attempts=None) -> bool:
     """Settle a failed send from its result: ``abandoned``, which no sweep or timer sends again, when the
     adapter says the platform refused it for good, whatever the error text; else ``failed``. Returns
     whether the row is abandoned."""
     if not refused_for_good(result):
-        mark_failed(obligation_id, error)
+        mark_failed(obligation_id, error, db_path=db_path, expected_attempts=expected_attempts)
         return False
-    with _DB_LOCK, _store() as store:
-        store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
+    _update_state(obligation_id, "abandoned", error, db_path=db_path, expected_attempts=expected_attempts)
     logger.warning("obligation %s: refused for good, not redelivering: %s", obligation_id, error)
     return True
 

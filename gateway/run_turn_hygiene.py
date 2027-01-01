@@ -41,7 +41,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from utils import base_url_hostname
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
-    from gateway.session import AsyncSessionStore
     from gateway.run import GatewayRunner
     from gateway.run_turn_runner import TurnRunner
 

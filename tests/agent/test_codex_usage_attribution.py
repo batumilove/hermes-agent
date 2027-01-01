@@ -238,7 +238,7 @@ def test_user_stream_exclusion_headers_win_and_empty_opts_out():
     headers = {k.lower(): v for k, v in kwargs["default_headers"].items()}
 
     assert headers["x-codex-exclude"] == ""  # user opt-out survives
-    assert headers["originator"] == "hermes-agent"  # identity is still enforced
+    assert headers["originator"] == "codex_cli_rs"  # fork policy: compatibility identity on the official endpoint
     assert headers["x-codex-exclude-stream-fields"] == "delta.sequence_number,reasoning.added.encrypted_content"
 
 

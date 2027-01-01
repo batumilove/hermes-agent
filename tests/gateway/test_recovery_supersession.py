@@ -91,7 +91,7 @@ async def test_a_tripped_restart_loop_breaker_resumes_nothing_and_keeps_the_sess
     for _ in range(max_restarts - 1):
         restart_loop_guard.record_restart_interrupted_boot(window, max_gap_seconds=max_gap)
 
-    assert runner._schedule_resume_pending_sessions() == 0
+    assert await runner._schedule_resume_pending_sessions() == 0
     await asyncio.gather(*list(runner._background_tasks))
     adapter.handle_message.assert_not_awaited()
     assert entry.resume_pending

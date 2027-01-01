@@ -27,6 +27,7 @@ from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvent
 from gateway import session_continuity, session_input_cancel, session_queue_hold, session_queued_controls, session_resumption
 from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
+from gateway.session_authority_helpers import admission_row, keyed_turn
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
@@ -59,17 +60,6 @@ messaging_admission: ContextVar[bool | asyncio.Future | None] = ContextVar('mess
 # The reader doesn't yet know which profile (and hence route epoch) owns a relay frame.
 # Order arrivals and stops on one clock, then compare only against the resolved route.
 route_order = count(1)
-
-
-def admission_row(record):
-    """The admission row dict of *record* (None stays None) that the drain, the settlement and the
-    producers read; a claim's row keeps its ``transcript_mark``."""
-    if record is None:
-        return None
-    row = asdict(record)
-    row.pop('queued_owner_epoch', None)
-    row.pop('batch', None)
-    return row
 
 
 @dataclass
@@ -186,24 +176,6 @@ def _log_drain_failure(task):
     import logging
     logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
 
-
-
-@contextlib.asynccontextmanager
-async def keyed_turn(table, key, *, queued=None):
-    """One FIFO turn per *key*: ``table[key]`` is ``[asyncio.Lock(), holder + waiters]``, created on
-    first use and deleted when the last one leaves. asyncio's Lock is FIFO and a cancelled waiter gives
-    up only its own place. *queued* runs (before waiting) when an earlier turn holds or awaits the key."""
-    entry = table.setdefault(key, [asyncio.Lock(), 0])
-    entry[1] += 1
-    if queued is not None and entry[1] > 1:
-        queued()
-    try:
-        async with entry[0]:
-            yield
-    finally:
-        entry[1] -= 1
-        if not entry[1]:
-            del table[key]
 
 
 class SessionAuthority:

@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import zipfile

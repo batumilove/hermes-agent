@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/NousResearch/hermes-official-plugins",
+  "commit": "94a700a16def7531a5f92044072a291b80978129",
+  "subdir": "langfuse",
+  "files": {
+    "__init__.py": "ff85a275a14ecd92a166256fd4c1b51c1794d958c2c137fc1d826c4dc9c5a1ba",
+    "plugin.yaml": "5ee9599cdd0b7364b7bcadc5b0e716f414e295dd7c548c805e7721dba3852745",
+    "pyproject.toml": "3eb402fea5cb43680d269ce09aa6581be11ed976f58c8fc977a81e3b8ea798c5",
+    "LICENSE": "5f79d321c17de8ef6e5f34967dc5b484afebeeefd87180890d9741941f6b815f",
+    "README.md": "a8d6d6fe53640963b3f7484d938d3eb833d8382de99185d749445b1a913ea921"
+  },
+  "upstream_tests": {
+    "path": "langfuse/tests/test_langfuse_plugin.py",
+    "sha256": "21684d86e5c7505b97ce31d36aa98031acb5e94e4fdab23be49b6ade823c665e"
+  },
+  "version": "2.2.0"
+}

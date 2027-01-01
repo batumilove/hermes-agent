@@ -766,7 +766,7 @@ class TestCacheEvictionMemoryProviderRelease:
 
     def test_provider_only_release_is_idempotent_and_detaches_manager(self, monkeypatch):
         from run_agent import AIAgent
-        import run_agent as _ra
+        import agent.client_lifecycle as _cl
 
         events = []
         manager = MagicMock()
@@ -776,7 +776,7 @@ class TestCacheEvictionMemoryProviderRelease:
 
         vm_calls = []
         browser_calls = []
-        monkeypatch.setattr(_ra, "cleanup_vm", lambda task_id: vm_calls.append(task_id))
+        monkeypatch.setattr(_cl, "cleanup_vm", lambda task_id: vm_calls.append(task_id))
         monkeypatch.setattr(
             "browser.session_lifecycle.cleanup_browser",
             lambda task_id: browser_calls.append(task_id),

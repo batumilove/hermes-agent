@@ -43,8 +43,8 @@ from hermes_cli.goals.judge_prompts import (
 )
 from hermes_cli.goals.claims import (
     _claim_digest, _claims_completion, _is_bare_claim, _latest_non_tracker_result,
-    _normalize_claim, _sanitize_judge_reason, _JUDGE_SESSION_EVIDENCE_CHARS, read_evidence,
-    unsupported_completion,
+    _normalize_claim, _sanitize_judge_reason, _JUDGE_SESSION_EVIDENCE_CHARS, guard_completion_claim,
+    judge_response_with_context, read_evidence, unsupported_completion,
 )
 from hermes_cli.goals.continuation import (
     PendingGoalContinuation, goal_continuation_identity,
@@ -1694,12 +1694,7 @@ class GoalManager:
             return gate_decision
 
         evidence = recent_session_evidence(self.session_id, since=state.created_at, exclude=last_response) if state.created_at else ""
-        judge_response = last_response
-        if state.resume_context:
-            judge_response = (
-                f"{last_response}\n\n---\nContext: the user has since provided what this goal was waiting on; the "
-                "ask-and-wait step of the goal is behind it. The agent's response in the turn that cleared the "
-                f"blocker, before this continuation, was:\n{state.resume_context}")
+        judge_response = judge_response_with_context(last_response, state.resume_context)
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
             state.goal, judge_response, subgoals=state.subgoals or None, progress_state=state,
             contract=state.contract if state.has_contract() else None, active_delegations=active_delegations,
@@ -1714,10 +1709,7 @@ class GoalManager:
         # A judge can infer nonexistent work from an accepted ticket. A bare claim
         # needs at least one independent result or a passing gate before it can end a goal.
         result = _latest_non_tracker_result(evidence)
-        if unsupported_completion(verdict, bool(state.gates), result, last_response):
-            verdict = "continue"
-            reason = ("Show a concrete verification result for the goal. "
-                      "A completion claim or ledger status alone is insufficient.")
+        verdict, reason = guard_completion_claim(verdict, reason, bool(state.gates), result, last_response)
         state.last_verdict = verdict
         state.last_reason = reason
         if verdict != "continue":

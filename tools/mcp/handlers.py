@@ -115,11 +115,7 @@ def _session_back_shortly(server: "MCPServerTask", tool_timeout: float) -> bool:
 def _ensure_healthy_or_recycle(server: Any, server_name: str) -> None:
     """Verify a latched suspicion before dispatch, without probing healthy sessions."""
     suspect_reason = getattr(server, "_suspect_reason", None)
-    if not isinstance(suspect_reason, str) or not suspect_reason:
-        return
-    with _store.lock:
-        loop = _store.loop
-    if loop is None or not loop.is_running():
+    if not isinstance(suspect_reason, str) or not suspect_reason or not _mcp_loop_running():
         return
     try:
         healthy = bool(_loop._run_on_mcp_loop(server.ensure_healthy, timeout=15.0))

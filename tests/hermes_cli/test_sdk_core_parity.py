@@ -400,19 +400,19 @@ def test_cli_short_options_and_model_provider(loaded, monkeypatch, capsys):
                       "confirm_provider": "acme"}
 
 
-@pytest.mark.parametrize("argv, value", [
-    (["zap", "-z", "hello"], "hello"), (["zapflag", "-z"], True), (["-m", "foo", "zap", "-z", "hello"], "hello")])
-def test_plugin_command_keeps_its_z_option_on_termux(loaded, monkeypatch, capsys, argv, value):
+@pytest.mark.parametrize("argv", [
+    ["zap", "-z", "hello"], ["zapflag", "-z"], ["-m", "foo", "zap", "-z", "hello"]])
+def test_plugin_command_keeps_its_z_option_on_termux(loaded, monkeypatch, argv):
+    """Fork policy refuses Termux at startup before the CLI parses plugin options."""
     from hermes_cli import main
+    from hermes_platform.support import SUPPORT_MESSAGE
 
     monkeypatch.setenv("TERMUX_VERSION", "0.118")
     monkeypatch.delenv("HERMES_TERMUX_DISABLE_FAST_CLI", raising=False)
     monkeypatch.setattr("sys.argv", ["hermes", *argv])
-    try:
+    with pytest.raises(SystemExit) as stop:
         main.main()
-    except SystemExit as stop:
-        assert not stop.code
-    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"z": value}
+    assert stop.value.code == SUPPORT_MESSAGE
 
 
 def test_turn_end_event_names_the_compression_root(monkeypatch):

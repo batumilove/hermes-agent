@@ -236,7 +236,8 @@ def test_published_env_with_an_outdated_pypdf_is_rebuilt_once(tmp_path, document
     _run(_setup_block(document, venv), env, home)
     fresh = os.readlink(cache / venv)
     assert fresh != outdated
-    assert sorted(p.name for p in cache.iterdir()) == sorted([venv, fresh])
+    # The superseded generation still imports, so a caller already using it keeps it.
+    assert sorted(p.name for p in cache.iterdir()) == sorted([venv, fresh, outdated])
 
     _run(_setup_block(document, venv), env, home)
     assert os.readlink(cache / venv) == fresh  # the build it just installed passes its own check

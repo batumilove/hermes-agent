@@ -253,6 +253,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.disk_full import survives_full_disk
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command as _attach_plugin_cli_command
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 
@@ -2390,18 +2391,17 @@ def cmd_console(args):
 # ``_BUILTIN_SUBCOMMANDS``: known WITHOUT plugin discovery (which costs 500ms+ of eager
 # plugin imports), and derived from the entries so it never drifts from ``_build_cli_parser``.
 from hermes_cli.subcommands._registry import (
-    BUILTIN_SUBCOMMANDS as _BUILTIN_SUBCOMMANDS,
+    BUILTIN_SUBCOMMANDS as _REGISTRY_BUILTIN_SUBCOMMANDS,
     SUBCOMMAND_BY_NAME as _SUBCOMMAND_BY_NAME,
     SUBCOMMAND_ENTRIES as _SUBCOMMAND_ENTRIES,
     CliHandlers as _CliHandlers,
 )
 
 # Top-level subcommands known WITHOUT plugin discovery (which costs 500ms+ of
-# eager plugin imports). Derived directly from ``_SUBCOMMAND_ENTRIES`` so it
-# never drifts from ``_build_cli_parser``, plus the fork's hand-registered
-# top-level commands.
-_BUILTIN_SUBCOMMANDS = frozenset(_SUBCOMMAND_BY_NAME) | frozenset({
-    "chat", "help", "state-db", "delivery-recovery", "lifecycle-lease", "quarantine",
+# eager plugin imports). Derived from the registry's entries so it never drifts
+# from ``_build_cli_parser``, plus the fork's hand-registered top-level commands.
+_BUILTIN_SUBCOMMANDS = frozenset(_REGISTRY_BUILTIN_SUBCOMMANDS) | frozenset({
+    "state-db", "delivery-recovery", "lifecycle-lease", "quarantine",
 })
 
 # Subcommands safe for single-subparser lazy dispatch (excludes ``completion``,

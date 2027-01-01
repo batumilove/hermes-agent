@@ -443,8 +443,6 @@ async def test_compress_command_cleanup_does_not_block_event_loop():
     loop, an ``await``-based waiter cannot sample ticks until close returns,
     which falsely looks healthy after the block ends.
     """
-    import time
-
     history = _make_history()
     compressed = [
         history[0],
@@ -478,7 +476,7 @@ async def test_compress_command_cleanup_does_not_block_event_loop():
     async def _heartbeat():
         while not stop.is_set():
             ticks["n"] += 1
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(0.005)  # health: allow HX013 -- sampling cadence proves the event loop keeps ticking during close
 
     def slow_close():
         observed["close_started"] = True
@@ -487,7 +485,7 @@ async def test_compress_command_cleanup_does_not_block_event_loop():
         def _observer():
             # Start observation from the cleanup call itself. This excludes all
             # unrelated setup/import time before teardown begins.
-            time.sleep(0.12)
+            release_close.wait(0.12)
             observed["ticks_during_block"] = ticks["n"] - baseline
             release_close.set()
 

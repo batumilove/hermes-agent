@@ -1596,7 +1596,6 @@ function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
   return { ...request, passive: true }
 }
 
-// File-save validation bypasses pending reads. A post-write refresh replaces the read later callers join.
 function callApiCoalesced<T>(request: HermesApiRequest, mode: 'bypass' | 'join' | 'replace' = 'join'): Promise<T> {
   const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api

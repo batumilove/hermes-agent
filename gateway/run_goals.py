@@ -460,23 +460,35 @@ class GatewayGoalsMixin:
         prompt = decision.get("continuation_prompt") or ""
         if not decision.get("should_continue") or not prompt or source is None:
             return
+        await self._queue_goal_continuation(
+            source, prompt, mgr.state, stop_epoch,
+            session_entry=session_entry, mgr=mgr,
+        )
+
+    async def _queue_goal_continuation(
+        self, source: Any, prompt: str, state: Any, stop_epoch: int | None, *,
+        session_entry: Any = None, mgr: Any = None,
+    ) -> None:
+        """Seam kept for upstream callers/tests; dispatches the durable continuation."""
         from gateway.run_goal_continuation import dispatch_goal_continuation
         from hermes_cli.goals.continuation import PendingGoalContinuation, goal_continuation_identity
-
-        pending = getattr(mgr.state, "pending_continuation", None)
-        if pending is None and mgr.state is not None:
+        if state is None or source is None:
+            return
+        if mgr is None or session_entry is None:
+            return
+        pending = getattr(state, "pending_continuation", None)
+        if pending is None:
             pending = PendingGoalContinuation(
-                identity=goal_continuation_identity(session_entry.session_id, mgr.state.created_at, mgr.state.turns_used, mgr.state.round),
+                identity=goal_continuation_identity(session_entry.session_id, state.created_at, state.turns_used, state.round),
                 prompt=prompt,
                 created_at=time.time(),
             )
-        if pending is not None:
-            try:
-                await dispatch_goal_continuation(
-                    self, session_entry=session_entry, source=source, mgr=mgr, pending=pending, stop_epoch=stop_epoch,
-                )
-            except Exception as exc:
-                logger.debug("goal continuation: dispatch failed: %s", exc, exc_info=True)
+        try:
+            await dispatch_goal_continuation(
+                self, session_entry=session_entry, source=source, mgr=mgr, pending=pending, stop_epoch=stop_epoch,
+            )
+        except Exception as exc:
+            logger.debug("goal continuation: dispatch failed: %s", exc, exc_info=True)
 
     async def _goal_continuation_is_current(self, event: Any, session_entry: Any) -> bool:
         """At execution: False drops a queued /goal continuation wake whose goal is no longer active, is

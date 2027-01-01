@@ -102,7 +102,8 @@ def _publish_macos(claim: Claim, root: Path) -> None:
     legs.mkdir()
     [feed_name, _metadata] = TARGETS["darwin-arm64"].sidecars
     (legs / feed_name).write_text(_sidecar(claim, "darwin-arm64", feed_name, root), encoding="utf-8")
-    darwin.finalize(tag=claim.tag, dir=str(legs), variant="light", archive=claim.archive)
+    # The fork ships Light for Apple Silicon only (see desktop-release-light.yml).
+    darwin.finalize(tag=claim.tag, dir=str(legs), variant="light", archive=claim.archive, arches=("arm64",))
 
 
 def _live_windows_version() -> str | None:

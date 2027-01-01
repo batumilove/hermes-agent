@@ -198,6 +198,9 @@ def test_an_edit_card_says_who_a_new_target_reaches(cron_store, monkeypatch):
 
 def test_an_edit_answered_after_its_new_one_shot_time_saves_nothing(cron_store, monkeypatch):
     job = _existing_job(cron_store)
+    # The fork rejects a one-shot schedule carrying a larger repeat budget at update boundaries;
+    # keep the card path reachable with a budget the new one-shot schedule accepts.
+    cron_store.update_job(job["id"], {"repeat": {"times": 1, "completed": 0}})
     asked = _asking(monkeypatch, "once", late=True)
     result = json.loads(registry.dispatch("cronjob_manage", {
         "action": "update", "job_id": job["id"], "schedule": "in 1m"}))
@@ -428,6 +431,9 @@ def test_an_edit_keeps_a_run_now_queued_while_its_card_waited(cron_store, monkey
 @pytest.mark.parametrize("schedule, warned", [("in 1m", True), ("every 2m", False)])
 def test_an_edit_card_says_when_to_answer_only_when_a_late_answer_declines(cron_store, monkeypatch, schedule, warned):
     job = _existing_job(cron_store)
+    if schedule == "in 1m":
+        # The fork rejects a one-shot schedule carrying a larger repeat budget at update boundaries.
+        cron_store.update_job(job["id"], {"repeat": {"times": 1, "completed": 0}})
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "schedule": schedule})
     assert ("Answer before " in asked[0][1]) is warned, asked[0][1]

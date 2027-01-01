@@ -94,7 +94,8 @@ async def test_resolved_reply_reaches_runner_without_losing_tail(native_quote):
     result = await _make_runner()._prepare_inbound_message_text(
         event=event, source=event.source, history=[],
     )
-    assert result == f'[Replying to: "{expected}"]\n\nInvestigate'
+    quoted = expected.replace("\n", "\n> ")
+    assert result == f'[Replying to: "{quoted}"]\n\nInvestigate'
 
 def _text_link(offset, length, url):
     return SimpleNamespace(type="text_link", offset=offset, length=length, url=url)

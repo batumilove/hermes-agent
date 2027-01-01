@@ -1051,7 +1051,6 @@ class AIAgent(
         cache eviction: the session may resume on the same task_id, so processes, sandbox, browser and computer-use
         are kept). Idempotent; distinct from ``close()``."""
         self._close_active_children(soft=True)
-        _quietly(self._shutdown_owned_context_engine)
         from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming
         _quietly(cancel_prompt_cache_warming, self, "release_clients")
         # Retire (don't hard-close) the shared client: eviction runs on the gateway memory-manager thread,
@@ -1065,6 +1064,7 @@ class AIAgent(
             _quietly(self.release_memory_provider_for_cache_evict)
         from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
+        _quietly(self._shutdown_owned_context_engine)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
         home_retirement.agent_ended(self)
 
@@ -1084,9 +1084,9 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        _quietly(self._shutdown_owned_context_engine)
         from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
+        _quietly(self._shutdown_owned_context_engine)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
         _quietly(self._close_retired_wire_clients)

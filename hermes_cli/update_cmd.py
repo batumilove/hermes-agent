@@ -20,7 +20,7 @@ from typing import NoReturn
 # Old updaters load _no_prompt_git_kwargs from here after the checkout swap (frozen surface).
 from hermes_cli._subprocess_compat import no_prompt_git_kwargs as _no_prompt_git_kwargs
 from hermes_cli.config import get_hermes_home
-from hermes_cli import update_handoff as _update_handoff
+from hermes_cli import update_handoff as _update_handoff, update_source_preflight as _preflight
 from hermes_cli.update_cmd_common import _best_effort, _record_stop
 # Captured BEFORE a checkout swap: parent transport/lifecycle never imports new code.
 from hermes_cli.update_completion import run_completion
@@ -1749,14 +1749,7 @@ def _finish_already_up_to_date(
     if completion_request is not None:
         # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
         # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
-        observed = _capture_head_sha(git_cmd, _m().PROJECT_ROOT)
-        pinned = completion_request.get("expected_sha")
-        if not observed or (pinned and observed != pinned):
-            print("✗ Cannot verify the selected no-op checkout. No completion was applied.")
-            _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
-            _record_stop("head_moved" if observed else "head_unresolved")
-            sys.exit(1)
-        completion_request["expected_sha"] = pinned or observed
+        _preflight.verify_noop_head(git_cmd, _m().PROJECT_ROOT, completion_request, _windows_gateway_resume)
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
@@ -1837,8 +1830,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         _record_stop("git_in_progress", without_receipt="failed")  # before the receipt opens: a metrics row only
         sys.exit(1)
 
-    from hermes_cli.update_source_preflight import refuse_insufficient_storage
-    refuse_insufficient_storage([_m().PROJECT_ROOT, get_hermes_home()])
+    _preflight.refuse_insufficient_storage([_m().PROJECT_ROOT, get_hermes_home()])
 
     # Self-heal abandoned .git/*.lock files (a crashed fetch) and aborted-transfer pack temps
     # before anything else touches the checkout. Run at START, not only in the apply path
