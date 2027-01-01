@@ -437,7 +437,7 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(front()).toBe('files')
     preview.openPreview(browserTarget('https://bg.example/2'), 'sess-back', 'rt-back')
     expect(front()).toBe('files')
-    preview.closeAgentPreview({ profile: null, runtimeId: 'rt-back', sessionId: 'sess-back' }, [])
+    await preview.closeAgentPreview({ profile: null, runtimeId: 'rt-back', sessionId: 'sess-back' }, [])
     expect(preview.$previewTabs.get().map(tab => tab.sessionId)).toEqual(['sess-front'])
     expect(front()).toBe('files')
   })

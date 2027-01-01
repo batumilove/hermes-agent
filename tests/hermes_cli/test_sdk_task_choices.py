@@ -12,7 +12,7 @@ import pytest
 from agent.delegation_registry import _registry
 from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from hermes_cli import plugins
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugin_command_dispatch import invoke_plugin_command
 from hermes_cli.plugin_host import PluginHost
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override

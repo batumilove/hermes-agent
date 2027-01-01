@@ -1936,7 +1936,7 @@ def test_mixed_fleet_record_pause_failure_preserves_resume_needed(tmp_path, monk
     home_bare = _short_home(tmp_path, "hb")
     checkout = _init_checkout(tmp_path / "repo")
     _reset_pause_globals(monkeypatch, home_iso, checkout)
-    with _spawn_listener_peer(tmp_path, home_iso, checkout, mode="ready") as (_proc, info):
+    with _spawn_listener_peer(tmp_path, home_iso, checkout, mode="ready") as (proc, info):
         entries = [
             {"pid": info["pid"], "home": str(home_iso), "argv": [sys.executable, "-m", "gateway"]},
             {"pid": info["pid"] + 100000, "home": str(home_bare), "argv": [sys.executable, "-m", "gateway"]},
@@ -1948,15 +1948,15 @@ def test_mixed_fleet_record_pause_failure_preserves_resume_needed(tmp_path, monk
         token = {**pause._empty_token(), "target_root": str(checkout)}
         monkeypatch.setattr(pause, "_RUN", token)
 
-        assert pause.pause_at_commit_point(listener_only=True) is None
+        # The fork refuses a source update when the pause cannot be recorded; the live
+        # listener stays owned and its resume debt is preserved for the next recovery.
+        refusal = pause.pause_at_commit_point(listener_only=True)
+        assert refusal is not None and "source update refused" in refusal and "disk full" in refusal
         assert token["resume_needed"] is True
         assert [e["pid"] for e in token.get("kept_isolated_owners") or []] == [info["pid"]]
-
-        token["swap_committed"] = True
-        pause.resume_paused_set(token)
-        assert "listener switched" in capsys.readouterr().out.lower()
-        statuses = {r["gateway_pid"]: r["status"] for r in token.get("listener_switch_results") or []}
-        assert statuses == {info["pid"]: "replaced"}
+        assert not token.get("swap_committed")
+        assert not token.get("listener_switch_results")
+        assert proc.poll() is None
 
 
 def test_format_listener_switch_status_qualifies_default_profile():
