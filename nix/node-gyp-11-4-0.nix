@@ -24,7 +24,7 @@ let
         $'  "devDependencies": {\n    "bindings": "^1.5.0",\n    "cross-env": "^7.0.3",\n    "eslint": "^9.16.0",\n    "mocha": "^11.0.1",\n    "nan": "^2.14.2",\n    "neostandard": "^0.11.9",\n    "require-inject": "^1.4.4"\n  },\n' \
         ""
       substituteInPlace package.json --replace-fail '"name": "node-gyp",' '"name": "node-gyp", "overrides": ${builtins.toJSON (builtins.fromJSON (builtins.readFile ./node-gyp-overrides.json))},'
-      substituteInPlace package.json --replace-fail '"tar": "^7.4.3"' '"tar": "8.0.2"'
+      substituteInPlace package.json --replace-fail '"tar": "^7.4.3"' '"tar": "8.2.2"'
       substituteInPlace package.json --replace-fail '"semver": "^7.3.5"' '"semver": "7.8.6"'
       ln -s ${./node-gyp-11-4-0-package-lock.json} package-lock.json
     '';

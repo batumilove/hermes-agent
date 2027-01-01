@@ -9,14 +9,21 @@ interface Lockfile {
 }
 
 const floors: Record<string, Record<number, string>> = {
+  '@grpc/grpc-js': { 1: '1.14.6' },
+  '@isaacs/nonrecursive-glob-match': { 1: '1.1.13' },
   'body-parser': { 1: '1.20.9' },
   domutils: { 1: '4.1.0', 2: '4.1.0', 3: '4.1.0', 4: '4.1.0' },
   electron: { 42: '42.11.16' },
   'fast-uri': { 3: '3.1.9' },
+  glob: { 14: '15.0.14', 15: '15.0.14' },
+  'js-yaml': { 4: '4.3.3' },
+  minimatch: { 11: '11.0.26' },
   next: { 16: '16.4.5' },
   'serialize-javascript': { 7: '7.1.3' },
   semver: { 5: '5.7.3', 7: '7.8.6' },
+  tar: { 8: '8.2.2' },
   undici: { 6: '6.29.1', 7: '7.30.1' },
+  ws: { 8: '8.23.4' },
   zod: { 4: '4.6.6' }
 }
 

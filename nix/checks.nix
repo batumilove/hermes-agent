@@ -1372,7 +1372,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             const katex = consumer('katex/package.json');
             assert.ok(semver.gte(katex.version, '0.19.0'), katex.version);
             assert.equal(katex.version, workspace.overrides.katex);
-            assert.ok(semver.gte(require('js-yaml/package.json').version, '4.3.2'));
+            assert.ok(semver.gte(require('js-yaml/package.json').version, '4.3.3'));
             assert.match(consumer('katex').renderToString('x^2'), /katex/);
             // The installed package is the artifact supplied by the frozen Nix
             // closure. Without the override, the conflicting consumer must fail
