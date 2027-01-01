@@ -766,12 +766,12 @@ class GatewayTurnPersistenceMixin:
         from gateway.run import _resolve_gateway_model
         ts = time.time()  # Unix epoch float — consistent with DB storage
         store = self.async_session_store
-        async def _append(session_id, message, *, skip_db=False):
+        async def _append(session_id, message, *, skip_db=False, immediate=False):
             if skip_db:
                 return
-            if deferred_actions is None:
+            if deferred_actions is None or immediate:
                 await store.append_to_transcript(session_id, message, skip_db=skip_db)
-            elif not skip_db:
+            else:
                 deferred_actions.append({"action_kind": "append_to_transcript",
                                          "payload": {"session_id": session_id, "message": dict(message), "skip_db": False}})
         sid = session_entry.session_id
@@ -788,6 +788,8 @@ class GatewayTurnPersistenceMixin:
         # agent flush silently no-ops, dropping the turn from state.db entirely (#140823).
         agent_persisted = agent_result.get("agent_persisted", self._session_db is not None)
         _user_row = self._hmwa_user_transcript_entry(event, prepared, ts)
+        owner = (_user_row.get("display_metadata") or {}).get("gateway_input_owner")
+        held_for_local = bool(agent_result.get("held_for_local") and owner)
 
         if is_context_overflow_failure:
             pass  # Skip all transcript writes — don't grow a broken session
@@ -817,7 +819,7 @@ class GatewayTurnPersistenceMixin:
                     "model": _resolve_gateway_model(),
                     "platform": source.platform.value if source.platform else "",
                     "timestamp": ts,
-                })
+                }, immediate=held_for_local)
             if agent_failed_early or hidden_reasoning_incomplete:
                 # Transient failure / hidden-reasoning incomplete: persist only the user message (the
                 # assistant error text is a gateway hint, not model output). Dedupe on platform
@@ -828,16 +830,15 @@ class GatewayTurnPersistenceMixin:
                         event.message_id, sid,
                     )
                 else:
-                    await _append(sid, _user_row, skip_db=agent_persisted)
+                    # A held local-pick row must be in the transcript before ``_hmwa_show_only`` locates it.
+                    await _append(sid, _user_row, skip_db=agent_persisted, immediate=held_for_local)
                 # Close the failed turn: a user-only tail lets alternation repair merge this request
                 # into an unrelated future message and replay stale side effects (#107070).
                 # A message held back for the local model is for no other: a model picked later must not read it.
-                owner = (_user_row.get("display_metadata") or {}).get("gateway_input_owner")
-                if not (agent_result.get("held_for_local") and owner
-                        and await self._hmwa_show_only(sid, owner, agent_result["error"])):
+                if not (held_for_local and await self._hmwa_show_only(sid, owner, agent_result["error"])):
                     await self._hmwa_close_failed_turn(
                         sid, self._hmwa_failed_turn_notice(agent_result), agent_result,
-                        deferred_actions=deferred_actions)
+                        deferred_actions=None if held_for_local else deferred_actions)
             else:
                 # Only the NEW messages: history_offset (what the agent saw), not len(history), which
                 # counts session_meta entries stripped before the agent saw them.
