@@ -4757,3 +4757,17 @@ patches:
   - scripts/run_tests.sh tests/agent/compaction/test_compaction_r4_gateway_properties/test_canonical_compress_mutation_properties.py
   retirement: Remove when upstream's fixture tolerates late process-wide log writes during
     temporary directory cleanup.
+- id: macos-os-test-file-timeout
+  kind: operations
+  rationale: Give the fork's macOS OS-specific lane the same 600-second per-file timeout as
+    the upstream standard-runner Linux suite, so new real-process macOS tests whose healthy
+    runtime sits near the 300-second default (the cross-machine rooms matrix at ~290-320 s on
+    free runners) finish instead of being SIGKILL'd; no tests are deselected and hung files
+    remain bounded by the cap and the 30-minute job timeout.
+  paths:
+  - .github/workflows/tests-os.yml
+  tests:
+  - python3 -c "import pathlib, yaml; [yaml.safe_load(p.read_text()) for p in pathlib.Path('.github/workflows').glob('*.yml')]"
+  - scripts/run_tests.sh tests/ci/test_update_ci_routing.py
+  retirement: Remove when the upstream macOS OS lane sets an explicit standard-runner timeout
+    budget or its slow real-process tests finish comfortably under 300 seconds.

@@ -324,6 +324,10 @@ jobs:
           HERMES_TEST_WORKERS: ${{ matrix.workers }}
           # This fork's macOS lane runs in two slices (matrix.slice); empty selects every file.
           HERMES_TEST_SLICE: ${{ matrix.slice || '' }}
+          # Match the 600 s budget the upstream standard-runner Linux suite gives each file;
+          # free macOS runners are slower and the new real-gateway cross-machine rooms matrix
+          # legitimately takes ~290-320 s. Hung files remain bounded by this cap and the job timeout.
+          HERMES_TEST_FILE_TIMEOUT: '600'
           HERMES_TEST_QUARANTINE_MODE: exclude
           HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-os-${{ matrix.marker }}-${{ matrix.arch }}.xml
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
