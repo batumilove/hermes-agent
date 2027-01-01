@@ -24,7 +24,8 @@ def test_scheduled_route_survives_durable_claim(tmp_path, monkeypatch, startup, 
     monkeypatch.setattr(delivery, '_live_route_metadata', lambda t: (None, metadata, metadata))
     target = NS(live_error='send_path_degraded', platform_name='telegram',
                 platform=Platform.TELEGRAM, chat_id='-100123', thread_id='333907',
-                job={'id': 'synthetic'}, transport=NS(adapter=None), where='synthetic')
+                job={'id': 'synthetic'}, transport=NS(adapter=None), where='synthetic',
+                standalone_error=None, completes_run=False, loop=None)
     errors = []
     from cron.scheduler_delivery_standalone import _queue_for_live_reconnect
     _queue_for_live_reconnect(target, 'alert', [], errors)

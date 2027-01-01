@@ -14,6 +14,9 @@ def test_the_default_builds_linux_and_both_macos_architectures():
         lane_set.select(policy="canary", with_=["windows-store"])
     with pytest.raises(ValueError, match="Unsupported release lanes in this fork: termux"):
         lane_set.select(policy="canary", with_=["termux"])
+
+
+def test_diagnostic_linux_is_neither_a_bundle_nor_a_candidate():
     assert not lane_set.has_bundles(["linux"])
     assert lane_set.DIAGNOSTIC_CALLS.isdisjoint(lane_set.CANDIDATE_CALLS)
 
@@ -142,3 +145,11 @@ def test_the_desktop_channel_moves_only_for_the_full_desktop_set():
     # A release that moves no channel is finished once public.
     assert lane_set.moves_channels(["docker"]) and lane_set.moves_channels(["macos-intel", "macos-arm64"])
     assert not lane_set.moves_channels(["windows"]) and not lane_set.moves_channels([])
+
+
+def test_light_builds_on_every_canary_and_no_other_release():
+    assert "light" in lane_set.CANARY
+    for policy in ("stable", "commit"):
+        assert not lane_set.jobs_to_run(lane_set.NAMES, policy)["candidates-light"], policy
+        with pytest.raises(ValueError, match="light"):
+            lane_set.select(with_=["light"], policy=policy)

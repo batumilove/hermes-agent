@@ -21,12 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, cast
 
 from agent.i18n import t
+from gateway import room_link_listener
 from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
     effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
 )
-from gateway.run_common import _UNSET
+from gateway.run_common import _UNSET, wake_sleeping_watchers
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units, wedged_managed_turn_count
 from gateway.run_shutdown_home_notice import (
@@ -231,12 +232,10 @@ class GatewayShutdownMixin(GatewayShutdownBudgetMixin, GatewaySessionEndMixin, G
             return 0
 
     def _api_server_hook(self, name: str, *args: Any) -> int:
-        """Call the primary API-server adapter's ``name`` hook, clamped >= 0 (0 when the hook is absent).
-
-        Only the primary API server owns the HTTP listener, so only it is a source of this work.
-        """
-        helper = getattr(getattr(self, "adapters", {}).get(Platform.API_SERVER), name, None)
-        return max(0, int(helper(*args))) if callable(helper) else 0
+        """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
+        internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
+        helpers = [getattr(adapter, name, None) for adapter in room_link_listener.api_adapters(self)]
+        return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
         """API-server work that is outside ``_running_agents``."""
@@ -1084,10 +1083,10 @@ class GatewayShutdownMixin(GatewayShutdownBudgetMixin, GatewaySessionEndMixin, G
                 adapter = self._delivery_adapter_for(source) if source is not None else None
                 if adapter is None:
                     adapter = self._authorization_adapter(platform, profile)
-                if not adapter:
+                if not adapter or not self._notice_allowed(platform, "active session"):
                     continue
-                if not self._notice_allowed(platform, "active session"):
-                    continue
+                if platform == Platform.WEBHOOK and adapter.replies_on_github(chat_id):
+                    continue  # a public PR is no place for a restart notice
                 reply_to_message_id = getattr(source, "message_id", None)
                 if reply_to_message_id is None and restart_key == dedup_key:
                     reply_to_message_id = getattr(restart_source, "message_id", None)
@@ -1443,7 +1442,7 @@ class GatewayShutdownMixin(GatewayShutdownBudgetMixin, GatewaySessionEndMixin, G
                 units.append({"kind": "cron", "job_id": job["job_id"], "elapsed_s": job["elapsed_s"],
                               "pid": job["worker_pid"] or os.getpid(), "external": bool(job["worker_pid"]),
                               "wedged": job["job_id"] in wedged,
-                              "restart_safe": bool(job.get("restart_safe"))})
+                              "restart_safe": bool(job.get("restart_safe")), "profile_home": job["profile_home"]})
         units.extend(uncounted_runtime_work_units(self))
         for kind, count in (("api", self._active_api_run_count()), ("deferred", self._active_deferred_agent_worker_count())):
             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
@@ -1584,6 +1583,7 @@ class GatewayShutdownMixin(GatewayShutdownBudgetMixin, GatewaySessionEndMixin, G
         logger.info("Stopping gateway%s...", " for restart" if self._restart_requested else "")
         ctx.started_at = time.monotonic()
         self._running = False
+        wake_sleeping_watchers(self)
         self._clear_plugin_message_injector()
         from gateway.run import _mark_gateway_draining
         _mark_gateway_draining(self)
@@ -1798,7 +1798,7 @@ class GatewayShutdownMixin(GatewayShutdownBudgetMixin, GatewaySessionEndMixin, G
         if cancel_completion_batches is not None:
             await self._await_shutdown_phase(cancel_completion_batches(),
                                              deadline=ctx.cleanup_deadline, context="completion batches")
-        for platform, adapter in list(self.adapters.items()):
+        for platform, adapter in [*self.adapters.items(), *room_link_listener.internal(self)]:
             await self._await_shutdown_phase(
                 self._bounded_adapter_teardown(adapter, platform), deadline=ctx.teardown_deadline,
                 context=f"adapter teardown {platform}",

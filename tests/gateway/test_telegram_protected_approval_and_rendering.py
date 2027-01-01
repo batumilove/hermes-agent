@@ -101,6 +101,9 @@ def test_protected_file_approval_visible_in_originating_topic_and_explicit_timeo
     tg_adapter, monkeypatch
 ):
     """Protected-file approval shows action, target, deadline in originating topic and explicit timeout."""
+    # The fake poll returns "timeout" immediately; keep the configured window at zero so this
+    # exercises a timeout that elapsed rather than the early-expiry wording branch.
+    monkeypatch.setattr("approval.context._get_approval_timeout", lambda: 0)
     turn = _runner(tg_adapter)
     monkeypatch.setattr("approval.context.get_current_session_key", lambda: SESSION)
     monkeypatch.setattr("approval.gate._gateway_notify_cb", lambda _sk: turn._approval_notify_sync)

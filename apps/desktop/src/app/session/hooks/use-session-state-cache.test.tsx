@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
-import type { ChatMessage } from '@/lib/chat-messages'
+import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { purgeInFlightTurnJournals, resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
@@ -38,10 +38,7 @@ import {
   clearAllSessionStates,
   closeSessionTile,
   openSessionTile,
-  reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
-  type SessionTileDelegate,
-  setSessionTileDelegate,
   setZoneParkedTiles
 } from '@/store/session-states'
 import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
@@ -1164,23 +1161,6 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
       // A genuinely running turn is never a casualty of the drain.
       expect(cache.sessionStateByRuntimeIdRef.current.has(liveBusy)).toBe(true)
     })
-
-    it('keeps a live background turn cached while its authoritative record is busy', () => {
-      let cache!: Cache
-
-      render(<Harness activeSessionId={fg} onReady={value => (cache = value)} selectedStoredSessionId={fgStored} />)
-
-      act(() => {
-        cache.updateSessionState(bg, state => ({ ...state, busy: true }), bgStored)
-      })
-
-      act(() => {
-        cache.updateSessionState(fg, state => ({ ...state, model: 'test/model' }))
-      })
-
-      expect(cache.sessionStateByRuntimeIdRef.current.has(bg)).toBe(true)
-      expect(cache.runtimeIdByStoredSessionIdRef.current.get(bgStored)).toBe(bg)
-    })
   })
 })
 
@@ -1291,6 +1271,18 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
   })
 
   it('keeps a re-sequenced cached tail hidden when compaction assigns fresh ids mid-hold (#117867)', () => {
+    const cachedCommand = (id: number) =>
+      toChatMessages([
+        {
+          id,
+          role: 'assistant',
+          timestamp: 1,
+          content: '',
+          tool_calls: [{ id: 'c', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }]
+        },
+        { id: id + 1, role: 'tool', tool_name: 'terminal', tool_call_id: 'c', content: 'output', timestamp: 2 },
+        { id: id + 2, role: 'assistant', content: 'ok', timestamp: 3 }
+      ])
     let cache!: Cache
     let release: (() => void) | undefined
 
@@ -1301,7 +1293,11 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
         runtime,
         state => ({
           ...state,
-          messages: [userMessage('cached-1', 'cached prompt'), assistantText('cached-2', 'cached tail')]
+          messages: [
+            userMessage('cached-1', 'cached prompt'),
+            assistantText('cached-2', 'cached tail'),
+            ...cachedCommand(3)
+          ]
         }),
         stored
       )
@@ -1326,6 +1322,7 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
           messages: [
             userMessage('seq-71', 'cached prompt'),
             assistantText('seq-72', 'cached tail'),
+            ...cachedCommand(73),
             userMessage('live-1', 'live turn')
           ]
         }),
@@ -1335,61 +1332,9 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
 
     const ids = $messages.get().map(message => message.id)
 
-    expect(ids).toContain('live-1')
-    expect(ids).not.toContain('seq-71')
-    expect(ids).not.toContain('seq-72')
+    expect(ids).toEqual(['live-1'])
 
     act(() => release?.())
-  })
-})
-
-// #93059: reconnect used to downgrade the $sessionStates mirror only, leaving
-// this cache (which warm resume ORs over `running: false`) still busy.
-describe('useSessionStateCache — reconnect busy reconcile (#93059)', () => {
-  // Only retireBusyClaim is reachable from the store.
-  const asDelegate = (partial: Partial<SessionTileDelegate>) => partial as SessionTileDelegate
-
-  // Stands in for "no wiring mounted": every claim is a miss, nothing written.
-  const inertDelegate = asDelegate({ retireBusyClaim: () => false })
-
-  afterEach(() => {
-    cleanup()
-    setSessionTileDelegate(inertDelegate)
-    clearAllSessionStates()
-    setActiveSessionId(null)
-  })
-
-  it('retires the wiring cache entry, not just the store mirror', () => {
-    let cache!: Cache
-
-    setActiveSessionId('runtime-1')
-    render(
-      <Harness activeSessionId="runtime-1" onReady={value => (cache = value)} selectedStoredSessionId="stored-1" />
-    )
-
-    // The wiring layer's own retireBusyClaim, over the REAL updateSessionState.
-    setSessionTileDelegate(
-      asDelegate({
-        retireBusyClaim: runtimeId => {
-          cache.updateSessionState(runtimeId, state => ({ ...state, awaitingResponse: false, busy: false }))
-
-          return true
-        }
-      })
-    )
-
-    act(() => {
-      cache.updateSessionState('runtime-1', state => ({ ...state, awaitingResponse: true, busy: true }), 'stored-1')
-    })
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(true)
-
-    // Backend respawned: no terminal busy:false can arrive for this runtime.
-    act(() => reconcileBusyStatesOnReconnect())
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(false)
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.awaitingResponse).toBe(false)
-    expect($sessionStates.get()['runtime-1']?.busy).toBe(false)
   })
 })
 

@@ -160,3 +160,37 @@ def test_image_builds_restore_main_cache_and_only_publish_from_trusted_events(im
                 # Only slim publishes the common Docker layers. Sandbox has no variants.
                 publish = event != "pull_request" and (image == "sandbox" or variant == "slim")
                 assert gha.render(build["cache-to"], ctx) == (f"type=gha,mode=max,{scope}" if publish else "")
+
+
+# --- docker.yml: cached apt layers expire weekly ---
+
+def _image_build_args(tmp_path: Path, day: str) -> dict[tuple[str, str], str]:
+    """APT_REFRESH as each image build receives it when docker.yml starts on ``day``."""
+    date = tmp_path / "date"
+    date.write_text(f'#!/bin/sh\nexec /usr/bin/date -d {day} "$@"\n', encoding="utf-8")
+    date.chmod(0o755)
+    output = tmp_path / f"output-{day}"
+    jobs = load(".github/workflows/docker.yml")["jobs"]
+    resolve = next(s for s in jobs["mode"]["steps"] if s.get("id") == "resolve")
+    subprocess.run(["bash", "-eo", "pipefail", "-c", resolve["run"]], check=True,
+                   env={"PATH": f"{tmp_path}:/usr/bin:/bin", "PHASE": "", "GITHUB_OUTPUT": str(output)})
+    resolved = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    ctx = {"steps": {"resolve": {"outputs": resolved}, "gate": {"outputs": {}}}}
+    mode = {name: gha.render(value, ctx) for name, value in jobs["mode"]["outputs"].items()}
+    refresh = {}
+    for job in ("build", "publish"):
+        build = next(s for s in jobs[job]["steps"] if "build-push-action@" in s.get("uses", ""))
+        for variant in jobs[job]["strategy"]["matrix"]["variant"]:
+            text = gha.render(build["with"]["build-args"],
+                              {"matrix": {"variant": variant}, "needs": {"mode": {"outputs": mode}}})
+            refresh[job, variant] = dict(line.split("=", 1) for line in text.split())["APT_REFRESH"]
+    return refresh
+
+
+@pytest.mark.platforms("linux")
+def test_image_builds_reuse_apt_layers_within_a_week_only(tmp_path):
+    last_sunday, monday, sunday = (_image_build_args(tmp_path, day)
+                                   for day in ("2026-12-27", "2026-12-28", "2027-01-03"))
+    assert len(set(monday.values())) == 1 and "" not in monday.values()
+    assert sunday == monday  # one ISO week, across the new year
+    assert set(last_sunday.values()).isdisjoint(monday.values())

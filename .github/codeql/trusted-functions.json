@@ -53,7 +53,7 @@
       "file": "hermes_cli/web_routers/files.py",
       "name": "fs_write_text",
       "trusted_for": "The spot-editor save route. hermes/py/path-injection does not report it, because writing a caller-chosen path is its purpose; its own authentication and write denylist are the control.",
-      "sha256": "340b24e876c0160927dd52b8376094e4dcf78bb409301a2ac9cd1ed1f73df30d"
+      "sha256": "ad0c3849c7e7889ec378650d8b1954e5c13a9ab58bab1c9e2b8950f26b29db69"
     },
     {
       "file": "agent/redact.py",
@@ -66,8 +66,8 @@
       "file": "agent/redact.py",
       "name": "_mask_token",
       "trusted_by_name": true,
-      "trusted_for": "Always masks through mask_secret. Trusted by the credential queries.",
-      "sha256": "52f2171fc9715d1e1e577bc551e5c2349ad16c12f7d49122c5c5252f2c2936d2"
+      "trusted_for": "Always masks through mask_secret, or as *** around command substitutions already masked on their own. Trusted by the credential queries.",
+      "sha256": "c476d79621f9da8d335255b1a3a97198205e5c8cbd569564992faa8c40d3386a"
     },
     {
       "file": "agent/redact.py",

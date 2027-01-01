@@ -53,9 +53,11 @@ def _acquire_lease_under_lock(
     """Run lease acquisition under the lock, returning id + pending refreshes."""
     with self._lock:
         available, pending_refresh = self._available_entries(
-            clear_expired=True, refresh=True
+            clear_expired=True, refresh=True, new_selection=True
         )
         if credential_id:
+            if credential_id in self._lent_ids and self._lending_ended():
+                return None, []
             if not any(entry.id == credential_id for entry in available):
                 return None, pending_refresh
             self._active_leases[credential_id] = self._active_leases.get(credential_id, 0) + 1
