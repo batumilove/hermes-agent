@@ -266,18 +266,23 @@ def test_npm_tar_overlay_replaces_bundled_engine_and_verifies_adapter(tmp_path, 
     dest.mkdir()
     (dest / "package.json").write_text(json.dumps({"name": "tar", "version": "7.5.22"}))
     (dest / "old.js").write_text("old")
-    archive = tmp_path / "tar-8.0.2.tgz"
+    archive = tmp_path / "tar-8.2.2.tgz"
     archive.write_bytes(_tar({
-        "package/package.json": {"name": "tar", "version": "8.0.2"},
-        "package/dist/commonjs/server/index.min.js": "module.exports = {};",
+        "package/package.json": {"name": "tar", "version": "8.2.2"},
+        "package/dist/commonjs/index.min.js": "module.exports = {};",
     }))
     assert unpack_overlay(archive, staged)
     apply_overlay(staged, "12.2.2", target)
     assert not (dest / "old.js").exists()
-    assert json.loads((dest / "engine/package.json").read_text())["version"] == "8.0.2"
+    assert json.loads((dest / "engine/package.json").read_text())["version"] == "8.2.2"
     assert verify_overlay(staged, target) == ""
     before = tree_digest(staged)
     apply_overlay(staged, "12.2.2", target)
     assert tree_digest(staged) == before
+    entrypoint = dest / "engine/dist/commonjs/index.min.js"
+    entrypoint.unlink()
+    assert verify_overlay(staged, target)
+    entrypoint.write_text("module.exports = {};")
+    assert verify_overlay(staged, target) == ""
     (dest / "index.js").write_text("modified")
     assert verify_overlay(staged, target)

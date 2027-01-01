@@ -581,8 +581,8 @@
             "url": "https://registry.npmjs.org/npm/-/npm-12.2.2.tgz"
           },
           {
-            "sha256": "eec70368f61a0017a50be754b767432b1d554c3b9a4acc4650c4e1968988b222",
-            "url": "https://registry.npmjs.org/tar/-/tar-8.0.2.tgz"
+            "sha256": "56e9f9dc7e13a5b5149a3efde1a3168ddd50acf6b72e27df678bbfb859778b7e",
+            "url": "https://registry.npmjs.org/tar/-/tar-8.2.2.tgz"
           }
         ]
       },

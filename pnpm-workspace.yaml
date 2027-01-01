@@ -42,9 +42,11 @@ minimumReleaseAgeExclude:
   # Fork security floors (owner `high-severity-dependency-remediation`): advisory remediations cannot
   # wait for the release-age window. Each line drops out through `hermes pm update --pnpm` once the
   # lockfile no longer holds that version.
-  - glob@14.0.8  # fork floor: November glob advisory; legacy glob@^10/^13 consumers are pinned to it
-  - minimatch@11.0.10  # fork floor: patched minimatch engine (legacy callable consumers go through the first-party adapter)
-  - tar@8.0.2  # fork floor: patched tar engine behind the stream adapter (the 7.x advisories need 8.x)
+  - glob@15.0.14  # GHSA-w4g8-mp59-hhc3 and GHSA-ph72-6qx5-m2gq, including legacy consumers
+  - minimatch@11.0.26  # fork floor: patched minimatch engine (legacy callable consumers go through the first-party adapter)
+  - '@isaacs/nonrecursive-glob-match@1.1.13'  # required by patched minimatch for GHSA-69rp-mmxg-f33g
+  - path-scurry@4.1.5  # glob 15 requires the 4.x API for the security update above
+  - tar@8.2.2  # GHSA-h4px-73qx-fmc4 also affects the 8.2.1 fix for GHSA-q375-c72j-q2hj
   - electron-builder@27.0.0-alpha.17  # fork OSV-remediation pin for the electron-builder family
   - app-builder-lib@27.0.0-alpha.17  # same electron-builder OSV remediation
   - builder-util@27.0.0-alpha.17  # same electron-builder OSV remediation
@@ -66,30 +68,31 @@ overrides:
   # GHSA-wp8c-jm64-5g84 (CVE-2026-133245): fixed low-surrogate crash.
   parse5: 8.1.1
   protobufjs: '^8.7.1'
-  brace-expansion: 5.1.2
+  brace-expansion: 5.1.6
   dompurify: 3.5.1
   katex: 0.19.1
   ip-address: 10.7.7
   nanoid@^3: 3.3.20
   nanoid@^6: 6.0.2
-  js-yaml@^4: 4.3.2
+  js-yaml@^4: 4.3.3
   undici@^6: 6.29.1
   undici@^7: 7.30.3
   postcss: 8.5.34
   postcss-selector-parser: 7.2.1
   tar@^7: file:vendor/npm/tar-compat
-  tar@^8: 8.0.2
-  glob@^10: 14.0.8
-  glob@^13: 14.0.8
-  'glob@^10>minimatch': 11.0.10
-  'glob@^13>minimatch': 11.0.10
-  'glob@^14>minimatch': 11.0.10
+  tar@^8: 8.2.2
+  glob@^10: 15.0.14
+  glob@^13: 15.0.14
+  glob@^14: 15.0.14
+  'glob@^10>minimatch': 11.0.26
+  'glob@^13>minimatch': 11.0.26
+  'glob@^15>minimatch': 11.0.26
   minimatch: file:vendor/npm/minimatch-compat
-  '@electron/asar@>=4>minimatch': 11.0.10
-  '@eslint/config-array>minimatch': 11.0.10
-  '@typescript-eslint/typescript-estree>minimatch': 11.0.10
-  'app-builder-lib>minimatch': 11.0.10
-  'eslint>minimatch': 11.0.10
+  '@electron/asar@>=4>minimatch': 11.0.26
+  '@eslint/config-array>minimatch': 11.0.26
+  '@typescript-eslint/typescript-estree>minimatch': 11.0.26
+  'app-builder-lib>minimatch': 11.0.26
+  'eslint>minimatch': 11.0.26
   source-map-js: 1.3.0
   yaml: 2.9.1
   vitest: 4.1.12

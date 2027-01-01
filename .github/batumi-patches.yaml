@@ -1107,6 +1107,8 @@ patches:
     containment-aware copy APIs so payload validation and empty-directory copies remain effective.
     Set the negative offline fixture store and cache in its temporary workspace configuration for
     pnpm 12, so omission of an override still proves a cold offline failure.
+    January aligns glob 15, minimatch, nonrecursive-glob-match and tar across pnpm and Nix,
+    and raises the js-yaml, WebSocket and Photon gRPC floors in the affected lockfiles.
   paths:
   - apps/desktop/package.json
   - apps/desktop/electron-builder.config.cjs
@@ -1146,6 +1148,8 @@ patches:
   - tests/ci/docker_preview/test_preview_workflow.py
   - tests-js/braces-depth-guard.test.mjs
   - tests-js/patched-glob-consumers.test.mjs
+  - tests-js/security-lock-floors.test.ts
+  - scripts/whatsapp-bridge/package-lock.json
   - tests-js/css-what-compat.test.mjs
   - tests-js/native-tar-compat.test.mjs
   - plugins/platforms/photon/sidecar/.npmrc
