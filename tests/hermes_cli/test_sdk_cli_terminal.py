@@ -12,7 +12,7 @@ import webbrowser
 import pytest
 
 from hermes_cli import plugins
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugin_sdk import cli
 from hermes_cli.plugin_sdk.cli_input import open_browser
 from hermes_sdk import CliArgument, CliUI, Plugin

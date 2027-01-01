@@ -9,7 +9,7 @@ import pytest
 
 from agent import terminal_env_registry
 from hermes_cli import curses_ui, plugin_events, plugins, process_identity
-from hermes_cli.main import _attach_plugin_cli_command
+from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command
 from hermes_cli.plugin_validate import validate_plugin_dir
 from tools.calls import handle_function_call
 from tools.context import set_interrupt

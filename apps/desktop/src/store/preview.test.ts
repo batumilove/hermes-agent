@@ -663,7 +663,7 @@ describe('preview session scoping (#73890)', () => {
     expect($previewTabs.get().find(tab => tab.id === aTab)?.target.url).toBe('https://runtime-a.example')
     expect(bTab).toBeDefined()
 
-    closeAgentPreview(fromB, [])
+    void closeAgentPreview(fromB, [])
     expect($previewTabs.get().map(tab => tab.id)).toEqual([aTab])
 
     // A's own stored id binding still adopts the tab B left alone.
@@ -773,7 +773,7 @@ describe('preview session scoping (#73890)', () => {
     $selectedStoredSessionId.set('sess-b')
     openPreview(fileTarget('/work/b.html'))
 
-    closeAgentPreview('sess-a', [])
+    void closeAgentPreview('sess-a', [])
 
     expect(paths($previewTabs.get()).sort()).toEqual(['/work/b.html', '/work/pinned.html'])
   })
@@ -784,7 +784,7 @@ describe('preview session scoping (#73890)', () => {
     $selectedStoredSessionId.set('sess-b')
     openPreview(fileTarget('/work/same.html'))
 
-    closeAgentPreview('sess-a', ['/work/same.html'])
+    void closeAgentPreview('sess-a', ['/work/same.html'])
 
     expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['sess-b'])
   })
@@ -858,7 +858,7 @@ describe('preview session scoping (#73890)', () => {
       openPreview(fileTarget(`/work/a${i}.html`))
     }
 
-    closeAgentPreview('sess-a', [])
+    void closeAgentPreview('sess-a', [])
 
     expect(paths($previewTabs.get())).toEqual(['/work/pinned.html'])
     expect($rightRailActiveTabId.get()).toBe(pinned)

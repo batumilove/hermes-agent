@@ -94,7 +94,7 @@ it.each([
   $narrowViewport.set(narrow)
   render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
   if (narrow) {
-    act(() => togglePaneReveal('sessions', 'open'))
+    void act(() => togglePaneReveal('sessions', 'open'))
   }
 
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))

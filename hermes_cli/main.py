@@ -253,7 +253,6 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.disk_full import survives_full_disk
-from hermes_cli.plugin_cli_registration import _attach_plugin_cli_command as _attach_plugin_cli_command
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 

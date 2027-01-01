@@ -167,15 +167,17 @@ patches:
   - hermes_cli/plugin_cli_registration.py
   - hermes_cli/plugins_context.py
   - hermes_cli/state_db_cmd.py
+  - tests/hermes_cli/test_sdk_cli_terminal.py
   - tests/hermes_cli/test_sdk_extensions.py
   - tests/hermes_cli/test_sdk_jonny_sdk_contracts.py
   - tests/hermes_cli/test_sdk_oauth.py
+  - tests/hermes_cli/test_sdk_task_choices.py
   - tests/hermes_cli/test_state_db_cmd.py
   - tests/hermes_cli/test_insights_plugin_cli.py
   - apps/docs/content/en/developer-guide/insights-private-refresh.md
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_state_db_cmd.py tests/hermes_cli/test_insights_plugin_cli.py -j 2
-  - scripts/run_tests.sh tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py
+  - scripts/run_tests.sh tests/hermes_cli/test_sdk_cli_terminal.py tests/hermes_cli/test_sdk_extensions.py tests/hermes_cli/test_sdk_jonny_sdk_contracts.py tests/hermes_cli/test_sdk_oauth.py tests/hermes_cli/test_sdk_task_choices.py
   - python scripts/run_batumi_contracts.py --locked-components
   retirement: Remove when upstream supports equivalent plugin registration under
     existing CLI commands without overriding built-ins or bypassing plugin isolation.
@@ -3354,12 +3356,14 @@ patches:
   - tests/hermes_cli/test_update_pause_ownership.py
   - tests/hermes_cli/test_update_pause_systemd_ownership.py
   - tests/hermes_cli/test_update_force_stop.py
+  - tests/hermes_cli/test_update_listener_switch.py
   - tests/hermes_cli/test_update_posix_pause.py
   - tests/hermes_cli/test_update_target_identity.py
   - tests/hermes_cli/test_update_existing_branch_baseline.py
   - tests/pm/test_admission_sitout_contract.py
   tests:
   - scripts/run_tests.sh tests/hermes_cli/test_update_force_stop.py
+  - scripts/run_tests.sh tests/hermes_cli/test_update_listener_switch.py
   - scripts/run_tests.sh tests/gateway/test_update_pause_ownership.py tests/hermes_cli/test_update_pause_ownership.py tests/hermes_cli/test_update_pause_systemd_ownership.py tests/hermes_cli/test_update_posix_pause.py tests/pm/test_admission_sitout_contract.py
   retirement: Remove when upstream provides equivalent fail-closed pause ownership and existing-member admission contracts.
 
@@ -3575,7 +3579,7 @@ patches:
   - tests/scripts/test_windows_autoupdate_inspection.py
   tests:
   - scripts/run_tests.sh tests/persistence_sqlite/core/test_cross_vm_fs_wal_refusal.py tests/persistence_sqlite/core/test_guest_durability_barriers.py
-  - scripts/run_tests.sh tests/hermes_platform tests/scripts/test_supported_release_platforms.py tests/scripts/install/test_install_sh_termux_refusal.py tests/hermes_cli/test_shared_metrics_harness.py
+  - scripts/run_tests.sh tests/hermes_platform tests/scripts/test_supported_release_platforms.py tests/scripts/install/test_install_sh_termux_refusal.py tests/hermes_cli/test_shared_metrics_harness.py tests/hermes_cli/test_sdk_core_parity.py
   - scripts/run_tests.sh tests/scripts/test_job_groups.py tests/scripts/test_release_lanes.py tests/scripts/test_release_entrypoint.py tests/scripts/test_release_channels.py tests/scripts/test_stable_release.py tests/scripts/test_release_artifacts.py tests/scripts/test_release_darwin.py
   - scripts/run_tests.sh tests/ci/test_stable_release_graph.py tests/ci/test_protected_canary_publication.py tests/ci/test_channel_build_publication.py tests/ci/test_tag_builds_summary.py tests/ci/test_workflow_job_graph.py tests/ci/test_desktop_bundle_smoke.py
   - scripts/run_tests.sh tests/ci/test_update_ci_routing.py tests/ci/test_update_transitive_routing.py tests/ci/test_classify_changes.py tests/ci/test_commit_build_staging.py tests/ci/test_desktop_release_tag_admission.py tests/ci/test_termux_input_archive.py
@@ -3750,6 +3754,7 @@ patches:
   - apps/desktop/src/app/chat/composer/trigger-popover.test.tsx
   - apps/desktop/src/app/chat/composer/trigger-popover.tsx
   - apps/desktop/src/app/chat/items/chat-items-pane.tsx
+  - apps/desktop/src/app/chat/preview-tile.test.ts
   - apps/desktop/src/app/chat/right-rail/preview-vault-picker.test.tsx
   - apps/desktop/src/app/chat/sidebar/portal/agent-rename.test.tsx
   - apps/desktop/src/app/chat/sidebar/portal/portal-agent-projects.test.tsx
@@ -3758,6 +3763,7 @@ patches:
   - apps/desktop/src/app/chat/sidebar/simplified-agent-list.tsx
   - apps/desktop/src/app/chat/sidebar/simplified-agent-sidebar.test.tsx
   - apps/desktop/src/app/chat/sidebar/simplified-global-nav.test.tsx
+  - apps/desktop/src/app/chat/sidebar/simplified-new-session.test.tsx
   - apps/desktop/src/app/chat/sidebar/simplified-session-list.test.tsx
   - apps/desktop/src/app/chat/sidebar/use-agent-sidebar-attention.test.tsx
   - apps/desktop/src/app/chat/sidebar/use-simplified-pin-writes.test.tsx
@@ -3814,6 +3820,7 @@ patches:
   - apps/desktop/src/store/desktop-metrics.ts
   - apps/desktop/src/store/ia-metrics.test.ts
   - apps/desktop/src/store/presence-window.test.ts
+  - apps/desktop/src/store/preview.test.ts
   - apps/desktop/src/store/profile-switch-ownership.test.tsx
   - ui-tui/src/__tests__/composerConcurrentAttach.test.tsx
   - ui-tui/src/__tests__/inkPluginCardReconnect.test.tsx
