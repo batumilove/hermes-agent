@@ -29,7 +29,7 @@ let
       ln -s ${./node-gyp-11-4-0-package-lock.json} package-lock.json
     '';
 
-    npmDepsHash = "sha256-azYh6tQiT2NZpcs126/JwiZYLzCuesT0XB4jXWiFZTQ=";
+    npmDepsHash = "sha256-Xb+hgJZZEoBRt3XY/N4XqWLabSaWDHqxjFkwNUxlvCo=";
 
     npmDepsFetcherVersion = 2;
 
