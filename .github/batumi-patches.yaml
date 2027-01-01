@@ -3512,6 +3512,7 @@ patches:
   - tests/hermes_cli/kanban_db/test_infrastructure_spawn.py
   - tests/scripts/install/test_install_clone_throttle_fallback.py
   - tests/scripts/install/test_install_diverged_rescue_ref.py
+  - tests/scripts/install/test_install_partial_clone_checkout_fallback.py
   - tests/scripts/install/test_install_sh_termux_refusal.py
   - tests/scripts/test_dispatch_log.py
   - tests/scripts/test_job_groups.py
@@ -3583,7 +3584,7 @@ patches:
   - scripts/run_tests.sh tests/scripts/test_job_groups.py tests/scripts/test_release_lanes.py tests/scripts/test_release_entrypoint.py tests/scripts/test_release_channels.py tests/scripts/test_stable_release.py tests/scripts/test_release_artifacts.py tests/scripts/test_release_darwin.py
   - scripts/run_tests.sh tests/ci/test_stable_release_graph.py tests/ci/test_protected_canary_publication.py tests/ci/test_channel_build_publication.py tests/ci/test_tag_builds_summary.py tests/ci/test_workflow_job_graph.py tests/ci/test_desktop_bundle_smoke.py
   - scripts/run_tests.sh tests/ci/test_update_ci_routing.py tests/ci/test_update_transitive_routing.py tests/ci/test_classify_changes.py tests/ci/test_commit_build_staging.py tests/ci/test_desktop_release_tag_admission.py tests/ci/test_termux_input_archive.py
-  - scripts/run_tests.sh tests/scripts/test_release_sequencer.py tests/scripts/test_dispatch_log.py tests/scripts/test_render_builds_binding.py tests/scripts/test_render_builds_publication.py tests/scripts/install/test_install_clone_throttle_fallback.py tests/scripts/install/test_install_diverged_rescue_ref.py
+  - scripts/run_tests.sh tests/scripts/test_release_sequencer.py tests/scripts/test_dispatch_log.py tests/scripts/test_render_builds_binding.py tests/scripts/test_render_builds_publication.py tests/scripts/install/test_install_clone_throttle_fallback.py tests/scripts/install/test_install_diverged_rescue_ref.py tests/scripts/install/test_install_partial_clone_checkout_fallback.py
   - pnpm --dir tests-js exec vitest run setup-pm-cache.test.mjs
   - python apps/docs/scripts/check_doc_links.py
   - scripts/run_tests.sh tests/ci/test_commit_claim_trust_boundary.py tests/scripts/test_canary_release_pipeline.py tests/scripts/test_commit_release_pipeline.py tests/scripts/test_release_build_commit.py tests/scripts/test_release_waiver.py tests/scripts/test_stable_download_surface.py tests/scripts/test_windows_autoupdate_promotion.py
@@ -4603,6 +4604,19 @@ patches:
   - scripts/run_tests.sh tests/gateway/test_session_client_env.py tests/hermes_cli/test_gateway_runtime_ensure.py
   retirement: Remove when upstream covers the same lifecycle cases on both hosts without
     racing notification delivery, unrelated imports, launchctl probes or multicall executable dispatch.
+- id: posix-multicall-test-fixtures
+  kind: operations
+  rationale: Use copied /bin/sh processes and executable wrapper scripts instead of copied
+    sleep or symlinked env fixtures so test servers keep their build-tree executable identity
+    and prefixed clients work under multicall coreutils on newer Linux images.
+  paths:
+  - tests/hermes_cli/test_desktop_parked_update.py
+  - tests/hermes_cli/test_local_runtime_updates.py
+  - tests/terminal_backends/test_plugin_shell_lifecycle.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_desktop_parked_update.py tests/hermes_cli/test_local_runtime_updates.py tests/terminal_backends/test_plugin_shell_lifecycle.py
+  retirement: Remove when upstream test fixtures no longer copy or symlink multicall coreutils
+    binaries under custom executable names.
 - id: pm-generation-directory-permissions
   kind: operations
   rationale: Normalise group/other write bits on completed PM environment generations so a build
@@ -4708,6 +4722,16 @@ patches:
   - apps/desktop/electron/git-worktree-ops.test.ts
   tests:
   - pnpm --dir apps/desktop exec vitest run --project electron electron/git-worktree-ops.test.ts
+  retirement: Remove when upstream accepts both Git error forms or pins one Git version.
+- id: python-worktree-orphan-error-compat
+  kind: compatibility
+  rationale: Accept both Git orphan-worktree diagnostics ('not a git repository' and
+    'gitfile does not point to a valid repository') so the web worktree safety regression
+    exercises the real refusal on newer Git versions without changing production behavior.
+  paths:
+  - tests/hermes_cli/test_web_server_git.py
+  tests:
+  - scripts/run_tests.sh tests/hermes_cli/test_web_server_git.py
   retirement: Remove when upstream accepts both Git error forms or pins one Git version.
 - id: settings-reference-fork-sync
   kind: operations

@@ -250,7 +250,7 @@ def test_an_engine_another_live_hermes_runs_is_refused_before_the_download(repin
     from hermes_cli.local_runtime import supervisor
 
     write_config(repinned.store, 18555, 2)
-    shutil.copy(shutil.which("sleep"), repinned.binary)
+    shutil.copy(shutil.which("sh"), repinned.binary)
     record_engine_facts(repinned.store, repinned.version)
     owner = subprocess.Popen(
         [sys.executable, "-c", RECORD_A_SERVER, str(repinned.binary), str(supervisor.state_path())],
@@ -271,7 +271,7 @@ def test_an_engine_another_live_hermes_runs_is_refused_before_the_download(repin
 RECORD_A_SERVER = """
 import json, os, pathlib, psutil, subprocess, sys
 binary, state = sys.argv[1], pathlib.Path(sys.argv[2])
-proc = subprocess.Popen([binary, "60"])
+proc = subprocess.Popen([binary, "-c", "read _"], stdin=subprocess.PIPE)
 child, me = psutil.Process(proc.pid), psutil.Process()
 state.parent.mkdir(parents=True, exist_ok=True)
 state.write_text(json.dumps({"base_url": "http://127.0.0.1:18555/v1", "api_key": "k", "pid": child.pid,
@@ -350,13 +350,13 @@ def real_servers(repinned, monkeypatch):
 
     def install_binary(digest):
         repinned.binary.unlink()  # a running copy keeps its own inode
-        shutil.copy(shutil.which("sleep"), repinned.binary)
+        shutil.copy(shutil.which("sh"), repinned.binary)
         record_engine_facts(repinned.store, repinned.version, digest)
 
     servers = []
 
     def start(self):
-        self.proc = subprocess.Popen([self.binary, "60"])
+        self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
         servers.append(self.proc)
         self._write_state()
         repinned.events.append(("start", self.port, self.models_max))
@@ -390,7 +390,7 @@ def reported_try(fd):
     return False
 bootstrap._try_lock_boot_fd = reported_try
 def start(self):
-    self.proc = subprocess.Popen([self.binary, "60"])
+    self.proc = subprocess.Popen([self.binary, "-c", "read _"], stdin=subprocess.PIPE)
     servers.append(self.proc)
     self._write_state()
 supervisor.LlamaServerSupervisor.start = start

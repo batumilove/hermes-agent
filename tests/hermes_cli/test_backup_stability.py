@@ -351,12 +351,12 @@ def test_backup_disappearing_claim_requires_retirement(tmp_path, monkeypatch, ca
         (home / update_pause_record.MUTEX_NAME).unlink()
     original = backup._write_zip_file
 
-    def write(zf, path, arcname):
+    def write(zf, path, arcname, sandbox=None):
         if path == leaf:
             if case == "denied":
                 raise PermissionError("denied")
             path.unlink()
-        return original(zf, path, arcname)
+        return original(zf, path, arcname, sandbox)
 
     monkeypatch.setattr(backup, "_write_zip_file", write)
     target = tmp_path / "backup.zip"

@@ -125,8 +125,12 @@ sys.__stdout__.write(json.dumps(results) + '\\n')
     async def probe(descriptor):
         from tui_gateway.command_discovery import standalone_desktop_catalog
         ws_baseline, legacy_receipt = await _legacy_ws_snapshot(root, home, env, requests)
-        assert ws_baseline[0]['commands']['/suggestions'].get('desktop_bare_only') is True
-        assert [standalone_desktop_catalog(copy.deepcopy(ws_baseline[0])), *ws_baseline[1:]] == expected
+        # dashboard.sessions=legacy serves the standalone catalog: /suggestions keeps its
+        # options argument mode and does not carry the shared gateway's bare-only scope.
+        suggestions = ws_baseline[0]['commands']['/suggestions']
+        assert 'desktop_bare_only' not in suggestions
+        assert suggestions['argument_mode'] == 'options'
+        assert ws_baseline == expected
         url = descriptor['api_origin'].replace('http:', 'ws:') + '/api/ws'
         with pytest.raises(InvalidStatus):
             async with connect(url):
